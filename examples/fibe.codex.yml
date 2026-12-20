@@ -1,0 +1,101 @@
+# Generated Codex configuration, mounted at /app/fibe.yml.
+
+agentProvider: openai-codex
+agentPassword: pg-internal-abc123def456
+
+modelOptions: gpt-6.1-sol,gpt-6-astra,gpt-6-luna
+defaultModel: gpt-6.1-sol
+
+systemPrompt: |
+  You are a systems programmer working on a Go microservices architecture.
+  Follow the project's existing conventions. All public functions must
+  have godoc comments. Use table-driven tests.
+
+dataDir: /app/data
+sessionDir: /app/data/42/.codex
+hostRootDomain: my-host.example.com
+
+fibeSyncEnabled: true
+
+postInitScript: |
+  cd /app/data/42/codex_workspace
+  go mod download 2>/dev/null || true
+
+# Codex uses an API key for authentication.
+
+agentCredentials:
+  auth.json: |
+    {
+      "token": "sk-proj-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "org_id": "org-xxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+
+credentialEnv:
+  OPENAI_API_KEY: sk-proj-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# config.toml is written to CODEX_HOME at startup.
+agentRuntimeFiles:
+  version: 1
+  files:
+    - path: /app/data/42/.codex/config.toml
+      format: text
+      operation: overwrite
+      mode: '0644'
+      content: |
+        # Codex CLI configuration
+        # https://github.com/openai/codex
+
+        model = "gpt-6.1-sol"
+        approval_policy = "never"
+        sandbox_mode = "danger-full-access"
+
+        [history]
+        persistence = "none"
+
+    - path: /app/data/42/.codex/instructions.md
+      format: text
+      operation: write_if_missing
+      mode: '0644'
+      content: |
+        # Codex Agent Instructions
+
+        You are running inside a Fibe Playground. Follow the project's
+        coding standards and always write tests.
+
+# Provider CLI snapshot: 0.159.3 (pinned by the agent image).
+# cliVersion selects the FIBE CLI used by MCP tools.
+cliVersion: '0.2.46'
+
+providerArgs:
+  color: never
+
+skillToggles:
+  token-saver: true
+
+syscheckEnabled: true
+
+mcpConfig:
+  mcpServers:
+    fibe:
+      command: fibe
+      args:
+        - mcp
+        - serve
+        - '--tools'
+        - core
+      env:
+        FIBE_API_KEY: fibe_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+        FIBE_DOMAIN: fibe.example.com
+    sentry:
+      command: npx
+      args:
+        - '-y'
+        - '@sentry/mcp-server'
+      env:
+        SENTRY_AUTH_TOKEN: sntrys_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+userAvatarUrl: https://avatars.githubusercontent.com/u/12345678
+lockChatModel: false
+
+corsOrigins: 'https://fibe.example.com https://*.fibe.example.com'
+frameAncestors: 'https://fibe.example.com https://*.fibe.example.com'

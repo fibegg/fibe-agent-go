@@ -1,0 +1,102 @@
+# Generated OpenCode configuration, mounted at /app/fibe.yml.
+
+agentProvider: opencode
+agentPassword: pg-internal-abc123def456
+agentAuthMode: api-token
+
+# OpenRouter and local models are supported.
+# Refresh account-visible provider/model IDs rather than assuming availability.
+modelOptions: ''
+defaultModel: ''
+
+systemPrompt: |
+  You are a DevOps engineer specializing in Kubernetes, Terraform, and
+  CI/CD pipelines. Write infrastructure as code. Document all changes
+  in commit messages following Conventional Commits.
+
+dataDir: /app/data
+sessionDir: /app/data/42/.local/share/opencode
+hostRootDomain: my-host.example.com
+
+fibeSyncEnabled: true
+
+postInitScript: |
+  cd /app/data/42/opencode_workspace
+  terraform init -backend=false 2>/dev/null || true
+
+# OpenCode uses OpenRouter API keys by default.
+
+agentCredentials:
+  auth.json: |
+    {
+      "provider": "openrouter",
+      "api_key": "sk-or-v1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+
+credentialEnv:
+  OPENROUTER_API_KEY: sk-or-v1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# opencode.json is written to the workspace root at startup.
+agentRuntimeFiles:
+  version: 1
+  files:
+    - path: /app/data/42/opencode_workspace/opencode.json
+      format: text
+      operation: write_if_missing
+      mode: '0644'
+      content: |
+        {
+          "$schema": "https://opencode.ai/config.json",
+          "permission": "allow",
+          "autoupdate": false,
+          "share": "disabled"
+        }
+
+    - path: /app/data/42/opencode_workspace/.opencode/instructions.md
+      format: text
+      operation: write_if_missing
+      mode: '0644'
+      content: |
+        # OpenCode Agent Instructions
+
+        You are running inside a Fibe Playground. Follow the project's
+        conventions. Use infrastructure-as-code patterns.
+
+        ## Available Tools
+        - Fibe MCP server for platform operations
+        - Docker MCP server for container management
+
+# Provider CLI snapshot: 1.18.34 (pinned by the agent image).
+# cliVersion selects the FIBE CLI used by MCP tools.
+cliVersion: '0.2.46'
+
+providerArgs:
+  auto: true
+
+skillToggles:
+  token-saver: true
+
+syscheckEnabled: false
+
+mcpConfig:
+  mcpServers:
+    fibe:
+      command: fibe
+      args:
+        - mcp
+        - serve
+        - '--tools'
+        - core
+      env:
+        FIBE_API_KEY: fibe_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+        FIBE_DOMAIN: fibe.example.com
+    docker:
+      command: uvx
+      args:
+        - mcp-server-docker
+
+userAvatarUrl: https://avatars.githubusercontent.com/u/12345678
+lockChatModel: false
+
+corsOrigins: 'https://fibe.example.com https://*.fibe.example.com'
+frameAncestors: 'https://fibe.example.com https://*.fibe.example.com'

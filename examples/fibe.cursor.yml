@@ -1,0 +1,94 @@
+# Generated Cursor configuration, mounted at /app/fibe.yml.
+
+agentProvider: cursor
+agentPassword: pg-internal-abc123def456
+agentAuthMode: api-token
+
+# Discover account-visible model IDs through cursor-agent models.
+modelOptions: ''
+defaultModel: ''
+
+systemPrompt: |
+  You are a frontend specialist working with React, TypeScript, and
+  TailwindCSS. Prioritize accessibility (a11y) and responsive design.
+  Use Radix UI primitives for interactive components.
+
+dataDir: /app/data
+sessionDir: /app/data/42/.cursor
+hostRootDomain: my-host.example.com
+
+fibeSyncEnabled: true
+
+postInitScript: |
+  cd /app/data/42/cursor_workspace
+  npm ci 2>/dev/null || true
+
+credentialEnv:
+  CURSOR_API_KEY: cursor_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+agentRuntimeFiles:
+  version: 1
+  files:
+    - path: /app/data/42/cursor_workspace/.cursor/rules/fibe-runtime.mdc
+      format: text
+      operation: overwrite
+      mode: '0644'
+      content: |
+        ---
+        description: Fibe Platform runtime rules
+        globs: ["**/*"]
+        alwaysApply: true
+        ---
+
+        # Fibe Runtime Rules
+
+        You are running inside a Fibe Playground container.
+
+        ## Constraints
+        - Do not modify files outside the workspace directory
+        - Always run tests before committing
+        - Use the MCP tools available to you for platform operations
+
+        ## Code Style
+        - Use TypeScript strict mode
+        - Prefer functional components with hooks
+        - Use CSS modules or Tailwind for styling
+
+# Provider CLI snapshot: 2026.09.28-64d2043 (pinned by the agent image).
+# cliVersion selects the FIBE CLI used by MCP tools.
+cliVersion: '0.2.46'
+
+providerArgs:
+  trust: true
+  approve-mcps: true
+
+skillToggles:
+  token-saver: true
+
+syscheckEnabled: true
+
+mcpConfig:
+  mcpServers:
+    fibe:
+      command: fibe
+      args:
+        - mcp
+        - serve
+        - '--tools'
+        - core
+      env:
+        FIBE_API_KEY: fibe_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+        FIBE_DOMAIN: fibe.example.com
+    brave-search:
+      command: npx
+      args:
+        - '-y'
+        - '@modelcontextprotocol/server-brave-search'
+      env:
+        BRAVE_API_KEY: BSAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+userAvatarUrl: https://avatars.githubusercontent.com/u/12345678
+lockChatModel: true
+
+corsOrigins: 'https://fibe.example.com https://*.fibe.example.com'
+frameAncestors: 'https://fibe.example.com https://*.fibe.example.com'

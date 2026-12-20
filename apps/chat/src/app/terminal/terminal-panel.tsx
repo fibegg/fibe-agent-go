@@ -1,0 +1,213 @@
+import { useEffect, useRef } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+
+import { getWsUrl, getAuthTokenForRequest } from '../api-url';
+import { useT } from '../i18n';
+import { getEffectiveTheme, onThemeChanged } from '../theme';
+
+import '@xterm/xterm/css/xterm.css';
+
+const TERMINAL_OPTIONS = {
+  cursorBlink: true,
+  fontSize: 13,
+  fontFamily:
+    '"JetBrains Mono Variable", "JetBrains Mono", "Fira Code", "Cascadia Code", Menlo, monospace',
+  allowProposedApi: true,
+  scrollback: 5000,
+  theme: {
+    black: '#1e293b',
+    red: '#f87171',
+    green: '#4ade80',
+    yellow: '#facc15',
+    blue: '#818cf8',
+    magenta: '#c084fc',
+    cyan: '#22d3ee',
+    white: '#e2e8f0',
+    brightBlack: '#475569',
+    brightRed: '#fca5a5',
+    brightGreen: '#86efac',
+    brightYellow: '#fde047',
+    brightBlue: '#a5b4fc',
+    brightMagenta: '#d8b4fe',
+    brightCyan: '#67e8f9',
+    brightWhite: '#f8fafc',
+  },
+} as const;
+
+export function buildTerminalWsUrl(): string {
+  const token = getAuthTokenForRequest();
+  const base = getWsUrl();
+  return token
+    ? `${base}/ws-terminal?token=${encodeURIComponent(token)}`
+    : `${base}/ws-terminal`;
+}
+
+interface TerminalPanelProps {
+  onClose?: () => void;
+}
+
+export function TerminalPanel({
+  onClose = () => undefined,
+}: TerminalPanelProps) {
+  const t = useT();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const browserTheme = () => {
+      const dark = getEffectiveTheme() === 'dark';
+      return {
+        ...TERMINAL_OPTIONS.theme,
+        background: dark ? '#09090b' : '#fafafa',
+        foreground: dark ? '#fafafa' : '#18181b',
+        cursor: dark ? '#fafafa' : '#18181b',
+        cursorAccent: dark ? '#09090b' : '#fafafa',
+        selectionBackground: dark ? '#3f3f46' : '#e4e4e7',
+        ...(dark
+          ? {}
+          : {
+              red: '#b91c1c',
+              green: '#15803d',
+              yellow: '#a16207',
+              blue: '#4338ca',
+              magenta: '#7e22ce',
+              cyan: '#0e7490',
+              white: '#71717a',
+              brightBlack: '#71717a',
+              brightRed: '#dc2626',
+              brightGreen: '#16a34a',
+              brightYellow: '#b45309',
+              brightBlue: '#4f46e5',
+              brightMagenta: '#9333ea',
+              brightCyan: '#0891b2',
+              brightWhite: '#18181b',
+            }),
+      };
+    };
+    const term = new Terminal({ ...TERMINAL_OPTIONS, theme: browserTheme() });
+    const unsubscribeTheme = onThemeChanged(() => {
+      term.options.theme = browserTheme();
+    });
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.loadAddon(new WebLinksAddon());
+    term.open(container);
+
+    termRef.current = term;
+    fitAddonRef.current = fitAddon;
+
+    requestAnimationFrame(() => {
+      try {
+        fitAddon.fit();
+      } catch {
+        /* ignore */
+      }
+    });
+
+    const ws = new WebSocket(buildTerminalWsUrl());
+    wsRef.current = ws;
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      ws.send(
+        JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
+      );
+    };
+
+    ws.onmessage = ({ data }) => {
+      term.write(
+        typeof data === 'string' ? data : new Uint8Array(data as ArrayBuffer),
+      );
+    };
+
+    ws.onclose = () => {
+      term.write('\r\n\x1b[90m[Terminal session closed]\x1b[0m\r\n');
+    };
+
+    ws.onerror = () => {
+      term.write(
+        '\r\n\x1b[31m[WebSocket error: could not connect to terminal]\x1b[0m\r\n',
+      );
+    };
+
+    const onDataDisposable = term.onData((data) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+    });
+
+    let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
+    const doResize = () => {
+      if (resizeTimeout) clearTimeout(resizeTimeout);
+      resizeTimeout = setTimeout(() => {
+        try {
+          fitAddon.fit();
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'resize',
+                cols: term.cols,
+                rows: term.rows,
+              }),
+            );
+          }
+        } catch {
+          /* ignore */
+        }
+      }, 50);
+    };
+    const ro =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(doResize);
+    if (ro) {
+      ro.observe(container);
+    } else {
+      window.addEventListener('resize', doResize);
+    }
+
+    // On mobile: refit when virtual keyboard appears/disappears
+    const vv = window.visualViewport;
+    if (vv) vv.addEventListener('resize', doResize);
+
+    return () => {
+      unsubscribeTheme();
+      if (resizeTimeout) clearTimeout(resizeTimeout);
+      ro?.disconnect();
+      if (!ro) window.removeEventListener('resize', doResize);
+      if (vv) vv.removeEventListener('resize', doResize);
+      onDataDisposable.dispose();
+      ws.close();
+      term.dispose();
+      wsRef.current = null;
+      termRef.current = null;
+      fitAddonRef.current = null;
+    };
+  }, []);
+
+  return (
+    <div className="flex flex-col h-full min-h-0 bg-background">
+      {/* ── Sub-header: shell info bar ────────────────────────── */}
+      <div className="flex items-center gap-2 px-3 py-1 bg-background border-b border-border shrink-0">
+        <span className="text-[10px] font-medium text-primary/70 tracking-wide">
+          bash
+        </span>
+        <span className="text-[10px] text-muted-foreground/40">·</span>
+        <span className="text-[10px] text-muted-foreground/50">fibe-agent</span>
+      </div>
+
+      {/* ── xterm.js mount point ──────────────────────────────── */}
+      <div
+        ref={containerRef}
+        className="flex-1 min-h-0 overflow-hidden px-2 py-1"
+        style={{ background: 'var(--background)' }}
+        aria-label={t('header.terminal')}
+      />
+    </div>
+  );
+}

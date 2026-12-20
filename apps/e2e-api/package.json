@@ -1,0 +1,24 @@
+{
+  "name": "@fibe.gg/e2e-api",
+  "version": "0.0.1",
+  "private": true,
+  "nx": {
+    "name": "e2e-api",
+    "targets": {
+      "typecheck": {
+        "executor": "nx:run-commands",
+        "options": {
+          "command": "tsc -p tsconfig.typecheck.json --noEmit",
+          "cwd": "apps/e2e-api"
+        }
+      },
+      "e2e": {
+        "executor": "nx:run-commands",
+        "options": {
+          "command": "node ../../scripts/ci/api-e2e.mjs",
+          "cwd": "apps/e2e-api"
+        }
+      }
+    }
+  }
+}

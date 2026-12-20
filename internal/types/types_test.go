@@ -1,0 +1,89 @@
+package types
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestModeTriggersAndStreaming(t *testing.T) {
+	assert.Equal(t, "Casting...", ResolveAgentMode("casting"))
+	assert.Equal(t, "Building...", ResolveAgentMode("[MODE:BUILD]"))
+	assert.Equal(t, "Building...", ResolveAgentMode("MODE:BUILDING"))
+	assert.Equal(t, "", ResolveAgentMode("[MODE:GREENFIELD]"))
+
+	var seen []string
+	stream := NewModeTriggerStream(func(m string) { seen = append(seen, m) })
+	out1 := stream.Push("Hello [MODE:CAS")
+	assert.Equal(t, "Hello ", out1)
+	out2 := stream.Push("TING] world")
+	assert.Equal(t, " world", out2)
+	out3 := stream.Flush()
+	assert.Equal(t, "", out3)
+	assert.Equal(t, []string{"Casting..."}, seen)
+
+	assert.Equal(t, "Actual reply", StripLeadingModeMarkers("**[MODE:EXPLORING]**\n\nActual reply"))
+	assert.Equal(t, "Actual reply", StripLeadingModeMarkers("[MODE]Overseeing...[/MODE]\nActual reply"))
+}
+
+func TestProviderFailureClassification(t *testing.T) {
+	authErr := DetectProviderAuthFailure("Gemini", "HTTP 401 Unauthorized")
+	require.NotNil(t, authErr)
+	assert.Contains(t, authErr.Error(), "Authentication failed for Gemini: the credentials were rejected")
+
+	quota := DetectProviderFailure(`{"error":{"status":"RESOURCE_EXHAUSTED","code":429}}`)
+	require.NotNil(t, quota)
+	assert.Equal(t, "quota", quota.Kind)
+
+	missing := DetectProviderFailure("No conversation found with session ID: 123")
+	require.NotNil(t, missing)
+	assert.Equal(t, "missing_session", missing.Kind)
+}
+
+func TestResponseFormatAndGenerativeChatSchemas(t *testing.T) {
+	_, err := CompileResponseFormat(json.RawMessage(`{"type":"json_schema","schema":{"type":"string"}}`))
+	require.Error(t, err)
+	assert.Equal(t, "schema must be a JSON Schema with type: object", err.Error())
+
+	_, err = CompileResponseFormat(json.RawMessage(`{"type":"json_schema","schema":{"type":"object","unknownKeyword":true}}`))
+	require.Error(t, err)
+
+	_, err = CompileResponseFormat(json.RawMessage(`{"type":"json_schema","schema":{"type":"object","properties":{"x":{"$ref":"https://evil.test/s.json"}}}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "only local schema references")
+
+	// Validate both real generative-chat v1 and v2 contracts!
+	for _, pair := range []struct {
+		schemaFile  string
+		exampleFile string
+		textFile    string
+	}{
+		{"schema.json", "example.json", "text-example.json"},
+		{"schema-v2.json", "example-v2.json", "text-example-v2.json"},
+	} {
+		schemaPath := filepath.Join("..", "..", "contracts", "generative-chat", pair.schemaFile)
+		schemaRaw, err := os.ReadFile(schemaPath)
+		require.NoError(t, err)
+
+		wrapped, err := json.Marshal(map[string]any{
+			"type":   "json_schema",
+			"schema": json.RawMessage(schemaRaw),
+		})
+		require.NoError(t, err)
+
+		compiled, err := CompileResponseFormat(wrapped)
+		require.NoError(t, err, "compile %s", pair.schemaFile)
+
+		for _, ex := range []string{pair.exampleFile, pair.textFile} {
+			exRaw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "generative-chat", ex))
+			require.NoError(t, err)
+			parsed, err := ParseStructuredOutput(string(exRaw))
+			require.NoError(t, err)
+			require.NoError(t, compiled.Validate(parsed), "validate %s against %s", ex, pair.schemaFile)
+		}
+	}
+}

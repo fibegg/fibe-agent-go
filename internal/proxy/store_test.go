@@ -1,0 +1,96 @@
+package proxy
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func sampleRecord(id string, prov ProviderName) CapturedProviderRequest {
+	reqBody := `{"model":"claude"}`
+	resBody := `{"ok":true}`
+	return CapturedProviderRequest{
+		ID:        id,
+		Timestamp: "2026-12-20T18:00:00.000Z",
+		Provider:  prov,
+		Request: CapturedRequest{
+			Method:  "POST",
+			URL:     "https://api.anthropic.com/v1/messages",
+			Headers: map[string]string{"content-type": "application/json"},
+			Body:    &reqBody,
+		},
+		Response: CapturedResponse{
+			StatusCode:    200,
+			StatusMessage: "OK",
+			Headers:       map[string]string{"content-type": "application/json"},
+			Body:          &resBody,
+		},
+		DurationMs:    120,
+		BytesReceived: 100,
+		BytesSent:     50,
+	}
+}
+
+func TestProviderTrafficStoreBoundedRingEncryptedAndSync(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var syncedConv string
+	var syncedContent string
+
+	store := NewProviderTrafficStore(StoreOptions{
+		DefaultDataDir:            dir,
+		EncryptionKey:             "test-secret-key",
+		MaxRecordsPerConversation: 3,
+		WriteDebounce:             10 * time.Millisecond,
+		OnSyncRawProviders: func(getContent func() string, conversationID string) {
+			mu.Lock()
+			syncedConv = conversationID
+			syncedContent = getContent()
+			mu.Unlock()
+		},
+	})
+	defer func() { _ = store.Close() }()
+
+	require.Empty(t, store.All(""))
+
+	for i := 1; i <= 5; i++ {
+		store.Append(sampleRecord("id-"+strconv.Itoa(i), ProviderAnthropic), "conv-1")
+	}
+
+	// Bounded ring retains the latest 3 records.
+	all := store.All("conv-1")
+	require.Len(t, all, 3)
+	require.Equal(t, []string{"id-3", "id-4", "id-5"}, []string{all[0].ID, all[1].ID, all[2].ID})
+
+	mu.Lock()
+	require.Equal(t, "conv-1", syncedConv)
+	require.Contains(t, syncedContent, `"id-5"`)
+	mu.Unlock()
+
+	require.NoError(t, store.Flush())
+
+	// Disk file is AES-256-GCM encrypted.
+	raw, err := os.ReadFile(filepath.Join(dir, "raw-providers.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "ENC:")
+
+	// Reload from disk with same key recovers all 3 records.
+	store2 := NewProviderTrafficStore(StoreOptions{
+		DefaultDataDir: dir,
+		EncryptionKey:  "test-secret-key",
+	})
+	defer func() { _ = store2.Close() }()
+	reloaded := store2.All("conv-1")
+	require.Len(t, reloaded, 3)
+	require.Equal(t, "id-3", reloaded[0].ID)
+
+	// Clear empties records and persists.
+	store.Clear("conv-1")
+	require.Empty(t, store.All("conv-1"))
+	require.NoError(t, store.Flush())
+}

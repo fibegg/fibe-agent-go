@@ -1,0 +1,703 @@
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/fibegg/fibe-agent-go/internal/logger"
+)
+
+const proxyCopyBufSize = 32 * 1024
+
+var copyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, proxyCopyBufSize)
+		return &buf
+	},
+}
+
+// ConnectProxyOptions configures ConnectProxy.
+type ConnectProxyOptions struct {
+	CertManager        *CertificateManager
+	OnCapturedRequest  func(record CapturedProviderRequest, conversationID string)
+	MaxBodySize        int
+	RedactBodies       bool
+	InterceptedDomains map[string]ProviderName
+	UpstreamDialer     func(ctx context.Context, network, addr string) (net.Conn, error)
+	UpstreamTLSConfig  func(hostname string) *tls.Config
+}
+
+// ConnectProxy is an HTTP CONNECT proxy on 127.0.0.1:0 that performs dual-TLS MITM
+// interception for known AI provider domains and raw TCP passthrough for all other hosts.
+type ConnectProxy struct {
+	opts     ConnectProxyOptions
+	log      *logger.Logger
+	server   *http.Server
+	listener net.Listener
+
+	mu     sync.Mutex
+	port   int
+	closed bool
+	conns  map[net.Conn]struct{}
+
+	wg sync.WaitGroup
+}
+
+// NewConnectProxy constructs a ConnectProxy without starting the listener yet.
+func NewConnectProxy(opts ConnectProxyOptions) *ConnectProxy {
+	if opts.InterceptedDomains == nil {
+		opts.InterceptedDomains = ProviderDomainMap
+	}
+	if opts.UpstreamDialer == nil {
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		opts.UpstreamDialer = dialer.DialContext
+	}
+	if opts.UpstreamTLSConfig == nil {
+		opts.UpstreamTLSConfig = func(hostname string) *tls.Config {
+			return &tls.Config{
+				ServerName: hostname,
+				NextProtos: []string{"http/1.1"},
+			}
+		}
+	}
+	p := &ConnectProxy{
+		opts:  opts,
+		log:   logger.New("ConnectProxy"),
+		conns: make(map[net.Conn]struct{}),
+	}
+	p.server = &http.Server{
+		Handler: http.HandlerFunc(p.serveHTTP),
+	}
+	return p
+}
+
+// Start binds the proxy on 127.0.0.1:0 and starts serving CONNECT requests.
+func (p *ConnectProxy) Start() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = ln.Close()
+		return 0, errors.New("Failed to determine proxy port")
+	}
+
+	p.mu.Lock()
+	p.listener = ln
+	p.port = tcpAddr.Port
+	p.closed = false
+	p.mu.Unlock()
+
+	p.log.Log(fmt.Sprintf("MITM proxy listening on 127.0.0.1:%d", tcpAddr.Port))
+
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		if err := p.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			p.log.Error(fmt.Sprintf("Proxy server error: %v", err))
+		}
+	}()
+
+	return tcpAddr.Port, nil
+}
+
+// Stop closes the listener and forcefully destroys all active client/upstream CONNECT
+// sockets, waiting up to 2 seconds for shutdown completion.
+func (p *ConnectProxy) Stop() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	activeConns := make([]net.Conn, 0, len(p.conns))
+	for c := range p.conns {
+		activeConns = append(activeConns, c)
+	}
+	p.mu.Unlock()
+
+	for _, c := range activeConns {
+		_ = c.Close()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	closeErr := p.server.Close()
+
+	done := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return closeErr
+	case <-ctx.Done():
+		return errors.New("Provider proxy did not close within 2 seconds")
+	}
+}
+
+// GetPort returns the ephemeral loopback port the proxy bound to.
+func (p *ConnectProxy) GetPort() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.port
+}
+
+func (p *ConnectProxy) trackConn(c net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	p.conns[c] = struct{}{}
+	return true
+}
+
+func (p *ConnectProxy) untrackConn(c net.Conn) {
+	p.mu.Lock()
+	delete(p.conns, c)
+	p.mu.Unlock()
+}
+
+func (p *ConnectProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodConnect {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_, _ = io.WriteString(w, "This proxy only supports CONNECT tunneling.")
+		return
+	}
+
+	hostname, port := parseConnectTarget(r)
+	if hostname == "" {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\n\r\n")
+				_ = conn.Close()
+				return
+			}
+		}
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "Hijacking not supported", http.StatusInternalServerError)
+		return
+	}
+	clientConn, brw, err := hj.Hijack()
+	if err != nil {
+		p.log.Warn(fmt.Sprintf("CONNECT hijack error: %v", err))
+		return
+	}
+
+	var head []byte
+	if brw != nil && brw.Reader.Buffered() > 0 {
+		head = make([]byte, brw.Reader.Buffered())
+		n, _ := io.ReadFull(brw.Reader, head)
+		head = head[:n]
+	}
+
+	if !p.trackConn(clientConn) {
+		_ = clientConn.Close()
+		return
+	}
+
+	conversationID := extractConversationID(r.Header.Get("Proxy-Authorization"))
+	providerName, intercept := p.opts.InterceptedDomains[hostname]
+
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		defer p.untrackConn(clientConn)
+		defer clientConn.Close()
+
+		if intercept {
+			p.handleInterceptedConnect(hostname, port, providerName, clientConn, head, conversationID)
+		} else {
+			p.handlePassthroughConnect(hostname, port, clientConn, head)
+		}
+	}()
+}
+
+func parseConnectTarget(r *http.Request) (string, int) {
+	target := r.Host
+	if target == "" {
+		target = r.RequestURI
+	}
+	if target == "" {
+		return "", 0
+	}
+	if host, portStr, err := net.SplitHostPort(target); err == nil {
+		port, pErr := strconv.Atoi(portStr)
+		if pErr != nil || port <= 0 {
+			port = 443
+		}
+		return host, port
+	}
+	// No port present; treat as host:443 unless malformed.
+	if strings.Contains(target, ":") && !strings.HasPrefix(target, "[") {
+		parts := strings.SplitN(target, ":", 2)
+		port, err := strconv.Atoi(parts[1])
+		if err != nil || port <= 0 {
+			port = 443
+		}
+		return parts[0], port
+	}
+	return strings.Trim(target, "[]"), 443
+}
+
+func extractConversationID(header string) string {
+	if !strings.HasPrefix(header, "Basic ") {
+		return ""
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(header[len("Basic "):]))
+	if err != nil {
+		return ""
+	}
+	raw := string(decoded)
+	var user string
+	switch {
+	case strings.HasSuffix(raw, ":"):
+		// Empty Basic password (standard HTTPS_PROXY=http://<convId>@127.0.0.1:<port>):
+		// preserve any colons inside the conversation ID itself (e.g. "conv:123:").
+		user = raw[:len(raw)-1]
+	case strings.IndexByte(raw, ':') >= 0:
+		user = raw[:strings.IndexByte(raw, ':')]
+	default:
+		user = raw
+	}
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return ""
+	}
+	if strings.ContainsRune(user, '%') {
+		if unescaped, err := url.PathUnescape(user); err == nil {
+			user = strings.TrimSpace(unescaped)
+		}
+	}
+	return user
+}
+
+type prefixedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *prefixedConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
+
+func wrapConnWithHead(c net.Conn, head []byte) net.Conn {
+	if len(head) == 0 {
+		return c
+	}
+	return &prefixedConn{
+		Conn: c,
+		r:    io.MultiReader(bufio.NewReaderSize(strings.NewReader(string(head)), len(head)), c),
+	}
+}
+
+func (p *ConnectProxy) handleInterceptedConnect(
+	hostname string,
+	port int,
+	providerName ProviderName,
+	clientConn net.Conn,
+	head []byte,
+	conversationID string,
+) {
+	if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+
+	recorder := NewTrafficRecorder(hostname, port, func(record CapturedProviderRequest) {
+		if p.opts.OnCapturedRequest != nil {
+			p.opts.OnCapturedRequest(record, conversationID)
+		}
+	}, RecorderOptions{
+		MaxBodySize:  p.opts.MaxBodySize,
+		RedactBodies: p.opts.RedactBodies,
+		Provider:     providerName,
+	})
+
+	leaf, err := p.opts.CertManager.GetLeafCert(hostname)
+	if err != nil {
+		p.log.Warn(fmt.Sprintf("Leaf cert generation failed (%s): %v", hostname, err))
+		recorder.End("cert_error: " + err.Error())
+		return
+	}
+
+	rawClient := wrapConnWithHead(clientConn, head)
+	clientTLS := tls.Server(rawClient, &tls.Config{
+		Certificates: []tls.Certificate{leaf.TLSCert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err := clientTLS.Handshake(); err != nil {
+		p.log.Warn(fmt.Sprintf("Client TLS error (%s): %v", hostname, err))
+		recorder.End("client_error: " + err.Error())
+		return
+	}
+	defer clientTLS.Close()
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	upTCP, err := p.opts.UpstreamDialer(dialCtx, "tcp", net.JoinHostPort(hostname, strconv.Itoa(port)))
+	dialCancel()
+	if err != nil {
+		p.log.Warn(fmt.Sprintf("Server TLS error (%s): %v", hostname, err))
+		recorder.End("server_error: " + err.Error())
+		return
+	}
+	if !p.trackConn(upTCP) {
+		_ = upTCP.Close()
+		recorder.End("server_error: proxy closed")
+		return
+	}
+	defer p.untrackConn(upTCP)
+	defer upTCP.Close()
+
+	upCfg := p.opts.UpstreamTLSConfig(hostname).Clone()
+	if upCfg.ServerName == "" {
+		upCfg.ServerName = hostname
+	}
+	if len(upCfg.NextProtos) == 0 {
+		upCfg.NextProtos = []string{"http/1.1"}
+	}
+	upstreamTLS := tls.Client(upTCP, upCfg)
+	if err := upstreamTLS.Handshake(); err != nil {
+		p.log.Warn(fmt.Sprintf("Server TLS error (%s): %v", hostname, err))
+		recorder.End("server_error: " + err.Error())
+		return
+	}
+	defer upstreamTLS.Close()
+
+	var (
+		errMu      sync.Mutex
+		captureErr string
+		serverDone atomic.Bool
+		clientDone atomic.Bool
+		pumpWG     sync.WaitGroup
+	)
+	recordErr := func(prefix string, e error) {
+		if e == nil || errors.Is(e, io.EOF) || errors.Is(e, net.ErrClosed) {
+			return
+		}
+		errMu.Lock()
+		if captureErr == "" {
+			captureErr = prefix + ": " + e.Error()
+		}
+		errMu.Unlock()
+	}
+
+	pumpWG.Add(2)
+	// Client -> Upstream
+	go func() {
+		defer pumpWG.Done()
+		err := copyWithTap(upstreamTLS, clientTLS, recorder.FeedRequest)
+		clientDone.Store(true)
+		if !(serverDone.Load() && errors.Is(err, os.ErrDeadlineExceeded)) {
+			recordErr("client_error", err)
+		}
+		_ = upstreamTLS.CloseWrite()
+	}()
+	// Upstream -> Client
+	go func() {
+		defer pumpWG.Done()
+		err := copyWithTap(clientTLS, upstreamTLS, recorder.FeedResponse)
+		serverDone.Store(true)
+		if !(clientDone.Load() && errors.Is(err, os.ErrDeadlineExceeded)) {
+			recordErr("server_error", err)
+		}
+		_ = clientTLS.CloseWrite()
+		// Unblock client->upstream read gracefully without resetting the socket while the client drains response bytes.
+		_ = clientTLS.SetReadDeadline(time.Now())
+	}()
+
+	pumpWG.Wait()
+	recorder.End(captureErr)
+}
+
+func (p *ConnectProxy) handlePassthroughConnect(hostname string, port int, clientConn net.Conn, head []byte) {
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	upstreamConn, err := p.opts.UpstreamDialer(dialCtx, "tcp", net.JoinHostPort(hostname, strconv.Itoa(port)))
+	dialCancel()
+	if err != nil {
+		p.log.Warn(fmt.Sprintf("Passthrough tunnel error (%s:%d): %v", hostname, port, err))
+		_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+		return
+	}
+	if !p.trackConn(upstreamConn) {
+		_ = upstreamConn.Close()
+		return
+	}
+	defer p.untrackConn(upstreamConn)
+	defer upstreamConn.Close()
+
+	if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	if len(head) > 0 {
+		if _, err := upstreamConn.Write(head); err != nil {
+			return
+		}
+	}
+
+	var pumpWG sync.WaitGroup
+	pumpWG.Add(2)
+	go func() {
+		defer pumpWG.Done()
+		bufPtr := copyBufPool.Get().(*[]byte)
+		defer copyBufPool.Put(bufPtr)
+		_, _ = io.CopyBuffer(upstreamConn, clientConn, *bufPtr)
+		_ = upstreamConn.Close()
+	}()
+	go func() {
+		defer pumpWG.Done()
+		bufPtr := copyBufPool.Get().(*[]byte)
+		defer copyBufPool.Put(bufPtr)
+		_, _ = io.CopyBuffer(clientConn, upstreamConn, *bufPtr)
+		_ = clientConn.Close()
+	}()
+	pumpWG.Wait()
+}
+
+func copyWithTap(dst io.Writer, src io.Reader, tap func([]byte)) error {
+	bufPtr := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufPtr)
+	buf := *bufPtr
+	for {
+		n, rErr := src.Read(buf)
+		if n > 0 {
+			tap(buf[:n])
+			if _, wErr := dst.Write(buf[:n]); wErr != nil {
+				return wErr
+			}
+		}
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				return nil
+			}
+			return rErr
+		}
+	}
+}
+
+// TrafficAppender receives captured provider requests from ProxyService.
+type TrafficAppender interface {
+	Append(record CapturedProviderRequest, conversationID string)
+}
+
+// CaptureSettingsReader supplies the initial rawProviderCapture preference to ProxyService.
+type CaptureSettingsReader interface {
+	GetRawProviderCapture() bool
+}
+
+// managedCerts & managedProxy allow dependency injection for failure/rollback tests.
+type managedCerts interface {
+	GetCACertPath() string
+	Cleanup() error
+}
+
+type managedProxy interface {
+	Start() (int, error)
+	Stop() error
+	GetPort() int
+}
+
+// ProxyServiceOptions configures ProxyService.
+type ProxyServiceOptions struct {
+	Settings      CaptureSettingsReader
+	CertManagerFn func() (*CertificateManager, error)
+	ProxyFn       func(opts ConnectProxyOptions) (*ConnectProxy, error)
+	// Test hooks for failure/rollback scenarios:
+	managedCertsFn func() (managedCerts, error)
+	managedProxyFn func(opts ConnectProxyOptions) (managedProxy, error)
+}
+
+// ProxyService manages the serialized lifecycle of the local MITM proxy, its ephemeral CA,
+// and the __FIBE_PROXY_PORT / __FIBE_PROXY_CA_PATH process environment variables.
+type ProxyService struct {
+	log          *logger.Logger
+	trafficStore TrafficAppender
+	opts         ProxyServiceOptions
+
+	transitionMu sync.Mutex
+	certManager  managedCerts
+	proxy        managedProxy
+	enabled      atomic.Bool
+	destroyed    atomic.Bool
+}
+
+// NewProxyService creates a ProxyService.
+func NewProxyService(trafficStore TrafficAppender, opts ...ProxyServiceOptions) *ProxyService {
+	var o ProxyServiceOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	return &ProxyService{
+		log:          logger.New("ProxyService"),
+		trafficStore: trafficStore,
+		opts:         o,
+	}
+}
+
+// Init starts the proxy on boot if rawProviderCapture is enabled in settings or PROVIDER_TRAFFIC_CAPTURE=true.
+func (s *ProxyService) Init(ctx context.Context) error {
+	captureEnabled := os.Getenv("PROVIDER_TRAFFIC_CAPTURE") == "true"
+	if s.opts.Settings != nil {
+		captureEnabled = s.opts.Settings.GetRawProviderCapture()
+	}
+	if !captureEnabled {
+		s.log.Log("Provider traffic capture is disabled (set PROVIDER_TRAFFIC_CAPTURE=true to enable)")
+		return nil
+	}
+	return s.SetCaptureEnabled(ctx, true)
+}
+
+// SetCaptureEnabled serializes start/stop transitions of the MITM proxy.
+func (s *ProxyService) SetCaptureEnabled(_ context.Context, enabled bool) error {
+	s.transitionMu.Lock()
+	defer s.transitionMu.Unlock()
+
+	if enabled && s.destroyed.Load() {
+		return errors.New("Provider capture is shutting down")
+	}
+	if enabled {
+		return s.startCaptureLocked()
+	}
+	return s.stopCaptureLocked()
+}
+
+// IsEnabled reports whether the MITM proxy is currently active.
+func (s *ProxyService) IsEnabled() bool {
+	return s.enabled.Load()
+}
+
+// Close marks ProxyService as shutting down and disables capture.
+func (s *ProxyService) Close(ctx context.Context) error {
+	s.destroyed.Store(true)
+	return s.SetCaptureEnabled(ctx, false)
+}
+
+func (s *ProxyService) startCaptureLocked() error {
+	if s.enabled.Load() {
+		return nil
+	}
+	// Clean up any leftover resources from a previous partial startup failure.
+	if s.proxy != nil || s.certManager != nil {
+		if err := s.stopCaptureLocked(); err != nil {
+			return err
+		}
+	}
+	s.log.Log("Initializing MITM provider traffic capture...")
+	CleanupStale("")
+
+	maxBodySize := 0
+	if raw := strings.TrimSpace(os.Getenv("PROVIDER_TRAFFIC_MAX_BODY_SIZE")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			maxBodySize = parsed
+		}
+	}
+	redactBodies := os.Getenv("PROVIDER_TRAFFIC_REDACT_BODIES") == "true"
+
+	var cm *CertificateManager
+	var mcm managedCerts
+	var err error
+	if s.opts.managedCertsFn != nil {
+		mcm, err = s.opts.managedCertsFn()
+	} else if s.opts.CertManagerFn != nil {
+		cm, err = s.opts.CertManagerFn()
+		mcm = cm
+	} else {
+		cm, err = NewCertificateManager()
+		mcm = cm
+	}
+	if err != nil {
+		_ = s.stopCaptureLocked()
+		return err
+	}
+	s.certManager = mcm
+
+	proxyOpts := ConnectProxyOptions{
+		CertManager: cm,
+		OnCapturedRequest: func(record CapturedProviderRequest, conversationID string) {
+			s.log.Debug(fmt.Sprintf("Captured %s %s -> %d (%dms)",
+				record.Request.Method, record.Request.URL, record.Response.StatusCode, record.DurationMs))
+			if s.trafficStore != nil {
+				s.trafficStore.Append(record, conversationID)
+			}
+		},
+		MaxBodySize:  maxBodySize,
+		RedactBodies: redactBodies,
+	}
+
+	var mp managedProxy
+	if s.opts.managedProxyFn != nil {
+		mp, err = s.opts.managedProxyFn(proxyOpts)
+	} else if s.opts.ProxyFn != nil {
+		mp, err = s.opts.ProxyFn(proxyOpts)
+	} else {
+		mp = NewConnectProxy(proxyOpts)
+	}
+	if err != nil {
+		_ = s.stopCaptureLocked()
+		return err
+	}
+	s.proxy = mp
+
+	port, err := mp.Start()
+	if err != nil {
+		_ = s.stopCaptureLocked()
+		return err
+	}
+
+	caPath := s.certManager.GetCACertPath()
+	_ = os.Setenv("__FIBE_PROXY_PORT", strconv.Itoa(port))
+	_ = os.Setenv("__FIBE_PROXY_CA_PATH", caPath)
+	s.enabled.Store(true)
+
+	s.log.Log(fmt.Sprintf("MITM proxy active on 127.0.0.1:%d: CA cert at %s", port, caPath))
+	return nil
+}
+
+func (s *ProxyService) stopCaptureLocked() error {
+	if !s.enabled.Load() && s.proxy == nil && s.certManager == nil {
+		return nil
+	}
+	s.log.Log("Shutting down MITM proxy...")
+	if s.proxy != nil {
+		if err := s.proxy.Stop(); err != nil {
+			return err
+		}
+		s.proxy = nil
+	}
+	s.enabled.Store(false)
+	_ = os.Unsetenv("__FIBE_PROXY_PORT")
+	_ = os.Unsetenv("__FIBE_PROXY_CA_PATH")
+
+	if s.certManager != nil {
+		if err := s.certManager.Cleanup(); err != nil {
+			return err
+		}
+		s.certManager = nil
+	}
+	s.log.Log("MITM proxy shut down.")
+	return nil
+}

@@ -1,0 +1,187 @@
+import {
+  Check,
+  ChevronDown,
+  Circle,
+  CircleAlert,
+  Loader2,
+  Search,
+  Terminal,
+  FileText,
+  Wrench,
+} from 'lucide-react';
+import type { ToolActivity, TurnProgress } from '@shared/types';
+import { useT } from '../i18n';
+
+export function TurnProgressRow({
+  progress,
+  live,
+}: {
+  progress: TurnProgress;
+  live: boolean;
+}) {
+  const t = useT();
+  const { plan, tools } = progress;
+  if (!plan.length && !tools.length) return null;
+  const done = plan.filter((s) => s.status === 'completed').length;
+  const current = plan.find((s) => s.status === 'in_progress');
+  const recent = [...tools].reverse();
+  const last =
+    (live && recent.find((tool) => tool.status === 'running')) || recent[0];
+  const title = plan.length
+    ? t('progress.plan', { done, total: plan.length })
+    : t('progress.tools');
+  const toolLabel = (tool: ToolActivity) => {
+    if (tool.command) return tool.command;
+    if (tool.query) return t('progress.search', { query: tool.query });
+    if (tool.path) return tool.path;
+    if (tool.role || tool.name === 'collabAgentToolCall') {
+      return [t('progress.subAgent'), tool.role, tool.model].filter(Boolean).join(' · ');
+    }
+    return tool.name;
+  };
+  const summary = live ? current?.text || (last && toolLabel(last)) : '';
+  const failures = tools.filter((tool) => tool.status === 'failed').length;
+  return (
+    <details className="group/progress min-w-0 shrink-0 border-b border-border/60 bg-muted/20 text-xs">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-muted-foreground hover:bg-muted/60 sm:px-4">
+        <ChevronDown
+          className="size-3.5 shrink-0 group-open/progress:rotate-180"
+          aria-hidden
+        />
+        <span className="shrink-0 font-medium text-foreground">{title}</span>
+        <span className="min-w-0 flex-1 truncate">{summary}</span>
+        {failures > 0 && (
+          <span className="shrink-0 text-destructive">
+            {t('progress.failedCount', { count: failures })}
+          </span>
+        )}
+      </summary>
+      <div className="max-h-[30dvh] space-y-3 overflow-y-auto px-4 pb-3">
+        {plan.length > 0 && (
+          <ol className="space-y-1.5">
+            {plan.map((step, index) => {
+              const active = step.status === 'in_progress' && live;
+              const Icon =
+                step.status === 'completed' ? Check : active ? Loader2 : Circle;
+              return (
+                <li
+                  key={index}
+                  className={`flex items-start gap-2 ${active ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
+                >
+                  <Icon
+                    className={`size-3.5 shrink-0 ${active ? 'motion-safe:animate-spin text-primary' : ''}`}
+                    aria-hidden
+                  />
+                  <span className="sr-only">
+                    {t(
+                      `progress.${step.status === 'in_progress' && !live ? 'unfinished' : step.status}`,
+                    )}{' '}
+                  </span>
+                  <span
+                    className={
+                      step.status === 'cancelled'
+                        ? 'line-through break-all'
+                        : '[overflow-wrap:anywhere]'
+                    }
+                  >
+                    {step.text}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        {tools.length > 0 && (
+          <div>
+            {plan.length > 0 && (
+              <h4 className="mb-1 font-medium">{t('progress.tools')}</h4>
+            )}
+            <ul className="divide-y divide-border/50">
+              {recent.map((tool) => {
+                const Icon =
+                  tool.status === 'failed'
+                    ? CircleAlert
+                    : tool.command
+                      ? Terminal
+                      : tool.query
+                        ? Search
+                        : tool.path
+                          ? FileText
+                          : Wrench;
+                const status =
+                  tool.status === 'running' && !live
+                    ? 'unfinished'
+                    : tool.status;
+                const label = toolLabel(tool);
+                const row = (
+                  <>
+                    <Icon className="size-3.5 shrink-0" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      {label}
+                    </span>
+                    {tool.durationMs != null && (
+                      <span className="tabular-nums">
+                        {t('progress.duration', {
+                          ms: Math.round(tool.durationMs),
+                        })}
+                      </span>
+                    )}
+                    <span
+                      className={status === 'failed' ? 'text-destructive' : ''}
+                    >
+                      {t(`progress.${status}`)}
+                    </span>
+                  </>
+                );
+                const classes =
+                  'flex items-center gap-2 py-1.5 text-muted-foreground';
+                return (
+                  <li key={tool.id} className={tool.parentId ? 'pl-4' : ''}>
+                    {tool.output ||
+                    tool.command ||
+                    tool.query ||
+                    tool.path ||
+                    tool.exitCode != null ? (
+                      <details>
+                        <summary
+                          className={classes + ' cursor-pointer list-none'}
+                        >
+                          {row}
+                          <ChevronDown className="size-3" aria-hidden />
+                        </summary>
+                        <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded-md bg-background p-2 text-[11px] [overflow-wrap:anywhere]">
+                          {label}
+                          {tool.query && tool.path && '\n' + tool.path}
+                          {tool.diff &&
+                            tool.diff.split('\n').map((line, i) => (
+                              <span
+                                key={i}
+                                className={
+                                  line.startsWith('+')
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : line.startsWith('-')
+                                      ? 'text-destructive'
+                                      : ''
+                                }
+                              >
+                                {'\n' + line}
+                              </span>
+                            ))}
+                          {tool.output && '\n' + tool.output}
+                          {tool.exitCode != null &&
+                            '\n' + t('progress.exit', { code: tool.exitCode })}
+                        </pre>
+                      </details>
+                    ) : (
+                      <div className={classes}>{row}</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}

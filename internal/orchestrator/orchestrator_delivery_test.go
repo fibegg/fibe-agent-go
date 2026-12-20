@@ -1,0 +1,988 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/fibegg/fibe-agent-go/internal/conversation"
+	"github.com/fibegg/fibe-agent-go/internal/provider"
+	"github.com/fibegg/fibe-agent-go/internal/stores"
+	"github.com/fibegg/fibe-agent-go/internal/types"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestScheduledDelivery_IdempotencyNormalizationConflictsAndGeneration(t *testing.T) {
+	releaseTurn := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseTurn) }) }
+	t.Cleanup(release)
+	turnStarted := make(chan struct{})
+	var startOnce sync.Once
+
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			startOnce.Do(func() { close(turnStarted) })
+			<-releaseTurn
+			onChunk("settled response")
+			return nil
+		}
+	})
+
+	scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+	require.True(t, scope.Accepted)
+	require.NotEmpty(t, scope.StoreGeneration)
+
+	upperID := "AAAAAAAA-1111-4222-8333-444444444444"
+	lowerID := "aaaaaaaa-1111-4222-8333-444444444444"
+
+	// Wrong storeGeneration rejected immediately.
+	wrongGen, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "hello",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       upperID,
+		StoreGeneration: uuid.NewString(),
+	})
+	require.NoError(t, err)
+	assert.False(t, wrongGen.Accepted)
+	assert.Equal(t, "STORE_GENERATION_CHANGED", wrongGen.Error)
+
+	// First valid request starts turn and normalizes requestId to lowercase.
+	res1, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "hello world",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       upperID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	require.True(t, res1.Accepted, "unexpected rejection: %+v", res1)
+	assert.Equal(t, lowerID, res1.MessageID)
+	assert.Equal(t, "started", res1.Resolution)
+	assert.Equal(t, "running", res1.ExecutionState)
+
+	<-turnStarted
+
+	// Idempotent retry while running returns stored receipt with executionState="running".
+	resRunning, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "hello world",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       lowerID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.True(t, resRunning.Accepted)
+	assert.Equal(t, lowerID, resRunning.MessageID)
+	assert.Equal(t, "started", resRunning.Resolution)
+	assert.Equal(t, "running", resRunning.ExecutionState)
+
+	// Same requestId with different text produces REQUEST_ID_CONFLICT.
+	conflict, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "different text",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       lowerID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.False(t, conflict.Accepted)
+	assert.Equal(t, "REQUEST_ID_CONFLICT", conflict.Error)
+
+	// Finish turn and wait for settlement.
+	release()
+	bundle := h.convMgr.Get(conversation.InboxConversationID)
+	require.NotNil(t, bundle)
+	waitForCondition(t, 5*time.Second, "request completed", func() bool {
+		st, ok := bundle.MessageStore.GetCommittedRequestState(lowerID, scope.StoreGeneration)
+		return ok && st.ExecutionState == "completed" && !h.orch.IsProcessing()
+	})
+
+	// Idempotent retry after completion returns stored receipt with executionState="completed".
+	resCompleted, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "hello world",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       upperID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.True(t, resCompleted.Accepted)
+	assert.Equal(t, "completed", resCompleted.ExecutionState)
+	assert.Len(t, h.strat.getExecuteCalls(), 1, "idempotent replay must not re-run provider")
+
+	// After reset, old storeGeneration fails with STORE_GENERATION_CHANGED.
+	_, err = h.orch.ResetConversation(context.Background(), conversation.InboxConversationID)
+	require.NoError(t, err)
+	afterReset, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "hello world",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       lowerID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.False(t, afterReset.Accepted)
+	assert.Equal(t, "STORE_GENERATION_CHANGED", afterReset.Error)
+}
+
+func TestScheduledDelivery_ConcurrentInFlightCoalesceAndConflict(t *testing.T) {
+	authGate := make(chan struct{})
+	authEntered := make(chan struct{})
+	var enteredOnce sync.Once
+
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.checkAuthFn = func(ctx context.Context) (bool, error) {
+			enteredOnce.Do(func() { close(authEntered) })
+			<-authGate
+			return true, nil
+		}
+	})
+
+	scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+	require.True(t, scope.Accepted)
+	reqID := uuid.NewString()
+
+	var wg sync.WaitGroup
+	var res1, res2, resConflict APISendResult
+	var err1, err2, errConflict error
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		res1, err1 = h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:            "same payload",
+			ConversationID:  conversation.InboxConversationID,
+			RequestID:       reqID,
+			StoreGeneration: scope.StoreGeneration,
+		})
+	}()
+
+	<-authEntered
+
+	// Concurrent same-fingerprint request coalesces onto in-flight admission.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		res2, err2 = h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:            "same payload",
+			ConversationID:  conversation.InboxConversationID,
+			RequestID:       reqID,
+			StoreGeneration: scope.StoreGeneration,
+		})
+	}()
+
+	// Concurrent mismatched-fingerprint request immediately gets REQUEST_ID_CONFLICT.
+	resConflict, errConflict = h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "other payload",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       reqID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, errConflict)
+	assert.False(t, resConflict.Accepted)
+	assert.Equal(t, "REQUEST_ID_CONFLICT", resConflict.Error)
+
+	close(authGate)
+	wg.Wait()
+
+	require.NoError(t, err1)
+	require.NoError(t, err2)
+	assert.True(t, res1.Accepted)
+	assert.Equal(t, res1, res2)
+}
+
+func TestScheduledDelivery_RejectedReceiptCacheAndTransientRetry(t *testing.T) {
+	authed := false
+	var mu sync.Mutex
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.checkAuthFn = func(ctx context.Context) (bool, error) {
+			mu.Lock()
+			v := authed
+			mu.Unlock()
+			return v, nil
+		}
+	})
+
+	scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+	require.True(t, scope.Accepted)
+
+	// 1. Permanent validation failure ("Uploaded file not found") is cached in RejectedReceiptCache.
+	permID := uuid.NewString()
+	r1, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:                "",
+		ConversationID:      conversation.InboxConversationID,
+		AttachmentFilenames: []string{"missing.pdf"},
+		RequestID:           permID,
+		StoreGeneration:     scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.False(t, r1.Accepted)
+	assert.Equal(t, "Uploaded file not found", r1.Error)
+
+	// Replay with same fingerprint returns cached rejection even if file is later uploaded.
+	_, err = h.uploadsSvc.SaveFileFromBuffer([]byte("pdf"), "application/pdf", conversation.InboxConversationID, "missing.pdf")
+	require.NoError(t, err)
+	r1Replay, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:                "",
+		ConversationID:      conversation.InboxConversationID,
+		AttachmentFilenames: []string{"missing.pdf"},
+		RequestID:           permID,
+		StoreGeneration:     scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.False(t, r1Replay.Accepted)
+	assert.Equal(t, "Uploaded file not found", r1Replay.Error)
+
+	// Same requestId with different fingerprint returns REQUEST_ID_CONFLICT.
+	r1Conflict, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "something else",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       permID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.False(t, r1Conflict.Accepted)
+	assert.Equal(t, "REQUEST_ID_CONFLICT", r1Conflict.Error)
+
+	// 2. Transient rejection (NEED_AUTH) is NOT cached and succeeds on retry once authenticated.
+	transientID := uuid.NewString()
+	t1, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "needs auth first",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       transientID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.False(t, t1.Accepted)
+	assert.Equal(t, types.ErrorCodeNeedAuth, t1.Error)
+
+	mu.Lock()
+	authed = true
+	mu.Unlock()
+
+	t2, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "needs auth first",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       transientID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.True(t, t2.Accepted)
+	assert.Equal(t, transientID, t2.MessageID)
+}
+
+func TestScheduledDelivery_TwoPhaseSettlementBeforeStreamEnd(t *testing.T) {
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			onChunk("two-phase verified answer")
+			return nil
+		}
+	})
+
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sub := sess.Subscribe(64)
+	defer sub.Unsubscribe()
+
+	scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+	require.True(t, scope.Accepted)
+	reqID := uuid.NewString()
+
+	res, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "prove settlement order",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       reqID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Accepted)
+
+	// Wait specifically for stream_end.
+	_, _ = waitForEvent(t, sub, types.WSEventStreamEnd, 5*time.Second)
+
+	// IMMEDIATELY upon receiving stream_end, committed reply proof MUST ALREADY be persisted
+	// and turn-in-progress.json MUST ALREADY be cleared!
+	bundle := h.convMgr.Get(conversation.InboxConversationID)
+	require.NotNil(t, bundle)
+
+	committed, ok := bundle.MessageStore.GetCommittedRequestState(reqID, scope.StoreGeneration)
+	require.True(t, ok, "request state must already be committed before stream_end")
+	assert.Equal(t, "completed", committed.ExecutionState)
+	require.NotNil(t, committed.ReplyMessageID, "replyMessageId must already be linked before stream_end")
+
+	replyMsg, exists := bundle.MessageStore.GetByID(*committed.ReplyMessageID)
+	require.True(t, exists)
+	assert.Equal(t, "assistant", replyMsg.Role)
+	assert.Equal(t, "two-phase verified answer", replyMsg.Body)
+	assert.Equal(t, reqID, replyMsg.ReplyRequestID)
+
+	_, markerErr := os.Stat(filepath.Join(h.convMgr.DataDirFor(conversation.InboxConversationID), "turn-in-progress.json"))
+	assert.True(t, os.IsNotExist(markerErr), "turn-in-progress.json must be cleared before stream_end")
+}
+
+func TestScheduledDelivery_InterruptPartialAndEmptyReply(t *testing.T) {
+	// Part 1: Interrupt AFTER partial output saves partial reply AND marks request failed WITH replyMessageId.
+	t.Run("partial output keeps replyMessageId on failed state", func(t *testing.T) {
+		interruptedCh := make(chan struct{})
+		chunkSent := make(chan struct{})
+		h := newTestHarness(t, func(s *fakeStrategy) {
+			s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+				onChunk("partial output")
+				close(chunkSent)
+				<-interruptedCh
+				return provider.ErrInterrupted
+			}
+			s.interruptFn = func() {
+				select {
+				case <-interruptedCh:
+				default:
+					close(interruptedCh)
+				}
+			}
+		})
+
+		scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+		reqID := uuid.NewString()
+		res, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:            "start long turn",
+			ConversationID:  conversation.InboxConversationID,
+			RequestID:       reqID,
+			StoreGeneration: scope.StoreGeneration,
+		})
+		require.NoError(t, err)
+		require.True(t, res.Accepted)
+
+		<-chunkSent
+		intRes := h.orch.InterruptFromAPI(conversation.InboxConversationID)
+		assert.True(t, intRes.Accepted)
+		require.NotNil(t, intRes.Interrupted)
+		assert.True(t, *intRes.Interrupted)
+
+		bundle := h.convMgr.Get(conversation.InboxConversationID)
+		waitForCondition(t, 5*time.Second, "partial interrupted settlement", func() bool {
+			st, ok := bundle.MessageStore.GetCommittedRequestState(reqID, scope.StoreGeneration)
+			return ok && st.ExecutionState == "failed"
+		})
+		st, ok := bundle.MessageStore.GetCommittedRequestState(reqID, scope.StoreGeneration)
+		require.True(t, ok)
+		assert.Equal(t, "failed", st.ExecutionState)
+		require.NotNil(t, st.ReplyMessageID)
+		msg, exists := bundle.MessageStore.GetByID(*st.ReplyMessageID)
+		require.True(t, exists)
+		assert.Equal(t, "partial output", msg.Body)
+	})
+
+	// Part 2: Interrupt BEFORE any output saves NO assistant message and replyMessageId is empty.
+	t.Run("before output saves no assistant message", func(t *testing.T) {
+		interruptedCh := make(chan struct{})
+		startedCh := make(chan struct{})
+		h := newTestHarness(t, func(s *fakeStrategy) {
+			s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+				close(startedCh)
+				<-interruptedCh
+				return provider.ErrInterrupted
+			}
+			s.interruptFn = func() {
+				select {
+				case <-interruptedCh:
+				default:
+					close(interruptedCh)
+				}
+			}
+		})
+
+		sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+		require.NoError(t, err)
+		sub := sess.Subscribe(64)
+		defer sub.Unsubscribe()
+
+		scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+		reqID := uuid.NewString()
+		_, err = h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:            "interrupt immediately",
+			ConversationID:  conversation.InboxConversationID,
+			RequestID:       reqID,
+			StoreGeneration: scope.StoreGeneration,
+		})
+		require.NoError(t, err)
+
+		<-startedCh
+		intRes := h.orch.InterruptFromAPI("")
+		assert.True(t, intRes.Accepted)
+
+		errEv, _ := waitForEvent(t, sub, types.WSEventError, 5*time.Second)
+		assert.Equal(t, "Interrupted before producing output.", errEv.Data["message"])
+
+		bundle := h.convMgr.Get(conversation.InboxConversationID)
+		waitForCondition(t, 5*time.Second, "empty interrupted settlement", func() bool {
+			st, ok := bundle.MessageStore.GetCommittedRequestState(reqID, scope.StoreGeneration)
+			return ok && st.ExecutionState == "failed"
+		})
+		st, _ := bundle.MessageStore.GetCommittedRequestState(reqID, scope.StoreGeneration)
+		assert.Nil(t, st.ReplyMessageID)
+		for _, m := range bundle.MessageStore.All() {
+			assert.NotEqual(t, "assistant", m.Role)
+		}
+	})
+}
+
+func TestBusyPolicy_RejectQueueSteerAndFallbacks(t *testing.T) {
+	turn1Started := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	var release1Once sync.Once
+	release1 := func() { release1Once.Do(func() { close(releaseTurn1) }) }
+	t.Cleanup(release1)
+	var callNum int
+	var mu sync.Mutex
+	steerMode := provider.SteerHandled
+
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			mu.Lock()
+			callNum++
+			n := callNum
+			mu.Unlock()
+			if n == 1 {
+				close(turn1Started)
+				<-releaseTurn1
+				onChunk("reply-1")
+				return nil
+			}
+			onChunk("reply-" + itoa(n))
+			return nil
+		}
+		s.steerFn = func(ctx context.Context, text string, queueFallback, reportUnknown bool) (provider.SteerResult, error) {
+			mu.Lock()
+			res := steerMode
+			mu.Unlock()
+			return res, nil
+		}
+	})
+
+	scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+	req1 := uuid.NewString()
+	_, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "turn 1",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       req1,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	<-turn1Started
+
+	// 1. BusyPolicyReject validates responseFormat BEFORE returning AGENT_BUSY.
+	badSchema, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:           "bad schema while busy",
+		ConversationID: conversation.InboxConversationID,
+		BusyPolicy:     BusyPolicyReject,
+		ResponseFormat: json.RawMessage(`{"type":"not-a-valid-type"}`),
+	})
+	require.NoError(t, err)
+	assert.False(t, badSchema.Accepted)
+	assert.Equal(t, types.ErrCodeInvalidResponseFormat, badSchema.Error)
+
+	// 2. BusyPolicyReject with valid payload returns AGENT_BUSY.
+	rej, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:           "rejected",
+		ConversationID: conversation.InboxConversationID,
+		BusyPolicy:     BusyPolicyReject,
+	})
+	require.NoError(t, err)
+	assert.False(t, rej.Accepted)
+	assert.Equal(t, types.ErrorCodeAgentBusy, rej.Error)
+
+	// 3. BusyPolicySteer immediate success (SteerHandled) settles alongside turn 1 with nil replyMessageId.
+	steerReqID := uuid.NewString()
+	steered, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "steer now",
+		ConversationID:  conversation.InboxConversationID,
+		BusyPolicy:      BusyPolicySteer,
+		RequestID:       steerReqID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.True(t, steered.Accepted)
+	assert.Equal(t, "steer", steered.ResolvedPolicy)
+	assert.Equal(t, "steered", steered.Resolution)
+
+	// 4. BusyPolicySteer with structured responseFormat falls back with structured_output_requires_new_turn.
+	structFallback, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:           "structured steer",
+		ConversationID: conversation.InboxConversationID,
+		BusyPolicy:     BusyPolicySteer,
+		ResponseFormat: mustRawJSON(t, map[string]any{
+			"type": "json_schema",
+			"schema": map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{"ok": map[string]any{"type": "boolean"}},
+				"required":             []string{"ok"},
+				"additionalProperties": false,
+			},
+		}),
+	})
+	require.NoError(t, err)
+	assert.True(t, structFallback.Accepted)
+	assert.Equal(t, "queue", structFallback.ResolvedPolicy)
+	assert.Equal(t, "queued", structFallback.Resolution)
+	assert.Equal(t, "structured_output_requires_new_turn", structFallback.FallbackReason)
+
+	// Remove that structured turn so later drain doesn't fail validation on fake plain reply.
+	liveBefore, err := h.orch.GetLiveState(conversation.InboxConversationID)
+	require.NoError(t, err)
+	require.Equal(t, 1, liveBefore.QueuedTurns)
+	delRes, err := h.orch.DeleteQueuedTurn(context.Background(), conversation.InboxConversationID, liveBefore.Queue[0].ID)
+	require.NoError(t, err)
+	assert.True(t, delRes.Removed)
+
+	// 5. BusyPolicySteer with SteerQueued -> steer_queued.
+	mu.Lock()
+	steerMode = provider.SteerQueued
+	mu.Unlock()
+	steerQueuedID := uuid.NewString()
+	sqRes, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "fallback queued steer",
+		ConversationID:  conversation.InboxConversationID,
+		BusyPolicy:      BusyPolicySteer,
+		RequestID:       steerQueuedID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.True(t, sqRes.Accepted)
+	assert.Equal(t, "queued", sqRes.Resolution)
+	assert.Equal(t, "steer_queued", sqRes.FallbackReason)
+
+	// 6. BusyPolicySteer with attachment when !SupportsSteerContent -> steer_unsupported_content.
+	docName, err := h.uploadsSvc.SaveFileFromBuffer([]byte("hello"), "text/plain", conversation.InboxConversationID, "note.txt")
+	require.NoError(t, err)
+	h.strat.mu.Lock()
+	h.strat.supportsSteerContent = false
+	h.strat.mu.Unlock()
+	unsupContent, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:                "with doc",
+		ConversationID:      conversation.InboxConversationID,
+		AttachmentFilenames: []string{docName},
+		BusyPolicy:          BusyPolicySteer,
+	})
+	require.NoError(t, err)
+	assert.True(t, unsupContent.Accepted)
+	assert.Equal(t, "steer_unsupported_content", unsupContent.FallbackReason)
+
+	// 7. BusyPolicySteer when !SupportsSteer -> steer_unsupported.
+	h.strat.mu.Lock()
+	h.strat.supportsSteer = false
+	h.strat.mu.Unlock()
+	unsupSteer, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:           "unsupported steer",
+		ConversationID: conversation.InboxConversationID,
+		BusyPolicy:     BusyPolicySteer,
+	})
+	require.NoError(t, err)
+	assert.True(t, unsupSteer.Accepted)
+	assert.Equal(t, "steer_unsupported", unsupSteer.FallbackReason)
+
+	// 8. BusyPolicySteer with SteerOutcomeUnknown on identified request -> REQUEST_OUTCOME_UNKNOWN.
+	h.strat.mu.Lock()
+	h.strat.supportsSteer = true
+	h.strat.mu.Unlock()
+	mu.Lock()
+	steerMode = provider.SteerOutcomeUnknown
+	mu.Unlock()
+	unknownID := uuid.NewString()
+	unkRes, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "unknown steer",
+		ConversationID:  conversation.InboxConversationID,
+		BusyPolicy:      BusyPolicySteer,
+		RequestID:       unknownID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.False(t, unkRes.Accepted)
+	assert.Equal(t, "REQUEST_OUTCOME_UNKNOWN", unkRes.Error)
+
+	// 9. Ordinary BusyPolicyQueue with identified request gets replyMessageId when drained!
+	queuedID := uuid.NewString()
+	qRes, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "queued turn with reply",
+		ConversationID:  conversation.InboxConversationID,
+		BusyPolicy:      BusyPolicyQueue,
+		RequestID:       queuedID,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.True(t, qRes.Accepted)
+	assert.Equal(t, "queue", qRes.ResolvedPolicy)
+	assert.Equal(t, "queued", qRes.Resolution)
+
+	// Release turn 1 and let queue drain.
+	release1()
+	bundle := h.convMgr.Get(conversation.InboxConversationID)
+	waitForCondition(t, 5*time.Second, "all queued turns drained", func() bool {
+		st, ok := bundle.MessageStore.GetCommittedRequestState(queuedID, scope.StoreGeneration)
+		return ok && st.ExecutionState == "completed" && !h.orch.IsProcessing()
+	})
+
+	// Steered request settled as completed WITHOUT replyMessageId.
+	stSteer, ok := bundle.MessageStore.GetCommittedRequestState(steerReqID, scope.StoreGeneration)
+	require.True(t, ok)
+	assert.Equal(t, "completed", stSteer.ExecutionState)
+	assert.Nil(t, stSteer.ReplyMessageID)
+
+	// Queued fallback from attempted steer also settles as completed WITHOUT replyMessageId (promoting=true).
+	stFallback, ok := bundle.MessageStore.GetCommittedRequestState(steerQueuedID, scope.StoreGeneration)
+	require.True(t, ok)
+	assert.Equal(t, "completed", stFallback.ExecutionState)
+	assert.Nil(t, stFallback.ReplyMessageID)
+
+	// Pure queued turn settles as completed WITH its own replyMessageId!
+	stQueued, ok := bundle.MessageStore.GetCommittedRequestState(queuedID, scope.StoreGeneration)
+	require.True(t, ok)
+	assert.Equal(t, "completed", stQueued.ExecutionState)
+	assert.NotNil(t, stQueued.ReplyMessageID)
+}
+
+func TestQueueCRUD_DeleteUpdatePromoteSteerAndReorder(t *testing.T) {
+	turn1Started := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	var release1Once sync.Once
+	release1 := func() { release1Once.Do(func() { close(releaseTurn1) }) }
+	t.Cleanup(release1)
+	var executed []string
+	var mu sync.Mutex
+
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			mu.Lock()
+			executed = append(executed, prompt)
+			n := len(executed)
+			mu.Unlock()
+			if n == 1 {
+				close(turn1Started)
+				<-releaseTurn1
+			}
+			onChunk("ok-" + itoa(n))
+			return nil
+		}
+		s.steerFn = func(ctx context.Context, text string, queueFallback, reportUnknown bool) (provider.SteerResult, error) {
+			return provider.SteerHandled, nil
+		}
+	})
+
+	scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+	_, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "active",
+		ConversationID:  conversation.InboxConversationID,
+		RequestID:       uuid.NewString(),
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	<-turn1Started
+
+	idA, idB, idC, idD := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, item := range []struct{ id, text string }{
+		{idA, "turn-A"},
+		{idB, "turn-B"},
+		{idC, "turn-C"},
+		{idD, "turn-D"},
+	} {
+		r, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:            item.text,
+			ConversationID:  conversation.InboxConversationID,
+			BusyPolicy:      BusyPolicyQueue,
+			RequestID:       item.id,
+			StoreGeneration: scope.StoreGeneration,
+		})
+		require.NoError(t, err)
+		require.True(t, r.Accepted)
+	}
+
+	live, err := h.orch.GetLiveState(conversation.InboxConversationID)
+	require.NoError(t, err)
+	require.Len(t, live.Queue, 4)
+
+	// Delete turn-B by base-10 index ("1") and verify its durable request becomes outcome_unknown.
+	delRes, err := h.orch.DeleteQueuedTurn(context.Background(), conversation.InboxConversationID, "1")
+	require.NoError(t, err)
+	assert.True(t, delRes.Removed)
+	assert.Equal(t, idB, delRes.MessageID)
+
+	replayDeleted, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:            "turn-B",
+		ConversationID:  conversation.InboxConversationID,
+		BusyPolicy:      BusyPolicyQueue,
+		RequestID:       idB,
+		StoreGeneration: scope.StoreGeneration,
+	})
+	require.NoError(t, err)
+	assert.False(t, replayDeleted.Accepted)
+	assert.Equal(t, "REQUEST_OUTCOME_UNKNOWN", replayDeleted.Error)
+
+	// Update turn-A text in place.
+	live, err = h.orch.GetLiveState(conversation.InboxConversationID)
+	require.NoError(t, err)
+	require.Len(t, live.Queue, 3) // A, C, D
+	updRes, err := h.orch.UpdateQueuedTurn(context.Background(), conversation.InboxConversationID, live.Queue[0].ID, QueueUpdateRequest{
+		Text: "turn-A-edited",
+	})
+	require.NoError(t, err)
+	assert.True(t, updRes.Updated)
+
+	// Promote turn-D to steer -> SteerHandled removes it from queue immediately.
+	promoRes, err := h.orch.UpdateQueuedTurn(context.Background(), conversation.InboxConversationID, live.Queue[2].ID, QueueUpdateRequest{
+		Policy: BusyPolicySteer,
+	})
+	require.NoError(t, err)
+	assert.True(t, promoRes.Updated)
+	require.NotNil(t, promoRes.QueueCount)
+	assert.Equal(t, 2, *promoRes.QueueCount)
+
+	// Reorder remaining [A-edited, C] -> [C, A-edited] with duplicate C ID deduplicated.
+	live, err = h.orch.GetLiveState(conversation.InboxConversationID)
+	require.NoError(t, err)
+	require.Len(t, live.Queue, 2)
+	idTurnA := live.Queue[0].ID
+	idTurnC := live.Queue[1].ID
+	reordRes, err := h.orch.ReorderQueue(context.Background(), conversation.InboxConversationID, []string{idTurnC, idTurnC, idTurnA})
+	require.NoError(t, err)
+	assert.True(t, reordRes.Reordered)
+
+	release1()
+	waitForCondition(t, 5*time.Second, "reordered turns executed", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(executed) == 3 && !h.orch.IsProcessing()
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Contains(t, executed[1], "turn-C")
+	assert.Contains(t, executed[2], "turn-A-edited")
+}
+
+func TestModeTriggerStreaming_InlineAndLeadingStrip(t *testing.T) {
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			// Emit leading mode marker + inline mode trigger split across chunks.
+			onChunk("[MODE]Exploring...[/MODE]\n")
+			onChunk("Plan ready. [MO")
+			onChunk("DE:BU")
+			onChunk("ILD] Starting work.")
+			return nil
+		}
+	})
+
+	// Start in Exploring... mode so [MODE:BUILD] switches to Building...
+	h.orch.SetAgentMode(types.DefaultAgentMode)
+
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sub := sess.Subscribe(64)
+	defer sub.Unsubscribe()
+
+	_, err = h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:           "switch mode please",
+		ConversationID: conversation.InboxConversationID,
+	})
+	require.NoError(t, err)
+
+	_, events := waitForEvent(t, sub, types.WSEventStreamEnd, 5*time.Second)
+
+	assert.Equal(t, types.AgentModes["build"], h.orch.GetAgentMode())
+
+	// Verify agent_mode_updated("Building...") was broadcast and visible chunks have no [MODE:BUILD].
+	sawModeUpdated := false
+	combinedChunks := ""
+	for _, ev := range events {
+		if ev.Type == types.WSEventAgentModeUpdated && ev.Data["mode"] == types.AgentModes["build"] {
+			sawModeUpdated = true
+		}
+		if ev.Type == types.WSEventStreamChunk {
+			if txt, ok := ev.Data["text"].(string); ok {
+				combinedChunks += txt
+			}
+		}
+	}
+	assert.True(t, sawModeUpdated)
+	assert.NotContains(t, combinedChunks, "[MODE:BUILD]")
+
+	// Saved assistant message strips leading [MODE]Exploring...[/MODE] too.
+	bundle := h.convMgr.Get(conversation.InboxConversationID)
+	msgs := bundle.MessageStore.All()
+	require.GreaterOrEqual(t, len(msgs), 2)
+	last := msgs[len(msgs)-1]
+	assert.Equal(t, "assistant", last.Role)
+	assert.Equal(t, "Plan ready.  Starting work.", last.Body)
+}
+
+func TestStructuredOutput_ValidInvalidUnsupportedAndInterrupted(t *testing.T) {
+	schema := mustRawJSON(t, map[string]any{
+		"type": "json_schema",
+		"schema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"answer": map[string]any{"type": "string"},
+				"score":  map[string]any{"type": "integer"},
+			},
+			"required":             []string{"answer", "score"},
+			"additionalProperties": false,
+		},
+	})
+
+	// 1. Unsupported provider -> STRUCTURED_OUTPUT_UNSUPPORTED.
+	t.Run("unsupported strategy", func(t *testing.T) {
+		h := newTestHarness(t, func(s *fakeStrategy) { s.supportsStructured = false })
+		res, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:           "json please",
+			ConversationID: conversation.InboxConversationID,
+			ResponseFormat: schema,
+		})
+		require.NoError(t, err)
+		assert.False(t, res.Accepted)
+		assert.Equal(t, types.ErrCodeStructuredOutputUnsupported, res.Error)
+	})
+
+	// 2. Valid structured output suppresses prose, strips announcedMode, emits single JSON chunk + structured_output event.
+	t.Run("valid structured output", func(t *testing.T) {
+		h := newTestHarness(t, func(s *fakeStrategy) {
+			s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+				onChunk("some noisy prose that must not leak")
+				if cb != nil && cb.OnStructuredOutput != nil {
+					cb.OnStructuredOutput(map[string]any{
+						"answer": "42",
+						"score":  100,
+					})
+				}
+				return nil
+			}
+		})
+
+		sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+		require.NoError(t, err)
+		sub := sess.Subscribe(64)
+		defer sub.Unsubscribe()
+
+		scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+		reqID := uuid.NewString()
+		res, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:            "give structured json",
+			ConversationID:  conversation.InboxConversationID,
+			RequestID:       reqID,
+			StoreGeneration: scope.StoreGeneration,
+			ResponseFormat:  schema,
+		})
+		require.NoError(t, err)
+		require.True(t, res.Accepted)
+
+		_, events := waitForEvent(t, sub, types.WSEventStreamEnd, 5*time.Second)
+
+		var chunks []string
+		var sawStructured bool
+		for _, ev := range events {
+			if ev.Type == types.WSEventStreamChunk {
+				chunks = append(chunks, ev.Data["text"].(string))
+			}
+			if ev.Type == types.WSEventStructuredOutput {
+				sawStructured = true
+			}
+		}
+		require.Len(t, chunks, 1)
+		assert.NotContains(t, chunks[0], "noisy prose")
+		assert.JSONEq(t, `{"answer":"42","score":100}`, chunks[0])
+		assert.True(t, sawStructured)
+
+		bundle := h.convMgr.Get(conversation.InboxConversationID)
+		st, ok := bundle.MessageStore.GetCommittedRequestState(reqID, scope.StoreGeneration)
+		require.True(t, ok)
+		assert.Equal(t, "completed", st.ExecutionState)
+		require.NotNil(t, st.ReplyMessageID)
+		msg, exists := bundle.MessageStore.GetByID(*st.ReplyMessageID)
+		require.True(t, exists)
+		assert.NotNil(t, msg.StructuredOutput)
+	})
+
+	// 3. Invalid structured output -> STRUCTURED_OUTPUT_INVALID error, no assistant message, failed request.
+	t.Run("invalid structured output saves no assistant message", func(t *testing.T) {
+		h := newTestHarness(t, func(s *fakeStrategy) {
+			s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+				if cb != nil && cb.OnStructuredOutput != nil {
+					cb.OnStructuredOutput(map[string]any{"answer": "missing score"})
+				}
+				return nil
+			}
+		})
+
+		sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+		require.NoError(t, err)
+		sub := sess.Subscribe(64)
+		defer sub.Unsubscribe()
+
+		scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+		reqID := uuid.NewString()
+		_, err = h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:            "give bad json",
+			ConversationID:  conversation.InboxConversationID,
+			RequestID:       reqID,
+			StoreGeneration: scope.StoreGeneration,
+			ResponseFormat:  schema,
+		})
+		require.NoError(t, err)
+
+		errEv, _ := waitForEvent(t, sub, types.WSEventError, 5*time.Second)
+		assert.Equal(t, types.ErrCodeStructuredOutputInvalid, errEv.Data["code"])
+
+		bundle := h.convMgr.Get(conversation.InboxConversationID)
+		waitForCondition(t, 5*time.Second, "invalid structured request failed", func() bool {
+			st, ok := bundle.MessageStore.GetCommittedRequestState(reqID, scope.StoreGeneration)
+			return ok && st.ExecutionState == "failed"
+		})
+		for _, m := range bundle.MessageStore.All() {
+			assert.NotEqual(t, "assistant", m.Role)
+		}
+	})
+
+	// 4. Interrupted structured output -> STRUCTURED_OUTPUT_INTERRUPTED error, no assistant message.
+	t.Run("interrupted structured output", func(t *testing.T) {
+		h := newTestHarness(t, func(s *fakeStrategy) {
+			s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+				onChunk("ignored prose")
+				return provider.ErrInterrupted
+			}
+		})
+
+		sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+		require.NoError(t, err)
+		sub := sess.Subscribe(64)
+		defer sub.Unsubscribe()
+
+		_, err = h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+			Text:           "interrupt json",
+			ConversationID: conversation.InboxConversationID,
+			ResponseFormat: schema,
+		})
+		require.NoError(t, err)
+
+		errEv, _ := waitForEvent(t, sub, types.WSEventError, 5*time.Second)
+		assert.Equal(t, types.ErrCodeStructuredOutputInterrupted, errEv.Data["code"])
+		bundle := h.convMgr.Get(conversation.InboxConversationID)
+		waitForCondition(t, 5*time.Second, "not processing", func() bool { return !h.orch.IsProcessing() })
+		for _, m := range bundle.MessageStore.All() {
+			assert.NotEqual(t, "assistant", m.Role)
+		}
+	})
+
+	// 5. RejectedReceiptCache 1000-entry eviction verified directly.
+	t.Run("rejected receipt cache bounds at 1000", func(t *testing.T) {
+		cache := stores.NewRejectedReceiptCache(1000)
+		for i := 0; i < 1005; i++ {
+			cache.Record("id-"+itoa(i), "fp-"+itoa(i), types.StoredApiRequestOutcome{Accepted: false, Error: "Uploaded file not found"})
+		}
+		assert.Equal(t, 1000, cache.Len())
+		_, okOld, errOld := cache.Check("id-0", "fp-0")
+		require.NoError(t, errOld)
+		assert.False(t, okOld)
+		_, okNew, errNew := cache.Check("id-1004", "fp-1004")
+		require.NoError(t, errNew)
+		assert.True(t, okNew)
+	})
+}

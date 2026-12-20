@@ -1,0 +1,1 @@
+{"name":"fibe-inline-model","private":true,"type":"module","scripts":{"build":"node build.mjs"},"devDependencies":{"esbuild":"0.28.2","gifenc":"1.0.3","mp4-muxer":"5.2.2","three":"0.187.0","webm-muxer":"5.1.4"}}

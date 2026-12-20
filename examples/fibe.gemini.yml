@@ -1,0 +1,75 @@
+# Generated Gemini configuration, mounted at /app/fibe.yml.
+
+agentProvider: gemini
+agentPassword: pg-internal-abc123def456
+agentAuthMode: api-token
+
+modelOptions: pro,flash,flash-lite
+defaultModel: pro
+
+systemPrompt: |
+  You are an expert Python developer specializing in data pipelines
+  and machine learning. Use type hints everywhere. Write pytest tests.
+
+dataDir: /app/data
+sessionDir: /app/data/42/.gemini
+hostRootDomain: my-host.example.com
+
+fibeSyncEnabled: true
+
+postInitScript: |
+  pip install -r /app/data/42/gemini_workspace/requirements.txt 2>/dev/null || true
+
+# Gemini API-key auth. OAuth uses agentAuthMode: oauth and native oauth_creds.json.
+credentialEnv:
+  GEMINI_API_KEY: AIzaSyxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# SESSION_DIR points at the .gemini directory; GEMINI_CLI_HOME is its parent.
+agentRuntimeFiles:
+  version: 1
+  files:
+    - path: /app/data/42/.gemini/settings.json
+      format: json
+      operation: deep_merge
+      mode: '0600'
+      content:
+        security:
+          auth:
+            selectedType: gemini-api-key
+# Provider CLI snapshot: 0.62.0 (pinned by the agent image).
+# cliVersion selects the FIBE CLI used by MCP tools.
+cliVersion: '0.2.46'
+
+providerArgs:
+  sandbox: false
+  yolo: true
+
+skillToggles:
+  token-saver: true
+
+syscheckEnabled: true
+
+mcpConfig:
+  mcpServers:
+    fibe:
+      command: fibe
+      args:
+        - mcp
+        - serve
+        - '--tools'
+        - core
+      env:
+        FIBE_API_KEY: fibe_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+        FIBE_DOMAIN: fibe.example.com
+    filesystem:
+      command: npx
+      args:
+        - '-y'
+        - '@modelcontextprotocol/server-filesystem'
+        - /app/data/42/gemini_workspace
+
+userAvatarUrl: https://avatars.githubusercontent.com/u/12345678
+lockChatModel: false
+
+corsOrigins: 'https://fibe.example.com https://*.fibe.example.com'
+frameAncestors: 'https://fibe.example.com https://*.fibe.example.com'

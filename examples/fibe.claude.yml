@@ -1,0 +1,83 @@
+# Generated Claude configuration, mounted at /app/fibe.yml.
+# Value precedence:
+#   1. Individual env vars (always win)
+#   2. FIBE_SETTINGS_JSON
+#   3. /app/fibe.yml
+
+agentProvider: claude-code
+agentPassword: pg-internal-abc123def456
+agentAuthMode: api-token
+
+modelOptions: haiku,sonnet,opus
+defaultModel: sonnet
+
+systemPrompt: |
+  You are a senior full-stack developer working on a Ruby on Rails + React
+  application. Follow existing code patterns. Write tests for all changes.
+  Use TypeScript for frontend code.
+
+dataDir: /app/data
+sessionDir: /app/data/42/.claude
+hostRootDomain: my-host.example.com
+
+fibeSyncEnabled: true
+
+postInitScript: |
+  cd /app/data/42/claude_workspace
+  git config --global user.name "Fibe Agent"
+  git config --global user.email "agent@example.com"
+
+# Files written to SESSION_DIR at startup. Keys are filenames.
+agentCredentials:
+  agent_token.txt: sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# API-key authentication; OAuth uses agentAuthMode: oauth and CLAUDE_CODE_OAUTH_TOKEN.
+credentialEnv:
+  ANTHROPIC_API_KEY: sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# Settings cascade from Host to Spec to Agent to fibe.yml.
+# Provider CLI snapshot: 2.1.286 (pinned by the agent image).
+# cliVersion selects the FIBE CLI used by MCP tools.
+cliVersion: '0.2.46'
+
+providerArgs:
+  print: true
+  verbose: true
+  dangerously-skip-permissions: true
+
+skillToggles:
+  token-saver: true
+  code-review: false
+
+syscheckEnabled: true
+
+mcpConfig:
+  mcpServers:
+    fibe:
+      command: fibe
+      args:
+        - mcp
+        - serve
+        - '--tools'
+        - core
+      env:
+        FIBE_API_KEY: fibe_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+        FIBE_DOMAIN: fibe.example.com
+    docker:
+      command: uvx
+      args:
+        - mcp-server-docker
+    github:
+      command: npx
+      args:
+        - '-y'
+        - '@modelcontextprotocol/server-github'
+      env:
+        GITHUB_PERSONAL_ACCESS_TOKEN: ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+userAvatarUrl: https://avatars.githubusercontent.com/u/12345678
+assistantAvatarBase64: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+lockChatModel: false
+
+corsOrigins: 'https://fibe.example.com https://*.fibe.example.com'
+frameAncestors: 'https://fibe.example.com https://*.fibe.example.com'

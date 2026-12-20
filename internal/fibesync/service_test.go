@@ -1,0 +1,468 @@
+package fibesync
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/fibegg/fibe-agent-go/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+type recordedReq struct {
+	Method  string
+	Path    string
+	Headers http.Header
+	Body    string
+}
+
+func decodeSentItems(t *testing.T, body string) []map[string]any {
+	t.Helper()
+	var env struct {
+		Content        string `json:"content"`
+		ConversationID string `json:"conversation_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &env))
+	var items []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(env.Content), &items))
+	return items
+}
+
+func decodeSentIDs(t *testing.T, body string) []string {
+	t.Helper()
+	items := decodeSentItems(t, body)
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i], _ = it["id"].(string)
+	}
+	return ids
+}
+
+func fastOptions(extra ...func(*Options)) Options {
+	o := Options{
+		Debounce:       15 * time.Millisecond,
+		RetryInitial:   20 * time.Millisecond,
+		RetryMax:       100 * time.Millisecond,
+		OversizedRetry: 80 * time.Millisecond,
+		RequestTimeout: 2 * time.Second,
+		MobileTimeout:  2 * time.Second,
+		PaceFunc:       func(int) time.Duration { return 5 * time.Millisecond },
+	}
+	for _, fn := range extra {
+		fn(&o)
+	}
+	return o
+}
+
+func TestSyncEndpointsHeadersAndPerConversationIsolation(t *testing.T) {
+	var mu sync.Mutex
+	var reqs []recordedReq
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		reqs = append(reqs, recordedReq{
+			Method:  r.Method,
+			Path:    r.URL.Path,
+			Headers: r.Header.Clone(),
+			Body:    string(b),
+		})
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := StaticConfig{
+		SyncEnabled: true,
+		APIURL:      srv.URL,
+		APIKey:      "key123",
+		AgentID:     "agent-1",
+		OwnerProofHeaders: map[string]string{
+			"X-Fibe-Expected-Owner-Type": "Team",
+			"X-Fibe-Expected-Owner-ID":   "77",
+		},
+	}
+	svc := NewService(cfg, fastOptions())
+	defer svc.Close()
+
+	svc.SyncMessages(func() string { return `{"conversation":"a"}` }, "conv-a")
+	svc.SyncMessages(func() string { return `{"conversation":"b"}` }, "conv-b")
+	svc.SyncActivity(func() string { return `[]` }, "")
+	svc.SyncRawProviders(func() string { return `[{"id":"raw-1"}]` }, "")
+
+	require.NoError(t, svc.Flush(context.Background()))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, reqs, 4)
+
+	paths := make(map[string][]recordedReq)
+	for _, r := range reqs {
+		require.Equal(t, http.MethodPut, r.Method)
+		require.Equal(t, "Bearer key123", r.Headers.Get("Authorization"))
+		require.Equal(t, "application/json", r.Headers.Get("Content-Type"))
+		require.Equal(t, "Team", r.Headers.Get("X-Fibe-Expected-Owner-Type"))
+		require.Equal(t, "77", r.Headers.Get("X-Fibe-Expected-Owner-ID"))
+		paths[r.Path] = append(paths[r.Path], r)
+	}
+	require.Len(t, paths["/api/agents/agent-1/messages"], 2)
+	require.Len(t, paths["/api/agents/agent-1/activity"], 1)
+	require.Len(t, paths["/api/agents/agent-1/provider_traffic"], 1)
+	require.Equal(t, `{"content":"[{\"id\":\"raw-1\"}]","conversation_id":"default"}`, paths["/api/agents/agent-1/provider_traffic"][0].Body)
+}
+
+func TestBatchedDeltaSyncBudgetOversizedAndRestart(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := StaticConfig{
+		SyncEnabled: true,
+		APIURL:      srv.URL,
+		APIKey:      "key123",
+		AgentID:     "agent-1",
+	}
+
+	// 1. Large array splits into multiple <= 900 KiB batches carrying every item.
+	large := make([]map[string]any, 60)
+	for i := range large {
+		large[i] = map[string]any{
+			"id":   "msg-" + string(rune('a'+i%26)) + "-" + strings.Repeat("1", i%5+1),
+			"role": "assistant",
+			"body": strings.Repeat(`"quoted" \ back é 😀 `, 1500),
+		}
+	}
+	largeJSON, err := marshalJSONNoEscape(large)
+	require.NoError(t, err)
+
+	svc := NewService(cfg, fastOptions())
+	defer svc.Close()
+
+	svc.SyncMessages(func() string { return string(largeJSON) }, "conv-big")
+	require.NoError(t, svc.Flush(context.Background()))
+
+	mu.Lock()
+	require.Greater(t, len(bodies), 1)
+	var collected []map[string]any
+	for _, b := range bodies {
+		require.LessOrEqual(t, len(b), SyncBodyBudgetBytes)
+		collected = append(collected, decodeSentItems(t, b)...)
+	}
+	require.Equal(t, len(large), len(collected))
+	bodies = nil
+	mu.Unlock()
+
+	// 2. Delta sync sends only new or changed items; a restarted service sends everything.
+	items := []map[string]any{
+		{"id": "a", "body": "one"},
+		{"id": "b", "body": "two"},
+		{"id": "c", "body": "three"},
+	}
+	svc.SyncMessages(func() string { b, _ := json.Marshal(items); return string(b) }, "conv-delta")
+	require.NoError(t, svc.Flush(context.Background()))
+
+	items = []map[string]any{
+		{"id": "a", "body": "one"},
+		{"id": "b", "body": "two, edited"},
+		{"id": "c", "body": "three"},
+		{"id": "d", "body": "four"},
+	}
+	svc.SyncMessages(func() string { b, _ := json.Marshal(items); return string(b) }, "conv-delta")
+	require.NoError(t, svc.Flush(context.Background()))
+
+	restarted := NewService(cfg, fastOptions())
+	defer restarted.Close()
+	restarted.SyncMessages(func() string { b, _ := json.Marshal(items); return string(b) }, "conv-delta")
+	require.NoError(t, restarted.Flush(context.Background()))
+
+	mu.Lock()
+	require.Len(t, bodies, 3)
+	require.Equal(t, []string{"a", "b", "c"}, decodeSentIDs(t, bodies[0]))
+	require.Equal(t, []string{"b", "d"}, decodeSentIDs(t, bodies[1]))
+	require.Equal(t, []string{"a", "b", "c", "d"}, decodeSentIDs(t, bodies[2]))
+	mu.Unlock()
+}
+
+func TestOversizedRefusalAnd422InBudgetBehavior(t *testing.T) {
+	var upgraded atomic.Bool
+	var mu sync.Mutex
+	var sentIDHistory [][]string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		ids := decodeSentIDs(t, string(b))
+		mu.Lock()
+		sentIDHistory = append(sentIDHistory, ids)
+		mu.Unlock()
+		if len(b) > FibeAPIBodyLimitBytes && !upgraded.Load() {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":{"code":"VALIDATION_FAILED"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}
+	svc := NewService(cfg, fastOptions(func(o *Options) {
+		o.OversizedRetry = 60 * time.Millisecond
+	}))
+	defer svc.Close()
+
+	var contentMu sync.Mutex
+	hugeBody := strings.Repeat("y", 1_500_000)
+	getContent := func() string {
+		contentMu.Lock()
+		defer contentMu.Unlock()
+		b, _ := json.Marshal([]map[string]any{
+			{"id": "msg-small", "body": "hi"},
+			{"id": "msg-huge", "body": hugeBody},
+		})
+		return string(b)
+	}
+
+	svc.SyncMessages(getContent, "conv-old")
+	require.NoError(t, svc.Flush(context.Background()))
+
+	mu.Lock()
+	require.Equal(t, [][]string{{"msg-small"}, {"msg-huge"}}, sentIDHistory)
+	mu.Unlock()
+
+	// Upgrade API; unchanged oversized item lands automatically on the oversized retry schedule.
+	upgraded.Store(true)
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sentIDHistory) >= 3 && len(sentIDHistory[2]) == 1 && sentIDHistory[2][0] == "msg-huge"
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestRetryFromFailedBatchAndUnauthorizedTerminal(t *testing.T) {
+	var attempts atomic.Int32
+	var mu sync.Mutex
+	var sentIDHistory [][]string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		n := attempts.Add(1)
+		mu.Lock()
+		sentIDHistory = append(sentIDHistory, decodeSentIDs(t, string(b)))
+		mu.Unlock()
+		if n == 2 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}
+	svc := NewService(cfg, fastOptions())
+	defer svc.Close()
+
+	items := []map[string]string{
+		{"id": "a", "body": strings.Repeat("a", 500_000)},
+		{"id": "b", "body": strings.Repeat("b", 500_000)},
+		{"id": "c", "body": strings.Repeat("c", 500_000)},
+	}
+	raw, _ := json.Marshal(items)
+	svc.SyncMessages(func() string { return string(raw) }, "conv-502")
+
+	// Should acknowledge 'a', fail on 'b', retry 'b' (NOT 'a'), and then send 'c'.
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sentIDHistory) == 4
+	}, 2*time.Second, 10*time.Millisecond)
+
+	mu.Lock()
+	require.Equal(t, [][]string{{"a"}, {"b"}, {"b"}, {"c"}}, sentIDHistory)
+	mu.Unlock()
+
+	// 401 stops remaining batches terminally without retrying.
+	var unauthCalls atomic.Int32
+	unauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		unauthCalls.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer unauthSrv.Close()
+
+	unauthSvc := NewService(StaticConfig{SyncEnabled: true, APIURL: unauthSrv.URL, APIKey: "k", AgentID: "1"}, fastOptions())
+	defer unauthSvc.Close()
+	unauthSvc.SyncMessages(func() string { return string(raw) }, "conv-401")
+	require.NoError(t, unauthSvc.Flush(context.Background()))
+	time.Sleep(80 * time.Millisecond)
+	require.Equal(t, int32(1), unauthCalls.Load())
+}
+
+func TestHydrateStringAndArrayAndCloseAbortsInFlight(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/agents/agent-1/messages":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"content":[{"client_id":"m1","id":"m1","role":"user"}]}`))
+		case "/api/agents/agent-1/activity":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"content":"[{\"id\":\"a1\"}]"}`))
+		case "/api/agents/slow/messages":
+			started <- struct{}{}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	svc := NewService(StaticConfig{
+		SyncEnabled:    true,
+		HydrateEnabled: true,
+		APIURL:         srv.URL,
+		APIKey:         "key",
+		AgentID:        "agent-1",
+	}, fastOptions())
+	defer svc.Close()
+
+	// Array content works via both HydrateRaw and Hydrate.
+	raw, ok := svc.HydrateRaw(context.Background(), SyncTypeMessages)
+	require.True(t, ok)
+	var arr []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &arr))
+	require.Len(t, arr, 1)
+	require.Equal(t, "m1", arr[0]["client_id"])
+
+	str, ok := svc.HydrateFromRemote(context.Background(), SyncTypeMessages)
+	require.True(t, ok)
+	require.Contains(t, str, `"client_id":"m1"`)
+
+	// String content unquotes cleanly via Hydrate.
+	actStr, ok := svc.Hydrate(context.Background(), SyncTypeActivity)
+	require.True(t, ok)
+	require.Equal(t, `[{"id":"a1"}]`, actStr)
+
+	// Close aborts in-flight Hydrate immediately.
+	slowSvc := NewService(StaticConfig{
+		SyncEnabled:    true,
+		HydrateEnabled: true,
+		APIURL:         srv.URL,
+		APIKey:         "key",
+		AgentID:        "slow",
+	}, fastOptions())
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := slowSvc.Hydrate(context.Background(), SyncTypeMessages)
+		done <- ok
+	}()
+	<-started
+	slowSvc.Close()
+	require.False(t, <-done)
+}
+
+func TestNotifyMobileOrderRetryAndProviderUsageCoalescing(t *testing.T) {
+	var mobileMu sync.Mutex
+	var mobileBodies []string
+	var firstMobile atomic.Bool
+	firstMobile.Store(true)
+
+	usageStarted := make(chan struct{}, 2)
+	usageGate := make(chan struct{})
+	var usageMu sync.Mutex
+	var usageBodies []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/api/agents/agent-1/mobile-push":
+			mobileMu.Lock()
+			mobileBodies = append(mobileBodies, string(b))
+			mobileMu.Unlock()
+			if firstMobile.Swap(false) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/agents/agent-1/provider_usage":
+			usageMu.Lock()
+			usageBodies = append(usageBodies, string(b))
+			count := len(usageBodies)
+			usageMu.Unlock()
+			if count == 1 {
+				usageStarted <- struct{}{}
+				<-usageGate
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// NotifyMobile works even when SyncEnabled is false!
+	mobileSvc := NewService(StaticConfig{
+		SyncEnabled: false,
+		APIURL:      srv.URL,
+		APIKey:      "key",
+		AgentID:     "agent-1",
+	}, fastOptions())
+	mobileSvc.NotifyMobile(MobileEventWorking, "chat", "")
+	mobileSvc.NotifyMobile(MobileEventReplyReady, "chat", "answer-id")
+	require.NoError(t, mobileSvc.Flush(context.Background()))
+	mobileSvc.Close()
+
+	mobileMu.Lock()
+	require.Len(t, mobileBodies, 3)
+	require.Equal(t, mobileBodies[0], mobileBodies[1]) // exact retry body
+	var firstPayload, replyPayload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(mobileBodies[0]), &firstPayload))
+	require.NoError(t, json.Unmarshal([]byte(mobileBodies[2]), &replyPayload))
+	require.Equal(t, "working", firstPayload["kind"])
+	require.NotContains(t, firstPayload, "message_id")
+	require.Equal(t, "reply_ready", replyPayload["kind"])
+	require.Equal(t, "answer-id", replyPayload["message_id"])
+	require.Equal(t, "chat", replyPayload["conversation_id"])
+	mobileMu.Unlock()
+
+	// SyncProviderUsage coalesces intermediate updates and sends final nil clear after in-flight PUT.
+	usageSvc := NewService(StaticConfig{
+		SyncEnabled: true,
+		APIURL:      srv.URL,
+		APIKey:      "key",
+		AgentID:     "agent-1",
+	}, fastOptions())
+	defer usageSvc.Close()
+
+	firstSnap := types.ProviderUsageSnapshot{SchemaVersion: 1, Provider: "openai-codex", AuthMode: "api_key", Status: "healthy", Windows: []types.UsageWindow{}}
+	warnSnap := firstSnap
+	warnSnap.Status = "warning"
+
+	usageSvc.SyncProviderUsage(&firstSnap)
+	<-usageStarted
+	usageSvc.SyncProviderUsage(&warnSnap)
+	usageSvc.SyncProviderUsage(nil)
+	close(usageGate)
+
+	require.NoError(t, usageSvc.Flush(context.Background()))
+	usageMu.Lock()
+	require.Len(t, usageBodies, 2)
+	require.Contains(t, usageBodies[0], `"status":"healthy"`)
+	require.Equal(t, `{"provider_usage":null}`, usageBodies[1])
+	usageMu.Unlock()
+}

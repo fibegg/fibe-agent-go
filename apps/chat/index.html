@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fibe Agent</title>
+    <base href="/" />
+    <script>
+      (function () {
+        try {
+          var raw = new URLSearchParams(window.location.search).get('locale');
+          var locale =
+            raw && String(raw).trim().toLowerCase().replace(/_/g, '-');
+          if (locale && !/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/.test(locale))
+            locale = null;
+          if (!locale) return;
+          window.__FIBE_BOOT_LOCALE__ = locale;
+          document.documentElement.lang = locale;
+          localStorage.setItem('chat-locale', locale);
+        } catch (_) {}
+      })();
+    </script>
+    <script>
+      // Make external links open in the parent window when inside an iframe,
+      // and in a new tab when in standalone mode.
+      document.addEventListener('click', function (e) {
+        var link = e.target.closest('a');
+        // Only modify target for links inside chat messages (.prose)
+        if (
+          link &&
+          link.closest('.prose') &&
+          link.href &&
+          link.origin !== window.location.origin
+        ) {
+          if (window !== window.parent) {
+            link.target = '_parent';
+          } else if (!link.target) {
+            link.target = '_blank';
+          }
+        }
+      });
+    </script>
+
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover"
+    />
+    <meta
+      name="description"
+      content="Chat, edit code, use a terminal, and control your Fibe Agent."
+    />
+    <meta name="theme-color" content="#09090b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Fibe Agent" />
+    <meta
+      property="og:description"
+      content="Chat, edit code, use a terminal, and control your Fibe Agent."
+    />
+    <meta property="og:locale" content="en_US" />
+
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Fibe Agent" />
+    <meta
+      name="twitter:description"
+      content="Chat, edit code, use a terminal, and control your Fibe Agent."
+    />
+
+    <link rel="icon" href="/favicon.ico" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <script>
+      (function () {
+        var colors = {
+          light: '#fafafa',
+          dark: '#09090b',
+        };
+        var s = null;
+        try {
+          s = localStorage.getItem('chat-theme');
+        } catch (_) {}
+        var stored = s;
+        if (s === 'winter') s = 'light';
+        if (['halloween', 'dracula', 'midnight', 'contrast'].indexOf(s) !== -1)
+          s = 'dark';
+        var valid = s === 'light' || s === 'dark';
+        var prefersLight =
+          window.matchMedia &&
+          window.matchMedia('(prefers-color-scheme: light)').matches;
+        var theme = valid ? s : prefersLight ? 'light' : 'dark';
+        try {
+          if (valid && stored !== theme)
+            localStorage.setItem('chat-theme', theme);
+        } catch (_) {}
+        var dark = theme !== 'light';
+        var color = colors[theme] || colors.dark;
+        var statusBarStyle = 'black-translucent';
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.classList.toggle('dark', dark);
+        document.documentElement.style.backgroundColor = color;
+        document.body.style.backgroundColor = color;
+        var themeColorMeta = document.querySelector('meta[name="theme-color"]');
+        var statusBarMeta = document.querySelector(
+          'meta[name="apple-mobile-web-app-status-bar-style"]',
+        );
+        if (themeColorMeta) themeColorMeta.setAttribute('content', color);
+        if (statusBarMeta)
+          statusBarMeta.setAttribute('content', statusBarStyle);
+      })();
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

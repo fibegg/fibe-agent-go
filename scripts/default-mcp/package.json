@@ -1,0 +1,8 @@
+{
+  "name": "fibe-agent-default-mcp",
+  "private": true,
+  "dependencies": {
+    "@playwright/mcp": "0.0.87",
+    "@upstash/context7-mcp": "4.9.12"
+  }
+}
