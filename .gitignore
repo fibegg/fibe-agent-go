@@ -1,7 +1,7 @@
 dist
 bin/
-fibe-agent
-fibe-sync-check
+/fibe-agent
+/fibe-sync-check
 *.test
 coverage.out
 tmp
