@@ -1,6 +1,6 @@
 import { useRef, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, RefreshCw, Loader2 } from 'lucide-react';
+import { Check, ChevronDown, RefreshCw, Loader2 } from 'lucide-react';
 import { MODEL_OPTION_SELECTED } from '../ui-classes';
 import { useT } from '../i18n';
 
@@ -101,7 +101,7 @@ interface ModelSelectorProps {
   modelLocked?: boolean;
   onRefresh?: () => void;
   refreshing?: boolean;
-  variant?: keyof typeof TRIGGER_CLASS_BY_VARIANT;
+  variant?: keyof typeof TRIGGER_CLASS_BY_VARIANT | 'inline';
   dropdownPlacement?: 'auto' | 'bottom';
 }
 
@@ -128,12 +128,13 @@ export function ModelSelector({
   const customInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  const isInline = variant === 'inline';
   const trimmed = currentModel.trim();
   const defaultLabel = t('modelSelector.default');
   const displayLabel = trimmed || defaultLabel;
   const allOptions =
     trimmed && !options.includes(trimmed) ? [trimmed, ...options] : options;
-  const triggerClass = `${TRIGGER_CLASS_BASE} ${TRIGGER_CLASS_BY_VARIANT[variant]}`;
+  const triggerClass = `${TRIGGER_CLASS_BASE} ${TRIGGER_CLASS_BY_VARIANT[isInline ? 'settings' : variant]}`;
 
   const query = searchQuery.trim().toLowerCase();
   const filteredOptions = query
@@ -141,9 +142,9 @@ export function ModelSelector({
     : allOptions;
 
   useEffect(() => {
-    if (!open) {
+    if (isInline || !open) {
       setPanelRect(null);
-      setSearchQuery('');
+      if (!isInline) setSearchQuery('');
       return;
     }
     const el = containerRef.current;
@@ -161,10 +162,10 @@ export function ModelSelector({
       window.removeEventListener('resize', update);
       window.visualViewport?.removeEventListener('resize', update);
     };
-  }, [open, dropdownPlacement]);
+  }, [isInline, open, dropdownPlacement]);
 
   useEffect(() => {
-    if (!open) return;
+    if (isInline || !open) return;
     const handleClose = (e: MouseEvent | TouchEvent) => {
       if (containerRef.current?.contains(e.target as Node)) return;
       if ((e.target as HTMLElement).closest(`[${PANEL_DATA_ATTR}]`)) return;
@@ -177,17 +178,17 @@ export function ModelSelector({
       document.removeEventListener('mousedown', handleClose);
       document.removeEventListener('touchstart', handleClose);
     };
-  }, [open]);
+  }, [isInline, open]);
 
   useEffect(() => {
     if (customMode) customInputRef.current?.focus();
   }, [customMode]);
 
   useEffect(() => {
-    if (!open || customMode) return;
+    if ((!open && !isInline) || customMode) return;
     const id = setTimeout(() => searchInputRef.current?.focus(), 50);
     return () => clearTimeout(id);
-  }, [open, customMode]);
+  }, [isInline, open, customMode]);
 
   const handleSelect = (value: string) => {
     onSelect(value === defaultLabel ? '' : value);
@@ -215,6 +216,136 @@ export function ModelSelector({
         aria-label={t('modelSelector.inUse')}
       >
         <span className="truncate">{displayLabel}</span>
+      </div>
+    );
+  }
+
+  const pickerBody = customMode ? (
+    <div className="p-2 border-b border-border/50">
+      <input
+        ref={customInputRef}
+        type="text"
+        value={customValue}
+        onChange={(e) => setCustomValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') handleCustomSubmit();
+          if (e.key === 'Escape') {
+            setCustomMode(false);
+            setCustomValue('');
+            setOpen(false);
+          }
+        }}
+        onBlur={handleCustomSubmit}
+        placeholder={t('modelSelector.name')}
+        className="w-full h-8 px-2.5 rounded-md text-xs border border-border bg-[var(--input-background)] text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
+        aria-label={t('modelSelector.customName')}
+      />
+    </div>
+  ) : (
+    <>
+      {/* Search + Refresh toolbar */}
+      <div className="flex items-center gap-1.5 p-2 border-b border-border/50 shrink-0">
+        <input
+          ref={searchInputRef}
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setSearchQuery('');
+              setOpen(false);
+            }
+          }}
+          placeholder={t('modelSelector.searchPlaceholder')}
+          className="flex-1 h-7 px-2 rounded-md text-xs border border-border bg-[var(--input-background)] text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
+          aria-label={t('modelSelector.search')}
+        />
+        {onRefresh && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!refreshing) onRefresh();
+            }}
+            disabled={refreshing}
+            className="size-7 shrink-0 flex items-center justify-center rounded-md border border-border hover:bg-primary/10 hover:border-primary/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            title={t('modelSelector.refreshFromProvider')}
+            aria-label={t('modelSelector.refresh')}
+          >
+            {refreshing ? (
+              <Loader2
+                className="size-3.5 animate-spin text-primary"
+                aria-hidden
+              />
+            ) : (
+              <RefreshCw
+                className="size-3.5 text-muted-foreground"
+                aria-hidden
+              />
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* Options list */}
+      <div
+        className={`overflow-auto flex-1 min-h-0 ${isInline ? 'max-h-44' : ''}`}
+      >
+        <button
+          type="button"
+          role="option"
+          aria-selected={!trimmed}
+          onClick={() => handleSelect(defaultLabel)}
+          className={`${OPTION_CLASS_BASE} ${!trimmed ? MODEL_OPTION_SELECTED : 'text-foreground hover:bg-primary/10'}`}
+        >
+          <span className="truncate flex-1">{defaultLabel}</span>
+          {!trimmed && <Check className="size-3.5 shrink-0" aria-hidden />}
+        </button>
+        {filteredOptions.length === 0 && query && (
+          <p className="px-3 py-3 text-xs text-muted-foreground text-center">
+            {t('modelSelector.noMatches', {
+              query: searchQuery.trim(),
+            })}
+          </p>
+        )}
+        {filteredOptions.map((opt) => (
+          <button
+            key={opt}
+            type="button"
+            role="option"
+            aria-selected={trimmed === opt}
+            onClick={() => handleSelect(opt)}
+            className={`${OPTION_CLASS_BASE} ${trimmed === opt ? MODEL_OPTION_SELECTED : 'text-foreground hover:bg-primary/10 hover:text-primary'}`}
+          >
+            <span className="truncate flex-1">{opt}</span>
+            {trimmed === opt && (
+              <Check className="size-3.5 shrink-0" aria-hidden />
+            )}
+          </button>
+        ))}
+        <button
+          type="button"
+          role="option"
+          aria-selected={false}
+          onClick={() => setCustomMode(true)}
+          className={`${OPTION_CLASS_BASE} text-muted-foreground hover:bg-primary/10 hover:text-primary border-t border-border/50 mt-1 pt-2`}
+        >
+          {t('modelSelector.custom')}
+        </button>
+      </div>
+    </>
+  );
+
+  if (isInline) {
+    return (
+      <div
+        ref={containerRef}
+        data-model-selector-panel
+        role="listbox"
+        aria-label={t('modelSelector.options')}
+        className="flex w-full flex-col overflow-hidden rounded-lg border border-border/60 bg-background/40"
+      >
+        {pickerBody}
       </div>
     );
   }
@@ -266,115 +397,7 @@ export function ModelSelector({
             aria-label={t('modelSelector.options')}
             style={{ ...panelStyle, maxHeight: panelRect.maxHeight }}
           >
-            {customMode ? (
-              <div className="p-2 border-b border-border/50">
-                <input
-                  ref={customInputRef}
-                  type="text"
-                  value={customValue}
-                  onChange={(e) => setCustomValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleCustomSubmit();
-                    if (e.key === 'Escape') {
-                      setCustomMode(false);
-                      setCustomValue('');
-                      setOpen(false);
-                    }
-                  }}
-                  onBlur={handleCustomSubmit}
-                  placeholder={t('modelSelector.name')}
-                  className="w-full h-8 px-2.5 rounded-md text-xs border border-border bg-[var(--input-background)] text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
-                  aria-label={t('modelSelector.customName')}
-                />
-              </div>
-            ) : (
-              <>
-                {/* Search + Refresh toolbar */}
-                <div className="flex items-center gap-1.5 p-2 border-b border-border/50 shrink-0">
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        setSearchQuery('');
-                        setOpen(false);
-                      }
-                    }}
-                    placeholder={t('modelSelector.searchPlaceholder')}
-                    className="flex-1 h-7 px-2 rounded-md text-xs border border-border bg-[var(--input-background)] text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    aria-label={t('modelSelector.search')}
-                  />
-                  {onRefresh && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!refreshing) onRefresh();
-                      }}
-                      disabled={refreshing}
-                      className="size-7 shrink-0 flex items-center justify-center rounded-md border border-border hover:bg-primary/10 hover:border-primary/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                      title={t('modelSelector.refreshFromProvider')}
-                      aria-label={t('modelSelector.refresh')}
-                    >
-                      {refreshing ? (
-                        <Loader2
-                          className="size-3.5 animate-spin text-primary"
-                          aria-hidden
-                        />
-                      ) : (
-                        <RefreshCw
-                          className="size-3.5 text-muted-foreground"
-                          aria-hidden
-                        />
-                      )}
-                    </button>
-                  )}
-                </div>
-
-                {/* Options list */}
-                <div className="overflow-auto flex-1 min-h-0">
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={!trimmed}
-                    onClick={() => handleSelect(defaultLabel)}
-                    className={`${OPTION_CLASS_BASE} ${!trimmed ? MODEL_OPTION_SELECTED : 'text-foreground hover:bg-primary/10'}`}
-                  >
-                    {defaultLabel}
-                  </button>
-                  {filteredOptions.length === 0 && query && (
-                    <p className="px-3 py-3 text-xs text-muted-foreground text-center">
-                      {t('modelSelector.noMatches', {
-                        query: searchQuery.trim(),
-                      })}
-                    </p>
-                  )}
-                  {filteredOptions.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      role="option"
-                      aria-selected={trimmed === opt}
-                      onClick={() => handleSelect(opt)}
-                      className={`${OPTION_CLASS_BASE} ${trimmed === opt ? MODEL_OPTION_SELECTED : 'text-foreground hover:bg-primary/10 hover:text-primary'}`}
-                    >
-                      {opt}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={false}
-                    onClick={() => setCustomMode(true)}
-                    className={`${OPTION_CLASS_BASE} text-muted-foreground hover:bg-primary/10 hover:text-primary border-t border-border/50 mt-1 pt-2`}
-                  >
-                    {t('modelSelector.custom')}
-                  </button>
-                </div>
-              </>
-            )}
+            {pickerBody}
           </div>,
           document.body,
         )}

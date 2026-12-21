@@ -7,9 +7,9 @@ import {
   Copy,
   Download,
   Edit3,
+  Ellipsis,
   ExternalLink,
   FileText,
-  Image as ImageIcon,
   Loader2,
   Maximize2,
   PanelRight,
@@ -219,10 +219,12 @@ export function FileEditorPanel({
     current: number;
     total: number;
   } | null>(null);
+  const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
 
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const editorHandleRef = useRef<EditorHandle | null>(null);
   const fileSearchInputRef = useRef<HTMLInputElement>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
   const fileSearchQueryRef = useRef(fileSearchQuery);
   const isDark = useCallback(
     () => document.documentElement.classList.contains('dark'),
@@ -289,7 +291,28 @@ export function FileEditorPanel({
     setFileSearchOpen(false);
     setFileSearchQuery('');
     setFileSearchResult(null);
+    setOverflowMenuOpen(false);
   }, [entry.path, isHtmlFile]);
+
+  useEffect(() => {
+    if (!overflowMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (overflowMenuRef.current?.contains(event.target as Node)) return;
+      setOverflowMenuOpen(false);
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setOverflowMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [overflowMenuOpen]);
 
   useEffect(() => {
     window.localStorage.setItem(
@@ -584,11 +607,9 @@ export function FileEditorPanel({
           <div
             className={`flex items-center justify-between gap-2 min-w-0 ${headerRowClasses}`}
           >
-            {/* Title */}
-            <div
-              className={`${inline ? 'hidden sm:flex' : 'flex'} items-center gap-3 min-w-0 flex-1`}
-            >
-              <div className={logoClasses}>
+            {/* Title: always visible on mobile and desktop */}
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+              <div className={`hidden sm:flex ${logoClasses}`}>
                 <Edit3
                   className={
                     inline
@@ -606,7 +627,14 @@ export function FileEditorPanel({
                     {entry.name}
                   </h2>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {entry.gitStatus && (
+                    {isDirty ? (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-400 shrink-0"
+                        title={t('fileEditor.unsaved')}
+                      >
+                        {t('fileEditor.unsavedBadge')}
+                      </span>
+                    ) : entry.gitStatus ? (
                       <span
                         className={`size-2 rounded-full shrink-0 ${
                           isGitModified
@@ -626,17 +654,11 @@ export function FileEditorPanel({
                           status: entry.gitStatus,
                         })}
                       />
-                    )}
-                    {isDirty && (
-                      <span
-                        className="size-2 rounded-full bg-amber-400 shrink-0 animate-pulse"
-                        title={t('fileEditor.unsaved')}
-                      />
-                    )}
+                    ) : null}
                   </div>
                 </div>
                 <p
-                  className="text-[10px] text-muted-foreground mt-0.5 truncate"
+                  className="hidden sm:block text-[10px] text-muted-foreground mt-0.5 truncate"
                   title={entry.path}
                 >
                   {entry.path}
@@ -645,9 +667,9 @@ export function FileEditorPanel({
             </div>
 
             {/* Toolbar Buttons */}
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none">
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
               {isHtmlFile && (
-                <div className="mr-1 flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-border/60 bg-background">
+                <div className="flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-border/60 bg-background">
                   <button
                     type="button"
                     onClick={() => setPreviewMode('preview')}
@@ -677,110 +699,200 @@ export function FileEditorPanel({
                   </button>
                 </div>
               )}
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain sm:flex-none">
-                {!isImageFile && (
+
+              {isImageFile && (
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setImageFit('fit')}
+                    className={`${BUTTON_ICON_MUTED} size-8 ${imageFit === 'fit' ? 'text-primary bg-primary/15' : ''}`}
+                    title={t('fileEditor.fit')}
+                    aria-label={t('fileEditor.fit')}
+                  >
+                    <Maximize2 className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImageFit('actual')}
+                    className={`${BUTTON_ICON_MUTED} size-8 ${imageFit === 'actual' ? 'text-primary bg-primary/15' : ''}`}
+                    title={t('fileEditor.actualSize')}
+                    aria-label={t('fileEditor.actualSize')}
+                  >
+                    <span className="text-[10px] font-semibold">1:1</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setImageZoom((value) => Math.max(0.25, value - 0.25))
+                    }
+                    className={`${BUTTON_ICON_MUTED} size-8`}
+                    title={t('fileEditor.zoomOut')}
+                    aria-label={t('fileEditor.zoomOut')}
+                  >
+                    <ZoomOut className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImageFit('actual');
+                      setImageZoom((value) => Math.min(4, value + 0.25));
+                    }}
+                    className={`${BUTTON_ICON_MUTED} size-8`}
+                    title={t('fileEditor.zoomIn')}
+                    aria-label={t('fileEditor.zoomIn')}
+                  >
+                    <ZoomIn className="size-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {!isImageFile && (isDirty || isSaving) && (
+                <>
                   <button
                     type="button"
                     onClick={() => void handleSave()}
                     disabled={!isDirty || isSaving}
-                    className={`${BUTTON_GHOST_ACCENT} shrink-0 ${isDirty ? 'text-primary hover:text-primary' : ''}`}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
                     title={t('fileEditor.saveTitle')}
+                    aria-label={t('fileEditor.save')}
                   >
                     {isSaving ? (
-                      <Loader2 className="size-3 animate-spin" />
+                      <Loader2 className="size-3.5 animate-spin" />
                     ) : (
-                      <Save className="size-3" />
+                      <Save className="size-3.5" />
                     )}
                     <span className="hidden sm:inline">
                       {t('fileEditor.save')}
                     </span>
                   </button>
-                )}
-                {!isImageFile && isDirty && (
                   <button
                     type="button"
                     onClick={handleDiscard}
+                    disabled={isSaving}
                     className={`${BUTTON_GHOST_ACCENT} shrink-0`}
                     title={t('fileEditor.discardTitle')}
+                    aria-label={t('fileEditor.discard')}
                   >
-                    <RotateCcw className="size-3" />
+                    <RotateCcw className="size-3.5" />
                     <span className="hidden sm:inline">
                       {t('fileEditor.discard')}
                     </span>
                   </button>
-                )}
-                {!isImageFile && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextSearchOpen = !fileSearchOpen;
-                      if (
-                        nextSearchOpen &&
-                        isHtmlFile &&
-                        previewMode === 'preview'
-                      )
-                        setPreviewMode('code');
-                      setFileSearchOpen(nextSearchOpen);
-                      setTimeout(() => fileSearchInputRef.current?.focus(), 0);
-                    }}
-                    className={`${BUTTON_GHOST_ACCENT} shrink-0 ${fileSearchOpen ? 'text-primary hover:text-primary' : ''}`}
-                    title={t('fileEditor.searchTitle')}
-                    aria-label={t('fileEditor.search')}
-                    aria-pressed={fileSearchOpen}
-                  >
-                    <Search className="size-3" />
-                  </button>
-                )}
-                {!isImageFile && (
-                  <button
-                    type="button"
-                    onClick={() => setShowFilePreview((value) => !value)}
-                    className={`${BUTTON_GHOST_ACCENT} shrink-0 ${showFilePreview ? 'text-primary hover:text-primary' : ''}`}
-                    title={t('fileEditor.filePreview')}
-                    aria-label={t('fileEditor.filePreview')}
-                    aria-pressed={showFilePreview}
-                  >
-                    <PanelRight className="size-3" />
-                  </button>
-                )}
-                {!isImageFile && (
-                  <button
-                    type="button"
-                    onClick={handleCopy}
-                    disabled={liveContent === null || loading}
-                    className={`${BUTTON_GHOST_ACCENT} shrink-0`}
-                    title={t('fileEditor.copyTitle')}
-                  >
-                    <Copy className="size-3" />
-                    <span className="hidden sm:inline">{t('common.copy')}</span>
-                  </button>
-                )}
-                {(isImageFile || isHtmlFile) && (
-                  <button
-                    type="button"
-                    onClick={handleOpenRaw}
-                    className={`${BUTTON_GHOST_ACCENT} shrink-0`}
-                    title={t('fileEditor.openRaw')}
-                  >
-                    <ExternalLink className="size-3" />
-                    <span className="hidden sm:inline">
-                      {t('fileEditor.open')}
-                    </span>
-                  </button>
-                )}
+                </>
+              )}
+
+              {!isImageFile && (
                 <button
                   type="button"
-                  onClick={handleDownload}
-                  disabled={!isImageFile && (liveContent === null || loading)}
-                  className={`${BUTTON_GHOST_ACCENT} shrink-0`}
-                  title={t('fileEditor.downloadTitle')}
+                  onClick={() => {
+                    const nextSearchOpen = !fileSearchOpen;
+                    if (
+                      nextSearchOpen &&
+                      isHtmlFile &&
+                      previewMode === 'preview'
+                    )
+                      setPreviewMode('code');
+                    setFileSearchOpen(nextSearchOpen);
+                    setTimeout(() => fileSearchInputRef.current?.focus(), 0);
+                  }}
+                  className={`${BUTTON_ICON_MUTED} size-8 shrink-0 ${fileSearchOpen ? 'bg-primary/15 text-primary hover:text-primary' : ''}`}
+                  title={t('fileEditor.searchTitle')}
+                  aria-label={t('fileEditor.search')}
+                  aria-pressed={fileSearchOpen}
                 >
-                  <Download className="size-3" />
-                  <span className="hidden sm:inline">
-                    {t('fileEditor.download')}
-                  </span>
+                  <Search className="size-4" />
                 </button>
+              )}
+
+              {/* Overflow menu for secondary actions (Copy, Download, Open, Minimap) */}
+              <div className="relative shrink-0" ref={overflowMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setOverflowMenuOpen((v) => !v)}
+                  className={`${BUTTON_ICON_MUTED} size-8 shrink-0 ${overflowMenuOpen ? 'bg-primary/15 text-primary' : ''}`}
+                  title={t('fileEditor.moreActions')}
+                  aria-label={t('fileEditor.moreActions')}
+                  aria-haspopup="menu"
+                  aria-expanded={overflowMenuOpen}
+                >
+                  <Ellipsis className="size-4" />
+                </button>
+                {overflowMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label={t('fileEditor.moreActions')}
+                    className="absolute right-0 top-full z-40 mt-1 w-48 rounded-lg border border-border bg-card p-1 shadow-xl shadow-black/30"
+                  >
+                    {!isImageFile && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          handleCopy();
+                          setOverflowMenuOpen(false);
+                        }}
+                        disabled={liveContent === null || loading}
+                        className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-foreground transition-colors hover:bg-primary/10 hover:text-primary disabled:opacity-40"
+                        title={t('fileEditor.copyTitle')}
+                      >
+                        <Copy className="size-3.5 shrink-0" />
+                        <span className="truncate">{t('common.copy')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        handleDownload();
+                        setOverflowMenuOpen(false);
+                      }}
+                      disabled={!isImageFile && (liveContent === null || loading)}
+                      className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-foreground transition-colors hover:bg-primary/10 hover:text-primary disabled:opacity-40"
+                      title={t('fileEditor.downloadTitle')}
+                    >
+                      <Download className="size-3.5 shrink-0" />
+                      <span className="truncate">{t('fileEditor.download')}</span>
+                    </button>
+                    {(isImageFile || isHtmlFile) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          handleOpenRaw();
+                          setOverflowMenuOpen(false);
+                        }}
+                        className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-foreground transition-colors hover:bg-primary/10 hover:text-primary"
+                        title={t('fileEditor.openRaw')}
+                      >
+                        <ExternalLink className="size-3.5 shrink-0" />
+                        <span className="truncate">{t('fileEditor.open')}</span>
+                      </button>
+                    )}
+                    {!isImageFile && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={showFilePreview}
+                        onClick={() => {
+                          setShowFilePreview((value) => !value);
+                          setOverflowMenuOpen(false);
+                        }}
+                        className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-foreground transition-colors hover:bg-primary/10 hover:text-primary"
+                        title={t('fileEditor.filePreview')}
+                      >
+                        <PanelRight className="size-3.5 shrink-0" />
+                        <span className="flex-1 truncate">
+                          {t('fileEditor.filePreview')}
+                        </span>
+                        {showFilePreview && (
+                          <Check className="size-3.5 shrink-0 text-primary" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
+
               <button
                 type="button"
                 onClick={onClose}
@@ -793,61 +905,10 @@ export function FileEditorPanel({
           </div>
         </div>
 
-        {/* ── Image Preview (replaces editor for image files) ───────────────── */}
+        {/* ── Image Preview (single header bar above) ───────────────────────── */}
         {isImageFile && (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-background dark:bg-[#1a1a2e]">
-            <div className="flex items-center justify-between gap-2 border-b border-border/40 bg-card/35 px-4 py-2">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground min-w-0">
-                <ImageIcon className="size-3.5 shrink-0" />
-                <span className="truncate" title={entry.path}>
-                  {entry.path}
-                </span>
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setImageFit('fit')}
-                  className={`${BUTTON_ICON_MUTED} size-8 ${imageFit === 'fit' ? 'text-primary bg-primary/15' : ''}`}
-                  title={t('fileEditor.fit')}
-                  aria-label={t('fileEditor.fit')}
-                >
-                  <Maximize2 className="size-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setImageFit('actual')}
-                  className={`${BUTTON_ICON_MUTED} size-8 ${imageFit === 'actual' ? 'text-primary bg-primary/15' : ''}`}
-                  title={t('fileEditor.actualSize')}
-                  aria-label={t('fileEditor.actualSize')}
-                >
-                  <span className="text-[10px] font-semibold">1:1</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setImageZoom((value) => Math.max(0.25, value - 0.25))
-                  }
-                  className={`${BUTTON_ICON_MUTED} size-8`}
-                  title={t('fileEditor.zoomOut')}
-                  aria-label={t('fileEditor.zoomOut')}
-                >
-                  <ZoomOut className="size-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setImageFit('actual');
-                    setImageZoom((value) => Math.min(4, value + 0.25));
-                  }}
-                  className={`${BUTTON_ICON_MUTED} size-8`}
-                  title={t('fileEditor.zoomIn')}
-                  aria-label={t('fileEditor.zoomIn')}
-                >
-                  <ZoomIn className="size-4" />
-                </button>
-              </div>
-            </div>
-            <div className="flex-1 min-h-0 overflow-auto p-6 flex items-center justify-center">
+            <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-6 flex items-center justify-center">
               <div className="rounded-xl border border-border/50 shadow-xl overflow-hidden bg-[repeating-conic-gradient(#80808020_0%_25%,transparent_0%_50%)] bg-[length:16px_16px]">
                 <img
                   src={rawFileUrl}
@@ -857,7 +918,7 @@ export function FileEditorPanel({
                     imageFit === 'fit'
                       ? {
                           maxWidth: 'min(100%, 1200px)',
-                          maxHeight: 'calc(100vh - 12rem)',
+                          maxHeight: 'calc(100vh - 10rem)',
                         }
                       : { width: `${imageZoom * 100}%`, maxWidth: 'none' }
                   }

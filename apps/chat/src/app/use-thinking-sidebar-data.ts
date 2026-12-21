@@ -24,6 +24,7 @@ export interface UseThinkingSidebarDataProps {
   storyItems: StoryEntry[];
   sessionActivity: SessionActivityEntry[];
   pastActivityFromMessages: SessionActivityEntry[];
+  typeFilter?: string[];
 }
 
 export function useThinkingSidebarData({
@@ -31,6 +32,7 @@ export function useThinkingSidebarData({
   storyItems,
   sessionActivity,
   pastActivityFromMessages,
+  typeFilter = [],
 }: UseThinkingSidebarDataProps) {
   const [activitySearchQuery, setActivitySearchQuery] = useState('');
   
@@ -110,9 +112,22 @@ export function useThinkingSidebarData({
   }, [isStreaming, fullStoryItems.length, lastStoryTimestampMs]);
 
   const filteredStoryItems = useMemo(() => {
-    const forDisplay = isStreaming
+    let forDisplay = isStreaming
       ? fullStoryItems
       : fullStoryItems.filter((e) => !HIDDEN_WHEN_IDLE_TYPES.has(e.type));
+    if (typeFilter.length > 0) {
+      const filterSet = new Set(typeFilter);
+      const hasReasoning = filterSet.has('reasoning');
+      forDisplay = forDisplay.filter((entry) => {
+        if (
+          hasReasoning &&
+          (entry.type === 'reasoning_start' || entry.type === 'reasoning_end')
+        ) {
+          return true;
+        }
+        return filterSet.has(entry.type);
+      });
+    }
     if (!activitySearchQuery.trim()) return forDisplay;
     const q = activitySearchQuery.trim().toLowerCase();
     return forDisplay.filter((entry) => {
@@ -129,7 +144,7 @@ export function useThinkingSidebarData({
         label.includes(q)
       );
     });
-  }, [fullStoryItems, isStreaming, activitySearchQuery]);
+  }, [fullStoryItems, isStreaming, activitySearchQuery, typeFilter]);
 
   const { lastStreamStartId, currentRunIds } = useMemo(() => {
     let lastStreamStartIndex = -1;

@@ -46,7 +46,7 @@ describe('layout-constants', () => {
   });
 
   it('exports panel header min height', () => {
-    expect(PANEL_HEADER_MIN_HEIGHT_PX).toBe(128);
+    expect(PANEL_HEADER_MIN_HEIGHT_PX).toBe(52);
   });
 
   it('exports storage key for sidebar collapse', () => {

@@ -248,7 +248,7 @@ describe('AgentThinkingSidebar', () => {
     ).toBeTruthy();
   });
 
-  it('shows stat tooltips when expanded', () => {
+  it('shows total actions badge when expanded', () => {
     const sessionActivity = [
       {
         id: 'e1',
@@ -271,8 +271,7 @@ describe('AgentThinkingSidebar', () => {
       />,
     );
     expect(screen.getByTitle('Total actions')).toBeTruthy();
-    expect(screen.getByTitle('Completed')).toBeTruthy();
-    expect(screen.getByTitle('Processing')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Filter activity' })).toBeTruthy();
   });
 
   it('shows Task complete block when not streaming and story items exist', () => {
@@ -661,6 +660,8 @@ describe('AgentThinkingSidebar', () => {
     );
     const scrollArea = document.querySelector('.overflow-y-auto');
     expect(scrollArea).toBeTruthy();
+    expect(screen.queryByPlaceholderText('Search activity...')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Search activity...' }));
     expect(screen.getByPlaceholderText('Search activity...')).toBeTruthy();
   });
 
@@ -846,7 +847,7 @@ describe('AgentThinkingSidebar', () => {
   });
 
   describe('Search and Activity Filtering', () => {
-    it('updates search query and clears it', () => {
+    it('opens search on demand, updates search query, and clears it', () => {
       render(
         <AgentThinkingSidebar
           isCollapsed={false}
@@ -854,6 +855,8 @@ describe('AgentThinkingSidebar', () => {
           storyItems={[]}
         />,
       );
+      expect(screen.queryByPlaceholderText('Search activity...')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Search activity...' }));
       const input = screen.getByPlaceholderText('Search activity...');
       fireEvent.change(input, { target: { value: 'test search' } });
       expect(input).toHaveProperty('value', 'test search');
@@ -880,9 +883,44 @@ describe('AgentThinkingSidebar', () => {
         />,
       );
 
+      fireEvent.click(screen.getByRole('button', { name: 'Search activity...' }));
       const input = screen.getByPlaceholderText('Search activity...');
       fireEvent.change(input, { target: { value: 'notfound' } });
       expect(screen.getByText(/No activity matches "notfound"/)).toBeTruthy();
+    });
+
+    it('toggles contextual activity type filters from the activity header', () => {
+      const storyItems = [
+        {
+          id: '1',
+          type: 'tool_call',
+          message: 'Ran command',
+          command: 'npm test',
+          timestamp: new Date().toISOString(),
+        },
+        {
+          id: '2',
+          type: 'file_created',
+          message: 'Created file',
+          path: 'src/index.ts',
+          timestamp: new Date().toISOString(),
+        },
+      ];
+      render(
+        <AgentThinkingSidebar
+          isCollapsed={false}
+          onToggle={vi.fn()}
+          storyItems={storyItems}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Filter activity' }));
+      expect(screen.getByRole('group', { name: 'Activity filter' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'File' }));
+      expect(screen.getByText('src/index.ts')).toBeTruthy();
+      expect(screen.queryByText('npm test')).toBeNull();
+      // Reset filter for subsequent tests
+      fireEvent.click(screen.getByRole('button', { name: 'All' }));
     });
   });
 

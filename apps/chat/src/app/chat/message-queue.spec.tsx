@@ -74,4 +74,27 @@ describe('message queue', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.getByText('edited elsewhere')).toBeTruthy();
   });
+
+  it('exposes reorder, edit, and remove inside the mobile overflow menu alongside Steer', async () => {
+    vi.mocked(apiRequest).mockResolvedValueOnce(
+      Response.json({ reordered: true }),
+    );
+    render(<MessageQueue conversationId="default" queue={queue} />);
+    fireEvent.click(screen.getByText('Queued (2)'));
+
+    const moreButtons = screen.getAllByRole('button', {
+      name: 'More queue actions',
+    });
+    expect(moreButtons).toHaveLength(2);
+    fireEvent.click(moreButtons[0]);
+    expect(screen.getByRole('menu', { name: 'More queue actions' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move down' }));
+    expect(apiRequest).toHaveBeenCalledWith(
+      '/api/conversations/default/queue/reorder',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ turnIds: ['b', 'a'] }),
+      }),
+    );
+  });
 });

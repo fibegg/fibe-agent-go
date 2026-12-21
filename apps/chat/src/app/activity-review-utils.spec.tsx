@@ -250,4 +250,26 @@ describe('reasoningBodyWithHighlights', () => {
     const { container } = render(<>{result}</>);
     expect(container.textContent).toContain('reconsider');
   });
+
+  it('keeps search matches visually distinct from subtle auto-highlights and supports disabling auto-highlights', () => {
+    const text = 'The test failed while checking queryterm.';
+    const withAuto = render(
+      <>{reasoningBodyWithHighlights(text, 'queryterm', true)}</>,
+    );
+    const marks = Array.from(withAuto.container.querySelectorAll('mark'));
+    const searchMark = marks.find((m) => m.textContent === 'queryterm');
+    const autoMark = marks.find((m) => m.textContent?.includes('failed'));
+    expect(searchMark?.className).toContain('bg-yellow-300');
+    expect(autoMark?.className).toContain('underline');
+    expect(autoMark?.className).not.toContain('bg-yellow-300');
+
+    const withoutAuto = render(
+      <>{reasoningBodyWithHighlights(text, 'queryterm', false)}</>,
+    );
+    const onlySearchMarks = Array.from(
+      withoutAuto.container.querySelectorAll('mark'),
+    );
+    expect(onlySearchMarks).toHaveLength(1);
+    expect(onlySearchMarks[0]?.textContent).toBe('queryterm');
+  });
 });

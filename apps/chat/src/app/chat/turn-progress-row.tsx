@@ -10,14 +10,17 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { ToolActivity, TurnProgress } from '@shared/types';
+import { formatSessionDurationMs } from '../agent-thinking-utils';
 import { useT } from '../i18n';
 
 export function TurnProgressRow({
   progress,
   live,
+  elapsedMs = 0,
 }: {
   progress: TurnProgress;
   live: boolean;
+  elapsedMs?: number;
 }) {
   const t = useT();
   const { plan, tools } = progress;
@@ -43,20 +46,34 @@ export function TurnProgressRow({
   const failures = tools.filter((tool) => tool.status === 'failed').length;
   return (
     <details className="group/progress min-w-0 shrink-0 border-b border-border/60 bg-muted/20 text-xs">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-muted-foreground hover:bg-muted/60 sm:px-4">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-1.5 text-muted-foreground hover:bg-muted/60 sm:px-4">
         <ChevronDown
-          className="size-3.5 shrink-0 group-open/progress:rotate-180"
+          className="size-3.5 shrink-0 transition-transform group-open/progress:rotate-180"
           aria-hidden
         />
+        {live && (
+          <span className="relative flex size-2 shrink-0" aria-hidden>
+            <span className="absolute inline-flex size-full rounded-full bg-primary/60 motion-safe:animate-ping" />
+            <span className="relative inline-flex size-2 rounded-full bg-primary" />
+          </span>
+        )}
         <span className="shrink-0 font-medium text-foreground">{title}</span>
         <span className="min-w-0 flex-1 truncate">{summary}</span>
+        {live && elapsedMs > 0 && (
+          <span
+            className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+            title={t('chat.input.workingTime')}
+          >
+            {formatSessionDurationMs(elapsedMs)}
+          </span>
+        )}
         {failures > 0 && (
           <span className="shrink-0 text-destructive">
             {t('progress.failedCount', { count: failures })}
           </span>
         )}
       </summary>
-      <div className="max-h-[30dvh] space-y-3 overflow-y-auto px-4 pb-3">
+      <div className="max-h-[26dvh] sm:max-h-[30dvh] space-y-3 overflow-y-auto px-4 pb-3">
         {plan.length > 0 && (
           <ol className="space-y-1.5">
             {plan.map((step, index) => {

@@ -307,10 +307,9 @@ vi.mock('../chat/chat-settings-modal', () => ({
 }));
 
 vi.mock('../chat/chat-header', () => ({
-  ChatHeader: (props: { agentProviderLabel: string; simplicateMode: boolean; modelLocked: boolean }) => (
+  ChatHeader: (props: { agentProviderLabel: string; modelLocked: boolean }) => (
     <header
       data-testid="chat-header"
-      data-simplicate-mode={String(props.simplicateMode)}
       data-model-locked={String(props.modelLocked)}
     >
       {props.agentProviderLabel}
@@ -485,9 +484,7 @@ describe('ChatPage', () => {
             const { container, unmount } = render(<ChatPage />, { wrapper });
             await waitFor(() => expect(screen.getByTestId('chat-header').textContent).toBe('Codex'));
             expect(apiRequest).toHaveBeenCalledWith('/api/runtime-config');
-            expect(screen.getByTestId('chat-header').getAttribute('data-simplicate-mode')).toBe('false');
             expect(screen.queryByRole('button', { name: /expand file explorer/i })).toBeNull();
-            expect(localStorage.getItem('simplicate-mode')).toBeNull();
             renderedText.push(container.textContent);
             unmount();
           },
@@ -607,7 +604,6 @@ describe('ChatPage', () => {
   });
 
   it('renders File Explorer sidebar', () => {
-    localStorage.setItem('simplicate-mode', 'false');
     vi.mocked(useAgentFiles).mockReturnValue({
       tree: [{ path: 'app.ts', name: 'app.ts', type: 'file' }],
       hasFiles: true,
@@ -665,29 +661,9 @@ describe('ChatPage', () => {
     });
   });
 
-  it('shows a desktop expand arrow for the compact file browser', () => {
-    localStorage.setItem('simplicate-mode', 'true');
+  it('renders desktop conversation sidebar alongside the unified compact header', () => {
     render(<ChatPage />, { wrapper });
-
-    const expand = screen.getByRole('button', {
-      name: /expand file explorer/i,
-    });
-    expect(expand).toBeTruthy();
-    fireEvent.click(expand);
-
     expect(screen.getByTestId('conversation-sidebar')).toBeTruthy();
-  });
-
-  it('restores the compact file browser open state from localStorage', () => {
-    localStorage.setItem('simplicate-mode', 'true');
-    localStorage.setItem('fibe-compact-file-browser-open', 'true');
-
-    render(<ChatPage />, { wrapper });
-
-    expect(screen.getByTestId('conversation-sidebar')).toBeTruthy();
-    expect(
-      screen.queryByRole('button', { name: /expand file explorer/i }),
-    ).toBeNull();
   });
 
   it('redirects to login when not authenticated (returns null)', () => {

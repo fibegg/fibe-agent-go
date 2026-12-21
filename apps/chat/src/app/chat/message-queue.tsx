@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Check,
   ChevronDown,
   CornerDownRight,
+  Ellipsis,
   ListOrdered,
   Paperclip,
   Pencil,
@@ -48,11 +49,30 @@ export function MessageQueue({
 }) {
   const t = useT();
   const [action, setAction] = useState<Action>();
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const base = `/api/conversations/${encodeURIComponent(conversationId)}/queue/`;
   const hasIds = queue.every((turn) => !!turn.id);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const closeOnPointer = (event: MouseEvent) => {
+      if (menuContainerRef.current?.contains(event.target as Node)) return;
+      setOpenMenuId(null);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', closeOnPointer);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOnPointer);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [openMenuId]);
 
   // The socket owns the displayed order. REST acknowledges the mutation only.
   async function change(
@@ -199,7 +219,7 @@ export function MessageQueue({
                     )}
                   </>
                 ) : (
-                  <>
+                  <div className="flex shrink-0 items-center gap-0.5">
                     {turn.canSteer &&
                       button(
                         'queue.steer',
@@ -207,25 +227,116 @@ export function MessageQueue({
                         () =>
                           void change(turn.id, 'PATCH', { policy: 'steer' }),
                       )}
-                    {hasIds && queue.length > 1 && (
-                      <>
-                        {button(
-                          'queue.up',
-                          ArrowUp,
-                          () => move(index, -1),
-                          index === 0,
-                        )}
-                        {button(
-                          'queue.down',
-                          ArrowDown,
-                          () => move(index, 1),
-                          index === queue.length - 1,
-                        )}
-                      </>
-                    )}
-                    {button('queue.edit', Pencil, () => start('edit'))}
-                    {button('queue.remove', Trash2, () => start('remove'))}
-                  </>
+                    {/* Desktop inline row actions */}
+                    <div className="hidden sm:flex items-center gap-0.5">
+                      {hasIds && queue.length > 1 && (
+                        <>
+                          {button(
+                            'queue.up',
+                            ArrowUp,
+                            () => move(index, -1),
+                            index === 0,
+                          )}
+                          {button(
+                            'queue.down',
+                            ArrowDown,
+                            () => move(index, 1),
+                            index === queue.length - 1,
+                          )}
+                        </>
+                      )}
+                      {button('queue.edit', Pencil, () => start('edit'))}
+                      {button('queue.remove', Trash2, () => start('remove'))}
+                    </div>
+                    {/* Mobile compact overflow menu (Steer + •••) */}
+                    <div
+                      className="relative sm:hidden"
+                      ref={openMenuId === turn.id ? menuContainerRef : undefined}
+                    >
+                      <button
+                        type="button"
+                        aria-label={t('queue.moreActions')}
+                        title={t('queue.moreActions')}
+                        aria-haspopup="menu"
+                        aria-expanded={openMenuId === turn.id}
+                        disabled={saving}
+                        onClick={() =>
+                          setOpenMenuId((cur) =>
+                            cur === turn.id ? null : turn.id,
+                          )
+                        }
+                        className="grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <Ellipsis className="size-4" aria-hidden />
+                      </button>
+                      {openMenuId === turn.id && (
+                        <div
+                          role="menu"
+                          aria-label={t('queue.moreActions')}
+                          className="absolute right-0 bottom-full z-40 mb-1 w-44 rounded-lg border border-border bg-card p-1 shadow-xl shadow-black/30"
+                        >
+                          {hasIds && queue.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={saving || index === 0}
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  move(index, -1);
+                                }}
+                                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted disabled:opacity-40"
+                              >
+                                <ArrowUp className="size-3.5 shrink-0" />
+                                <span>{t('queue.up')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={
+                                  saving || index === queue.length - 1
+                                }
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  move(index, 1);
+                                }}
+                                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted disabled:opacity-40"
+                              >
+                                <ArrowDown className="size-3.5 shrink-0" />
+                                <span>{t('queue.down')}</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={saving}
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              start('edit');
+                            }}
+                            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted disabled:opacity-40"
+                          >
+                            <Pencil className="size-3.5 shrink-0" />
+                            <span>{t('queue.edit')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={saving}
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              start('remove');
+                            }}
+                            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40"
+                          >
+                            <Trash2 className="size-3.5 shrink-0" />
+                            <span>{t('queue.remove')}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 ))}
             </li>
           );

@@ -121,7 +121,7 @@ describe('ChatInputArea', () => {
     expect(screen.queryByRole('button', { name: /attach files/i })).toBeNull();
   });
 
-  it('shows Stop and Queue buttons when AWAITING_RESPONSE', () => {
+  it('shows Stop and Queue buttons when AWAITING_RESPONSE without redundant status row', () => {
     render(
       <ChatInputArea
         {...BASE_PROPS}
@@ -133,11 +133,10 @@ describe('ChatInputArea', () => {
     expect(screen.getByRole('button', { name: /stop/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /queue message/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /steer message/i })).toBeTruthy();
-    expect(screen.getByText('Agent is working')).toBeTruthy();
-    expect(screen.getByText('1m 5s')).toBeTruthy();
+    expect(screen.queryByText('Agent is working')).toBeNull();
   });
 
-  it('keeps one composer while working: only Stop until there is text to send', () => {
+  it('keeps one slim composer while working: only Stop until there is text to send', () => {
     const { container } = render(
       <ChatInputArea
         {...BASE_PROPS}
@@ -151,7 +150,7 @@ describe('ChatInputArea', () => {
     expect(screen.queryByRole('button', { name: /attach files/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /voice input/i })).toBeNull();
     expect(container.querySelectorAll('[data-working="true"]')).toHaveLength(1);
-    expect(screen.getByText('Agent is working')).toBeTruthy();
+    expect(screen.queryByText('Agent is working')).toBeNull();
   });
 
   it('calls onInterrupt when Stop button is clicked', () => {
@@ -425,6 +424,5 @@ describe('ChatInputArea', () => {
       screen.getByRole('button', { name: /queue guidance for next turn/i }),
     ).toBeTruthy();
     expect(screen.getByText('Next')).toBeTruthy();
-    expect(screen.getByText('Next: guide after current turn')).toBeTruthy();
   });
 });

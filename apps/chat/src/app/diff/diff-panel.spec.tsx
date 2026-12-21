@@ -124,4 +124,43 @@ describe('DiffPanel', () => {
       ),
     ).toBe(false);
   });
+
+  it('splits Changes and Checkpoints into dedicated tabs and shows readable git counts', async () => {
+    const diff = '--- a/app.ts\n+++ b/app.ts\n@@ -1 +1 @@\n-a\n+b';
+    mockApiRequest
+      .mockResolvedValueOnce(Response.json({ repos: [{ service: 'api' }] }))
+      .mockResolvedValueOnce(
+        Response.json({
+          fileCheckpoints: true,
+          files: [{ path: 'app.ts', index: ' ', worktree: 'M' }],
+          counts: { staged: 0, unstaged: 2, untracked: 1 },
+          isGitRepo: true,
+          hasDiff: true,
+          branch: 'main',
+          diff,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json([]));
+
+    render(<DiffPanel conversationId="conv-1" onComments={vi.fn()} />);
+
+    await screen.findByText('+b');
+    // Readable counts instead of cryptic "0/2/1"
+    expect(screen.getByText(/2 unstaged, 1 untracked/)).toBeTruthy();
+    expect(screen.queryByText(/0\/2\/1/)).toBeNull();
+
+    // Tap-to-comment gutter shows line number without a boxed mobile card background
+    const gutterBtn = screen.getByRole('button', {
+      name: 'Comment on api · app.ts:1',
+    });
+    expect(gutterBtn.className).not.toContain('bg-card');
+    expect(gutterBtn.textContent).toContain('1');
+
+    // Switch to Checkpoints tab for full-height checkpoint list
+    const checkpointsTab = screen.getByRole('tab', { name: 'Checkpoints' });
+    fireEvent.click(checkpointsTab);
+    expect(checkpointsTab.getAttribute('aria-selected')).toBe('true');
+    expect(await screen.findByRole('button', { name: 'Save checkpoint' })).toBeTruthy();
+    expect(screen.queryByText('+b')).toBeNull();
+  });
 });

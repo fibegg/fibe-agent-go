@@ -113,7 +113,9 @@ describe('ActivityReviewPage', () => {
     });
     expect(screen.getByRole('link', { name: /Back to chat/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy();
-    expect(screen.getByPlaceholderText('Search stories...')).toBeTruthy();
+    expect(screen.getAllByPlaceholderText('Search activity...')).toHaveLength(1);
+    expect(screen.queryByPlaceholderText('Search stories...')).toBeNull();
+    expect(screen.queryByPlaceholderText('Search in response...')).toBeNull();
   });
 
   it('opens settings dialog when Settings is clicked and closes when Close is clicked', async () => {
@@ -157,7 +159,7 @@ describe('ActivityReviewPage', () => {
     ).toBeNull();
   });
 
-  it('shows No stories yet when activities array is empty', async () => {
+  it('shows No activity yet when activities array is empty', async () => {
     const { apiRequest } = await import('../api-url');
     (apiRequest as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       ok: true,
@@ -178,7 +180,29 @@ describe('ActivityReviewPage', () => {
     await waitFor(() => {
       expect(screen.queryByText('Loading activities…')).toBeNull();
     });
-    expect(screen.getByText('No stories yet.')).toBeTruthy();
+    expect(screen.getByText('No activity yet.')).toBeTruthy();
+  });
+
+  it('toggles phrase highlights and mobile event selector', async () => {
+    const { apiRequest } = await import('../api-url');
+    (apiRequest as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => [mockActivity],
+    });
+    renderWithRoute('e1');
+    await waitFor(() => {
+      expect(screen.queryByText('Loading activities…')).toBeNull();
+    });
+    const highlightBtn = screen.getByRole('button', { name: 'Phrase highlights' });
+    expect(highlightBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(highlightBtn);
+    expect(highlightBtn.getAttribute('aria-pressed')).toBe('false');
+
+    const picker = screen.getByRole('button', { name: 'Select event' });
+    expect(picker.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(picker);
+    expect(picker.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('shows story list and selects story by id from URL', async () => {

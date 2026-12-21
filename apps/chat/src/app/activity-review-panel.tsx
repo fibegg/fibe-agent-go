@@ -2,11 +2,11 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Highlighter,
   Loader2,
-  Search,
   CirclePlay,
   Terminal,
-  X,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
@@ -33,17 +33,10 @@ import {
   ACTIVITY_TIMESTAMP,
   FLEX_ROW_CENTER,
   FLEX_ROW_CENTER_WRAP,
-  INPUT_SEARCH,
-  SEARCH_ICON_POSITION,
-  SEARCH_ROW_WRAPPER,
-  CLEAR_BUTTON_POSITION,
   TREE_NODE_BASE,
   TREE_NODE_SELECTED,
 } from './ui-classes';
-import {
-  MAIN_CONTENT_MIN_WIDTH_PX,
-  PANEL_HEADER_MIN_HEIGHT_PX,
-} from './layout-constants';
+import { PANEL_HEADER_MIN_HEIGHT_PX } from './layout-constants';
 import { useT, type TranslationKey } from './i18n';
 import { safeScrollIntoView } from './browser-compat';
 
@@ -112,9 +105,11 @@ export function StoryListRow({
 export function StoryDetail({
   story,
   highlightQuery,
+  showAutoHighlights = true,
 }: {
   story: StoryEntry;
   highlightQuery?: string;
+  showAutoHighlights?: boolean;
 }) {
   const t = useT();
   const Icon = getActivityIcon(story.type);
@@ -172,7 +167,11 @@ export function StoryDetail({
       {isThinkingBlock ? (
         <div className="mt-0.5 rounded-md bg-background px-2 py-1.5 max-h-[70vh] overflow-y-auto">
           <p className={`text-[11px] ${ACTIVITY_MONO} whitespace-pre-wrap`}>
-            {reasoningBodyWithHighlights(story.details as string, q)}
+            {reasoningBodyWithHighlights(
+              story.details as string,
+              q,
+              showAutoHighlights,
+            )}
           </p>
         </div>
       ) : (
@@ -369,7 +368,9 @@ export function ActivityStoryList({
 export interface ActivityStoryDetailPanelProps {
   selectedStory: StoryEntry | null;
   detailSearchQuery: string;
-  onDetailSearchChange: (value: string) => void;
+  onDetailSearchChange?: (value: string) => void;
+  showAutoHighlights?: boolean;
+  onToggleAutoHighlights?: () => void;
   copyAnimating: boolean;
   copyTooltipAnchor: { centerX: number; bottom: number } | null;
   brainButtonRef: React.RefObject<HTMLDivElement | null>;
@@ -384,7 +385,8 @@ export interface ActivityStoryDetailPanelProps {
 export function ActivityStoryDetailPanel({
   selectedStory,
   detailSearchQuery,
-  onDetailSearchChange,
+  showAutoHighlights = true,
+  onToggleAutoHighlights,
   copyAnimating,
   copyTooltipAnchor,
   brainButtonRef,
@@ -424,12 +426,9 @@ export function ActivityStoryDetailPanel({
     });
   }, [isFollowing, liveResponseText]);
   return (
-    <main
-      className="flex-1 min-w-0 overflow-y-auto flex flex-col bg-transparent"
-      style={{ minWidth: MAIN_CONTENT_MIN_WIDTH_PX }}
-    >
+    <main className="flex-1 min-w-0 overflow-y-auto flex flex-col bg-transparent">
       <div
-        className="flex flex-col border-b border-border/50 shrink-0 min-w-0 px-4 py-3"
+        className="flex items-center justify-between gap-2 border-b border-border/50 shrink-0 min-w-0 px-3 sm:px-4 py-2"
         style={{ minHeight: PANEL_HEADER_MIN_HEIGHT_PX }}
       >
         <style>{`
@@ -445,121 +444,127 @@ export function ActivityStoryDetailPanel({
           }
           .brain-download-anim { animation: brainDownloadPulse 2.2s ease-in-out forwards; }
         `}</style>
-        <div className="flex items-center justify-between min-w-0 mb-2">
-          <div
-            ref={brainButtonRef}
-            className="relative shrink-0 flex items-center justify-center"
-            style={{ display: 'none' }}
+        <div
+          ref={brainButtonRef}
+          className="relative shrink-0 flex items-center justify-center"
+          style={{ display: 'none' }}
+        >
+          <button
+            type="button"
+            onClick={onCopyClick}
+            disabled={copyAnimating}
+            className="relative rounded-md hover:bg-muted/50 transition-colors cursor-pointer border-0 bg-transparent p-0"
+            title={t('activity.copyToClipboard')}
+            aria-label={t('activity.copyToClipboard')}
           >
-            <button
-              type="button"
-              onClick={onCopyClick}
-              disabled={copyAnimating}
-              className="relative rounded-md hover:bg-muted/50 transition-colors cursor-pointer border-0 bg-transparent p-0"
-              title={t('activity.copyToClipboard')}
-              aria-label={t('activity.copyToClipboard')}
+            {copyAnimating ? (
+              <span
+                className="inline-flex items-center justify-center text-primary"
+                aria-hidden
+              >
+                <Brain className="size-8 brain-download-anim" />
+              </span>
+            ) : (
+              <>
+                <Brain className={`size-8 transition-colors ${brainColor}`} />
+                {isWorking ? (
+                  <Loader2
+                    className={`size-5 ${accentColor} absolute -top-0.5 -right-0.5 animate-spin transition-colors`}
+                    aria-hidden
+                  />
+                ) : (
+                  <CirclePlay
+                    className={`size-5 ${accentColor} absolute -top-0.5 -right-0.5 ${
+                      isComplete ? '' : 'animate-pulse'
+                    } transition-colors`}
+                    aria-hidden
+                  />
+                )}
+              </>
+            )}
+          </button>
+        </div>
+        {copyTooltipAnchor &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <span
+              className="pointer-events-none fixed z-[9999] rounded px-2 py-1 text-[10px] font-medium bg-popover text-popover-foreground border border-border shadow-lg whitespace-nowrap"
+              role="status"
+              style={{
+                left: copyTooltipAnchor.centerX,
+                top: copyTooltipAnchor.bottom + 8,
+                transform: 'translate(-50%, 0)',
+              }}
             >
-              {copyAnimating ? (
-                <span
-                  className="inline-flex items-center justify-center text-primary"
-                  aria-hidden
-                >
-                  <Brain className="size-8 brain-download-anim" />
-                </span>
-              ) : (
+              {t('activity.copiedToClipboard')}
+            </span>,
+            document.body,
+          )}
+        <div className="flex flex-col min-w-0 flex-1 gap-0.5">
+          <h1 className="font-semibold text-sm text-foreground truncate min-w-0">
+            {selectedStory
+              ? `${localizedActivityLabel(selectedStory.type, t)} · ${formatRelativeTime(selectedStory.timestamp)}`
+              : t('activity.allActivities')}
+          </h1>
+          {totalStories > 0 && (
+            <p className="text-xs font-medium tabular-nums leading-none flex items-center gap-0.5 flex-wrap">
+              <span className={`${statColor} transition-colors`}>
+                <CountUpNumber value={totalStories} format="raw" />
+              </span>
+              <span className="text-muted-foreground/60 text-[10px]">
+                {' '}
+                {t('activity.total')}
+              </span>
+              <span className="text-muted-foreground/40 mx-0.5">·</span>
+              <span className="text-emerald-400 transition-colors">
+                <CountUpNumber value={completedStories} format="raw" />
+              </span>
+              <span className="text-muted-foreground/60 text-[10px]">
+                {' '}
+                {t('activity.done')}
+              </span>
+              {isWorking && (
                 <>
-                  <Brain className={`size-8 transition-colors ${brainColor}`} />
-                  {isWorking ? (
-                    <Loader2
-                      className={`size-5 ${accentColor} absolute -top-0.5 -right-0.5 animate-spin transition-colors`}
-                      aria-hidden
-                    />
-                  ) : (
-                    <CirclePlay
-                      className={`size-5 ${accentColor} absolute -top-0.5 -right-0.5 ${
-                        isComplete ? '' : 'animate-pulse'
-                      } transition-colors`}
-                      aria-hidden
-                    />
-                  )}
+                  <span className="text-muted-foreground/40 mx-0.5">·</span>
+                  <span className="text-cyan-400 text-[10px] animate-pulse">
+                    {t('header.processing').toLowerCase()}
+                  </span>
                 </>
               )}
-            </button>
-          </div>
-          {copyTooltipAnchor &&
-            typeof document !== 'undefined' &&
-            createPortal(
-              <span
-                className="pointer-events-none fixed z-[9999] rounded px-2 py-1 text-[10px] font-medium bg-popover text-popover-foreground border border-border shadow-lg whitespace-nowrap"
-                role="status"
-                style={{
-                  left: copyTooltipAnchor.centerX,
-                  top: copyTooltipAnchor.bottom + 8,
-                  transform: 'translate(-50%, 0)',
-                }}
-              >
-                {t('activity.copiedToClipboard')}
-              </span>,
-              document.body,
-            )}
-          <div className="flex flex-col min-w-0 flex-1 pl-3 gap-0.5">
-            <h1 className="font-semibold text-sm text-foreground truncate min-w-0">
-              {selectedStory
-                ? `${localizedActivityLabel(selectedStory.type, t)} · ${formatRelativeTime(selectedStory.timestamp)}`
-                : t('activity.allActivities')}
-            </h1>
-            {totalStories > 0 && (
-              <p className="text-xs font-medium tabular-nums leading-none flex items-center gap-0.5 flex-wrap">
-                <span className={`${statColor} transition-colors`}>
-                  <CountUpNumber value={totalStories} format="raw" />
-                </span>
-                <span className="text-muted-foreground/60 text-[10px]">
-                  {' '}
-                  {t('activity.total')}
-                </span>
-                <span className="text-muted-foreground/40 mx-0.5">·</span>
-                <span className="text-emerald-400 transition-colors">
-                  <CountUpNumber value={completedStories} format="raw" />
-                </span>
-                <span className="text-muted-foreground/60 text-[10px]">
-                  {' '}
-                  {t('activity.done')}
-                </span>
-                {isWorking && (
-                  <>
-                    <span className="text-muted-foreground/40 mx-0.5">·</span>
-                    <span className="text-cyan-400 text-[10px] animate-pulse">
-                      {t('header.processing').toLowerCase()}
-                    </span>
-                  </>
-                )}
-              </p>
-            )}
-          </div>
+            </p>
+          )}
         </div>
-        <div className={SEARCH_ROW_WRAPPER}>
-          <Search className={SEARCH_ICON_POSITION} aria-hidden />
-          <input
-            type="text"
-            value={detailSearchQuery}
-            onChange={(e) => onDetailSearchChange(e.target.value)}
-            placeholder={t('activity.searchResponse')}
-            className={INPUT_SEARCH}
-            aria-label={t('activity.searchResponseContent')}
-          />
-          {detailSearchQuery ? (
+        <div className="flex shrink-0 items-center gap-1">
+          {onToggleAutoHighlights && (
             <button
               type="button"
-              onClick={() => onDetailSearchChange('')}
-              className={CLEAR_BUTTON_POSITION}
-              aria-label={t('header.clearSearch')}
+              onClick={onToggleAutoHighlights}
+              aria-pressed={showAutoHighlights}
+              title={t('activity.highlights')}
+              aria-label={t('activity.highlights')}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors ${
+                showAutoHighlights
+                  ? 'border-primary/40 bg-primary/15 text-primary'
+                  : 'border-border/60 text-muted-foreground hover:bg-muted hover:text-foreground'
+              }`}
             >
-              <X className="size-3.5" />
+              <Highlighter className="size-3.5 shrink-0" aria-hidden />
+              <span className="hidden sm:inline">{t('activity.highlights')}</span>
             </button>
-          ) : null}
+          )}
+          <button
+            type="button"
+            onClick={onCopyClick}
+            disabled={copyAnimating || !selectedStory}
+            title={t('activity.copyToClipboard')}
+            aria-label={t('common.copy')}
+            className="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+          >
+            <Copy className="size-3.5" aria-hidden />
+          </button>
         </div>
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 sm:py-4">
         {liveResponseText && (
           <div
             ref={liveResponseRef}
@@ -579,6 +584,7 @@ export function ActivityStoryDetailPanel({
                 {reasoningBodyWithHighlights(
                   liveResponseText,
                   detailSearchQuery,
+                  showAutoHighlights,
                 )}
               </p>
             </div>
@@ -589,6 +595,7 @@ export function ActivityStoryDetailPanel({
             <StoryDetail
               story={selectedStory}
               highlightQuery={detailSearchQuery}
+              showAutoHighlights={showAutoHighlights}
             />
           </div>
         ) : (

@@ -98,7 +98,8 @@ describe('FileViewerPanel', () => {
       expect(screen.queryByText('Loading…')).toBeNull();
     });
 
-    const copyButton = screen.getByRole('button', { name: /copy/i });
+    fireEvent.click(screen.getByRole('button', { name: /more editor actions/i }));
+    const copyButton = screen.getByRole('menuitem', { name: /copy/i });
     fireEvent.click(copyButton);
 
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(mockContent);
@@ -132,7 +133,8 @@ describe('FileViewerPanel', () => {
       expect(screen.queryByText('Loading…')).toBeNull();
     });
 
-    const downloadButton = screen.getByRole('button', { name: /download/i });
+    fireEvent.click(screen.getByRole('button', { name: /more editor actions/i }));
+    const downloadButton = screen.getByRole('menuitem', { name: /download/i });
     fireEvent.click(downloadButton);
 
     expect(global.URL.createObjectURL).toHaveBeenCalled();

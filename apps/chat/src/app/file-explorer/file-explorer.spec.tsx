@@ -80,7 +80,7 @@ describe('FileExplorer', () => {
     expect(screen.getByText('Loading…')).toBeTruthy();
   });
 
-  it('shows provider and model in the explorer header', () => {
+  it('shows provider label in the explorer header without duplicating the model name', () => {
     render(
       <FileExplorer
         tree={[]}
@@ -90,8 +90,7 @@ describe('FileExplorer', () => {
       />,
     );
     expect(screen.getByText('Claude')).toBeTruthy();
-    expect(screen.getByText('haiku')).toBeTruthy();
-    expect(screen.getByTitle('Model: haiku')).toBeTruthy();
+    expect(screen.queryByText('haiku')).toBeNull();
   });
 
   it('renders the playground selector in the explorer header', () => {
@@ -198,7 +197,7 @@ describe('FileExplorer', () => {
     expect(screen.queryByText('Loading…')).toBeNull();
   });
 
-  it('shows version in sidebar', async () => {
+  it('keeps the explorer header compact without version clutter', async () => {
     (fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -206,8 +205,10 @@ describe('FileExplorer', () => {
     });
     render(<FileExplorer />);
     await waitFor(() => {
-      expect(screen.getByText(/v[\d.]/)).toBeTruthy();
+      expect(screen.queryByText('Loading…')).toBeNull();
     });
+    expect(screen.getByRole('button', { name: 'Search files' })).toBeTruthy();
+    expect(screen.queryByPlaceholderText('Search all files...')).toBeNull();
   });
 
   it('renders file and directory entries from API', async () => {
@@ -274,6 +275,8 @@ describe('FileExplorer', () => {
       />,
     );
 
+    expect(screen.queryByPlaceholderText('Search all files...')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Search files' }));
     fireEvent.change(screen.getByPlaceholderText('Search all files...'), {
       target: { value: 'claude' },
     });
@@ -539,13 +542,15 @@ describe('FileExplorer', () => {
     expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy();
   });
 
-  it('renders full explorer when collapsed is false', async () => {
+  it('renders full explorer when collapsed is false with on-demand search', async () => {
     (fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       ok: true,
       status: 200,
       json: async () => [] as PlaygroundEntry[],
     });
     render(<FileExplorer collapsed={false} />);
+    expect(screen.queryByPlaceholderText('Search all files...')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Search files' }));
     expect(screen.getByPlaceholderText('Search all files...')).toBeTruthy();
     await waitFor(() => {
       expect(screen.queryByText('Loading…')).toBeNull();
@@ -842,11 +847,14 @@ describe('FileExplorer', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'slow.js' })).toBeTruthy();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
     expect(
-      screen.getByRole('button', { name: 'Copy' }).hasAttribute('disabled'),
+      screen.getByRole('menuitem', { name: 'Copy' }).hasAttribute('disabled'),
     ).toBe(true);
     expect(
-      screen.getByRole('button', { name: 'Download' }).hasAttribute('disabled'),
+      screen
+        .getByRole('menuitem', { name: 'Download' })
+        .hasAttribute('disabled'),
     ).toBe(true);
     await act(async () => {
       const resolve = resolveFile as (v: {

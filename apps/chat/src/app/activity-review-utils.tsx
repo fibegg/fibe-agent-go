@@ -71,15 +71,15 @@ export function escapeRegex(s: string): string {
 }
 
 const HIGHLIGHT_MARK_CLASS =
-  'bg-amber-400/40 text-amber-950 dark:bg-amber-400/50 dark:text-primary rounded px-0.5';
+  'bg-yellow-300 text-slate-950 dark:bg-yellow-300 dark:text-slate-950 font-semibold rounded-sm px-0.5 ring-1 ring-yellow-500/60';
 const SUSPICIOUS_SEGMENT_CLASS =
-  'bg-primary/25 text-primary border-b border-amber-500/50 rounded-sm px-0.5';
+  'underline decoration-rose-400/80 decoration-dotted underline-offset-2 bg-rose-500/10 text-rose-700 dark:text-rose-200 rounded-sm px-0.5';
 const AGREEMENT_SEGMENT_CLASS =
-  'bg-emerald-500/25 text-emerald-200 border-b border-emerald-500/50 rounded-sm px-0.5';
+  'underline decoration-emerald-400/70 underline-offset-2 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200 rounded-sm px-0.5';
 const UNCERTAINTY_SEGMENT_CLASS =
-  'bg-amber-400/20 text-primary border-b border-amber-400/40 rounded-sm px-0.5';
+  'underline decoration-violet-400/70 decoration-dashed underline-offset-2 bg-violet-500/10 text-violet-700 dark:text-violet-200 rounded-sm px-0.5';
 const QUESTION_SEGMENT_CLASS =
-  'bg-sky-500/25 text-sky-200 border-b border-sky-500/50 rounded-sm px-0.5';
+  'underline decoration-sky-400/70 underline-offset-2 bg-sky-500/10 text-sky-700 dark:text-sky-200 rounded-sm px-0.5';
 
 export function highlightText(text: string, query: string): React.ReactNode {
   if (!query.trim()) return text;
@@ -97,7 +97,14 @@ export function highlightText(text: string, query: string): React.ReactNode {
   );
 }
 
-export function reasoningBodyWithHighlights(details: string, query: string): React.ReactNode {
+export function reasoningBodyWithHighlights(
+  details: string,
+  query: string,
+  showAutoHighlights = true,
+): React.ReactNode {
+  if (!showAutoHighlights) {
+    return highlightText(details, query);
+  }
   const segments = parseThinkingSegmentsWithAgreement(details);
   if (segments.length === 0) return details;
   return (

@@ -17,9 +17,6 @@ interface BrainClasses {
   accent: string;
 }
 
-const STAT_TOOLTIP_POPOVER_CLASS =
-  'pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 rounded px-2 py-1 text-[10px] font-medium bg-popover text-popover-foreground border border-border shadow-md opacity-0 transition-opacity duration-150 whitespace-nowrap group-hover/stat:opacity-100';
-
 interface SidebarStatsBarProps {
   sessionStats: SessionStats;
   brainClasses: BrainClasses;
@@ -116,55 +113,47 @@ export const SidebarStatsBar = memo(function SidebarStatsBar({
           document.body
         )}
       {isEmpty ? (
-        <p className="px-2 py-1.5 text-[11px] font-medium text-muted-foreground italic max-w-[200px] leading-none flex items-center">
-          {t('activity.emptyStats')}
-        </p>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="text-xs font-semibold text-foreground truncate">
+            {t('activity.activity')}
+          </span>
+          <span className="text-[11px] text-muted-foreground truncate">
+            {t('activity.emptyStats')}
+          </span>
+        </div>
       ) : (
-        <p className="px-2 py-1.5 text-xs font-medium tabular-nums leading-none flex items-center gap-0.5 flex-wrap">
+        <div
+          className="flex min-w-0 items-center gap-1.5 text-xs font-medium tabular-nums leading-none"
+          title={`${sessionStats.totalActions} ${statTooltips.total} · ${sessionStats.completed} ${statTooltips.completed} · ${sessionStats.processing} ${statTooltips.processing}`}
+        >
+          <span className="font-semibold text-foreground shrink-0">
+            {t('activity.activity')}
+          </span>
           <span
             key={`total-${sessionStats.totalActions}`}
-            className="group/stat relative inline-block cursor-help rounded px-0.5 py-0.5 -my-0.5 -mx-0.5"
+            className="rounded-full bg-muted/60 px-1.5 py-0.5 text-[10px] text-foreground stat-tick shrink-0"
             title={statTooltips.total}
           >
-            <span className="text-foreground stat-tick"><CountUpNumber value={sessionStats.totalActions} format="raw" /></span>
-            <span className={STAT_TOOLTIP_POPOVER_CLASS} role="tooltip">
-              {statTooltips.total}
-            </span>
-          </span>
-          <span className="text-muted-foreground/70">/</span>
-          <span
-            key={`completed-${sessionStats.completed}`}
-            className="group/stat relative inline-block cursor-help rounded px-0.5 py-0.5 -my-0.5 -mx-0.5"
-            title={statTooltips.completed}
-          >
-            <span className="text-emerald-400 stat-tick"><CountUpNumber value={sessionStats.completed} format="raw" /></span>
-            <span className={STAT_TOOLTIP_POPOVER_CLASS} role="tooltip">
-              {statTooltips.completed}
-            </span>
-          </span>
-          <span className="text-muted-foreground/70">/</span>
-          <span
-            key={`processing-${sessionStats.processing}`}
-            className="group/stat relative inline-block cursor-help rounded px-0.5 py-0.5 -my-0.5 -mx-0.5"
-            title={statTooltips.processing}
-          >
-            <span className="text-cyan-400 stat-tick"><CountUpNumber value={sessionStats.processing} format="raw" /></span>
-            <span className={STAT_TOOLTIP_POPOVER_CLASS} role="tooltip">
-              {statTooltips.processing}
-            </span>
+            <CountUpNumber value={sessionStats.totalActions} format="raw" />
           </span>
           {sessionTokenUsage && (
-            <>
-              <span className="text-muted-foreground/70">·</span>
-              <span
-                className="text-primary/90"
-                title={t('header.tokenUsage')}
-              >
-                <CountUpNumber value={sessionTokenUsage.inputTokens} format="compact" /> {t('header.inputShort')} / <CountUpNumber value={sessionTokenUsage.outputTokens} format="compact" /> {t('header.outputShort')}
-              </span>
-            </>
+            <span
+              className="truncate text-[11px] text-muted-foreground"
+              title={t('header.tokenUsage')}
+            >
+              <CountUpNumber
+                value={sessionTokenUsage.inputTokens}
+                format="compact"
+              />{' '}
+              {t('header.inputShort')} /{' '}
+              <CountUpNumber
+                value={sessionTokenUsage.outputTokens}
+                format="compact"
+              />{' '}
+              {t('header.outputShort')}
+            </span>
           )}
-        </p>
+        </div>
       )}
     </div>
   );

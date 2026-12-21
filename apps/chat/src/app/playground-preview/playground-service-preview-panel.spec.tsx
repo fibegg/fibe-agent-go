@@ -50,4 +50,45 @@ describe('PlaygroundServicePreviewPanel', () => {
 
     expect(onRefresh).toHaveBeenCalled();
   });
+
+  it('collapses HTTP warnings into the clickable header warning pill by default and expands details on click', async () => {
+    const { fetchPreviewDiagnostics } = await import('./preview-diagnostics');
+    vi.mocked(fetchPreviewDiagnostics).mockResolvedValueOnce({
+      url: 'http://app.example.test',
+      finalUrl: 'http://app.example.test',
+      ok: true,
+      reachable: true,
+      displayable: true,
+      redirects: [],
+      issues: [
+        {
+          code: 'insecure_http',
+          severity: 'warning',
+          title: 'Preview uses HTTP',
+          detail: 'Secure cookies may not be sent over plain HTTP.',
+        },
+      ],
+    });
+
+    render(
+      <PlaygroundServicePreviewPanel
+        services={[{ id: 'app', name: 'app', url: 'http://app.example.test' }]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const pill = await screen.findByRole('button', {
+      name: 'Toggle preview diagnostics',
+    });
+    await screen.findByText('1 warning');
+    expect(pill.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Preview uses HTTP')).toBeNull();
+
+    fireEvent.click(pill);
+    expect(pill.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Preview uses HTTP')).toBeTruthy();
+
+    fireEvent.click(pill);
+    expect(screen.queryByText('Preview uses HTTP')).toBeNull();
+  });
 });

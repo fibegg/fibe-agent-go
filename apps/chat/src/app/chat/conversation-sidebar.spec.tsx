@@ -77,6 +77,8 @@ describe('ConversationSidebar', () => {
     );
 
     expect(screen.getByText('Розмови')).toBeTruthy();
+    expect(screen.queryByPlaceholderText('Пошук...')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Пошук розмов' }));
     expect(screen.getByPlaceholderText('Пошук...')).toBeTruthy();
     expect(screen.getByRole('button', { name: /нова розмова/i })).toBeTruthy();
   });

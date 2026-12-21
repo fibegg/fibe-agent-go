@@ -318,4 +318,41 @@ describe('ModelSelector', () => {
       expect(btn.getAttribute('aria-expanded')).toBe('false');
     });
   });
+
+  describe('inline flat picker variant', () => {
+    it('renders searchable options directly inline without a nested trigger dropdown', () => {
+      const onSelect = vi.fn();
+      const onRefresh = vi.fn();
+      render(
+        <ModelSelector
+          currentModel="pro"
+          options={['flash', 'pro', 'ultra']}
+          onSelect={onSelect}
+          onInputChange={vi.fn()}
+          onRefresh={onRefresh}
+          visible
+          variant="inline"
+        />,
+      );
+
+      expect(screen.queryByRole('button', { name: 'Select model' })).toBeNull();
+      expect(screen.getByRole('listbox', { name: 'Model options' })).toBeTruthy();
+      expect(screen.getByRole('option', { name: 'flash' })).toBeTruthy();
+      expect(
+        screen.getByRole('option', { name: 'pro' }).getAttribute('aria-selected'),
+      ).toBe('true');
+
+      fireEvent.change(screen.getByLabelText('Search models'), {
+        target: { value: 'ult' },
+      });
+      expect(screen.getByRole('option', { name: 'ultra' })).toBeTruthy();
+      expect(screen.queryByRole('option', { name: 'flash' })).toBeNull();
+
+      fireEvent.click(screen.getByRole('option', { name: 'ultra' }));
+      expect(onSelect).toHaveBeenCalledWith('ultra');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }));
+      expect(onRefresh).toHaveBeenCalledOnce();
+    });
+  });
 });

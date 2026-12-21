@@ -15,7 +15,6 @@ import { CHAT_STATES } from './chat-state';
 import type { PlaygroundEntryItem } from './use-playground-files';
 import { FileIcon } from '../file-icon';
 import { useT } from '../i18n';
-import { formatSessionDurationMs } from '../agent-thinking-utils';
 
 const ACCEPT_FILES =
   'image/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.json,.md,.rtf,application/pdf,text/plain,text/csv,application/json';
@@ -90,7 +89,6 @@ export function ChatInputArea({
   onInterrupt,
   onVoiceToggle,
   maxPendingTotal,
-  workingElapsedMs = 0,
   steerMode = 'live',
 }: ChatInputAreaProps) {
   const t = useT();
@@ -226,30 +224,6 @@ export function ChatInputArea({
           }`}
           data-working={isWorking ? 'true' : undefined}
         >
-          {isWorking && (
-            <div className="flex min-w-0 items-center gap-2 px-3 pt-2.5 text-xs text-muted-foreground sm:px-4">
-              <span className="relative flex size-2 shrink-0" aria-hidden>
-                <span className="absolute inline-flex size-full rounded-full bg-primary/60 motion-safe:animate-ping" />
-                <span className="relative inline-flex size-2 rounded-full bg-primary" />
-              </span>
-              <span className="min-w-0 truncate">
-                {t('chat.input.agentWorking')}
-              </span>
-              <span
-                className="shrink-0 font-mono tabular-nums text-foreground/70"
-                title={t('chat.input.workingTime')}
-              >
-                {formatSessionDurationMs(workingElapsedMs)}
-              </span>
-              <span className="ml-auto hidden min-w-0 truncate text-[11px] text-muted-foreground/80 sm:inline">
-                {t(
-                  steerIsLive
-                    ? 'chat.input.steerHint'
-                    : 'chat.input.steerNextHint',
-                )}
-              </span>
-            </div>
-          )}
           <div className="flex items-end gap-1.5 p-2 sm:gap-2 sm:p-3">
             <input
               ref={fileInputRef}

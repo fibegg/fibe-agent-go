@@ -1,4 +1,4 @@
-import { ArrowLeft, Maximize2, Minus, X as CloseIcon } from 'lucide-react';
+import { ArrowLeft, Maximize2, Minus, X } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { useActivityReviewData } from '../use-activity-review-data';
 import { formatRelativeTime } from '../format-relative-time';
@@ -7,10 +7,9 @@ import {
   highlightText,
   reasoningBodyWithHighlights,
 } from '../activity-review-utils';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CountUpNumber } from '../count-up-number';
 import { getActivityLabel, type StoryEntry } from '../agent-thinking-utils';
-import { LocaleSelector } from '../locale-selector';
 import { useT } from '../i18n';
 
 function StarkArcReactor() {
@@ -50,15 +49,15 @@ function StarkWindow({
       <div className="absolute bottom-0 right-0 w-4 h-4 border-b border-r border-cyan-300"></div>
 
       <div className="flex items-center justify-between px-2 py-1 bg-cyan-900/40 border-b border-cyan-500/30 cursor-default select-none shrink-0">
-        <div className="flex items-center gap-2">
-          <span className="text-[9px] font-mono font-bold text-cyan-200">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[9px] font-mono font-bold text-cyan-200 shrink-0">
             WIN_{String(index).padStart(3, '0')}
           </span>
-          <span className="text-[10px] font-mono text-cyan-400 tracking-wider uppercase truncate max-w-[150px]">
+          <span className="text-[10px] font-mono text-cyan-400 tracking-wider uppercase truncate">
             {label}
           </span>
         </div>
-        <div className="flex items-center gap-1.5 opacity-70">
+        <div className="flex items-center gap-1.5 opacity-80 shrink-0">
           <button
             type="button"
             onClick={() => setIsMinimized(!isMinimized)}
@@ -71,9 +70,6 @@ function StarkWindow({
               <Minus className="w-3 h-3" />
             )}
           </button>
-          <div className="hover:text-red-400 text-cyan-500 transition-colors cursor-pointer">
-            <CloseIcon className="w-3 h-3" />
-          </div>
         </div>
       </div>
 
@@ -134,8 +130,8 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
   const {
     activityStories,
     filteredStories,
-    detailSearchQuery,
-    setDetailSearchQuery,
+    activitySearchQuery,
+    setActivitySearchQuery,
     liveResponseText,
     brainState,
     isFollowing,
@@ -147,6 +143,24 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
+  // Deduplicate: do not repeat the reasoning block already shown in ACTIVE PROCESSING WINDOW.
+  const gridStories = useMemo(() => {
+    const trimmedLive = liveResponseText.trim();
+    if (!trimmedLive) return filteredStories;
+    let skipped = false;
+    return filteredStories.filter((story) => {
+      if (
+        !skipped &&
+        story.type === 'reasoning_start' &&
+        (story.details ?? '').trim() === trimmedLive
+      ) {
+        skipped = true;
+        return false;
+      }
+      return true;
+    });
+  }, [filteredStories, liveResponseText]);
+
   useEffect(() => {
     if (isFollowing && scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({
@@ -154,7 +168,33 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
         behavior: 'smooth',
       });
     }
-  }, [liveResponseText, isFollowing, filteredStories.length]);
+  }, [liveResponseText, isFollowing, gridStories.length]);
+
+  const queryInput = (
+    <div className="flex items-center gap-2 bg-cyan-950/50 border border-cyan-800/60 rounded px-2 py-1 backdrop-blur min-w-0">
+      <span className="text-cyan-500 text-[9px] uppercase tracking-widest opacity-80 shrink-0">
+        {t('stark.query')}
+      </span>
+      <input
+        type="text"
+        value={activitySearchQuery}
+        onChange={(e) => setActivitySearchQuery(e.target.value)}
+        placeholder={t('stark.placeholder')}
+        aria-label={t('stark.query')}
+        className="bg-transparent border-none text-cyan-200 text-[11px] font-mono w-full sm:w-44 focus:outline-none placeholder:text-cyan-700"
+      />
+      {activitySearchQuery && (
+        <button
+          type="button"
+          onClick={() => setActivitySearchQuery('')}
+          aria-label={t('header.clearSearch')}
+          className="text-cyan-500 hover:text-cyan-200 shrink-0"
+        >
+          <X className="size-3" />
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -164,29 +204,29 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
       <div className="animate-stark-scanline"></div>
 
       <div className="relative z-10 flex flex-col h-full pointer-events-auto">
-        <header className="flex items-center justify-between gap-3 p-4 border-b border-cyan-500/30 bg-cyan-950/40 backdrop-blur-md shrink-0">
-          <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+        <header className="flex flex-wrap items-center gap-2.5 p-3 sm:flex-nowrap sm:justify-between sm:gap-3 sm:p-4 border-b border-cyan-500/30 bg-cyan-950/40 backdrop-blur-md shrink-0">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-4">
             {!inline && (
               <>
                 <Link
                   to="/"
-                  className="group flex items-center gap-2 text-cyan-500 hover:text-cyan-300 transition-colors"
+                  className="group flex items-center gap-1.5 sm:gap-2 text-cyan-400 hover:text-cyan-200 transition-colors shrink-0"
                 >
                   <div className="p-1.5 border border-cyan-800 rounded group-hover:border-cyan-400 group-hover:bg-cyan-900/50 transition-all">
-                    <ArrowLeft className="w-4 h-4" />
+                    <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   </div>
-                  <span className="text-xs tracking-widest uppercase font-bold">
+                  <span className="text-[11px] sm:text-xs tracking-wider uppercase font-bold whitespace-nowrap">
                     {t('stark.terminate')}
                   </span>
                 </Link>
-                <div className="h-4 w-px bg-cyan-800"></div>
+                <div className="h-4 w-px bg-cyan-800 shrink-0"></div>
               </>
             )}
             <div className="flex min-w-0 flex-col">
-              <span className="truncate text-cyan-300 text-[10px] uppercase tracking-[0.2em] font-semibold">
+              <span className="truncate text-cyan-300 text-[10px] uppercase tracking-[0.16em] sm:tracking-[0.2em] font-semibold">
                 {t('stark.mode')}
               </span>
-              <span className="max-w-[12rem] truncate text-cyan-600 text-[9px] uppercase tracking-widest sm:max-w-none">
+              <span className="truncate text-cyan-500 text-[9px] uppercase tracking-wider">
                 {t('stark.systemActive', {
                   target: activityId ?? t('stark.globalMonitor'),
                 })}
@@ -194,28 +234,19 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-3 sm:gap-6">
-            <div className="flex items-center gap-3 bg-cyan-950/50 border border-cyan-800/50 rounded p-1.5 backdrop-blur hidden sm:flex">
-              <span className="text-cyan-500 text-[9px] uppercase tracking-widest ml-1 opacity-70">
-                {t('stark.query')}
-              </span>
-              <input
-                type="text"
-                value={detailSearchQuery}
-                onChange={(e) => setDetailSearchQuery(e.target.value)}
-                placeholder={t('stark.placeholder')}
-                className="bg-transparent border-none text-cyan-300 text-[10px] uppercase font-mono w-40 focus:outline-none placeholder:text-cyan-800"
-              />
-            </div>
-            <LocaleSelector variant="stark" />
+          <div className="order-3 w-full sm:order-none sm:w-auto">
+            {queryInput}
+          </div>
+
+          <div className="flex shrink-0 items-center">
             {brainState === 'working' ? (
               <StarkArcReactor />
             ) : (
               <div className="flex flex-col items-end">
-                <span className="text-emerald-400 text-[10px] tracking-widest uppercase animate-pulse">
+                <span className="text-emerald-400 text-[9px] sm:text-[10px] tracking-wider sm:tracking-widest uppercase animate-pulse whitespace-nowrap">
                   {t('stark.idle')}
                 </span>
-                <span className="text-cyan-700 text-[9px] tracking-[0.2em] mt-0.5">
+                <span className="text-cyan-600 sm:text-cyan-700 text-[9px] tracking-wider sm:tracking-[0.2em] mt-0.5 whitespace-nowrap">
                   <CountUpNumber value={activityStories.length} />{' '}
                   {t('stark.logs')}
                 </span>
@@ -234,9 +265,9 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
         ) : (
           <div className="flex-1 flex flex-col min-h-0 relative">
             {liveResponseText && (
-              <div className="shrink-0 p-4 md:p-8 pb-0 md:pb-0 z-30 animate-pulse-glow w-full relative">
-                <div className="border border-emerald-500/50 bg-emerald-950/20 p-4 rounded-sm backdrop-blur-md relative overflow-hidden ring-1 ring-inset ring-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.15)]">
-                  <div className="flex items-center gap-2 mb-3 border-b border-emerald-500/30 pb-2">
+              <div className="shrink-0 p-3 sm:p-4 md:p-8 pb-0 sm:pb-0 md:pb-0 z-30 animate-pulse-glow w-full relative">
+                <div className="border border-emerald-500/50 bg-emerald-950/20 p-3 sm:p-4 rounded-sm backdrop-blur-md relative overflow-hidden ring-1 ring-inset ring-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.15)]">
+                  <div className="flex items-center gap-2 mb-2.5 border-b border-emerald-500/30 pb-2">
                     <span className="relative flex size-2 shrink-0">
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                       <span className="relative inline-flex rounded-full size-2 bg-emerald-500" />
@@ -249,7 +280,7 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
                     <p className="text-emerald-300 text-[11px] font-mono whitespace-pre-wrap leading-relaxed">
                       {reasoningBodyWithHighlights(
                         liveResponseText,
-                        detailSearchQuery,
+                        activitySearchQuery,
                       )}
                       <span className="inline-block w-2 h-3 ml-1 bg-emerald-400 animate-pulse"></span>
                     </p>
@@ -260,7 +291,7 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
 
             <div
               ref={scrollContainerRef}
-              className="flex-1 overflow-y-auto p-4 md:p-8 relative"
+              className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-8 relative"
               style={{ scrollBehavior: 'smooth' }}
             >
               {/* Top decorative corners */}
@@ -269,7 +300,7 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
 
               {/* Grid layout for chronological LTR reading order */}
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4 pb-12 w-full auto-rows-max items-start">
-                {filteredStories.map((story, i) => (
+                {gridStories.map((story, i) => (
                   <div
                     key={story.id}
                     className="w-full opacity-0"
@@ -279,8 +310,8 @@ export function StarkReasoningPage({ inline }: { inline?: boolean }) {
                   >
                     <StarkWindow
                       story={story}
-                      searchQuery={detailSearchQuery}
-                      index={i}
+                      searchQuery={activitySearchQuery}
+                      index={i + 1}
                     />
                   </div>
                 ))}

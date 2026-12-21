@@ -180,6 +180,9 @@ export function DiffPanel({
     ok: boolean;
     message: string;
   } | null>(null);
+  const [activeTab, setActiveTab] = useState<'changes' | 'checkpoints'>(
+    'changes',
+  );
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(
     () => new Set(),
   );
@@ -428,16 +431,35 @@ export function DiffPanel({
     </div>
   );
 
+  const hasCheckpoints = Boolean(
+    conversationId && repoSelector && result?.fileCheckpoints,
+  );
+  const effectiveTab = hasCheckpoints ? activeTab : 'changes';
+
+  const countSummaryParts = useMemo(() => {
+    if (!result?.counts) return [];
+    const parts: string[] = [];
+    if (result.counts.staged > 0)
+      parts.push(t('diff.counts.staged', { count: result.counts.staged }));
+    if (result.counts.unstaged > 0)
+      parts.push(t('diff.counts.unstaged', { count: result.counts.unstaged }));
+    if (result.counts.untracked > 0)
+      parts.push(
+        t('diff.counts.untracked', { count: result.counts.untracked }),
+      );
+    return parts;
+  }, [result?.counts, t]);
+
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#0d0d14] text-[13px] font-mono">
       {/* ── Sub-header ─────────────────────────────────────────────────── */}
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#0d0d14]/90 border-b border-primary/10 shrink-0">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#0d0d14]/90 border-b border-primary/10 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
           <GitCompareArrows
             className="size-3.5 text-primary shrink-0"
             aria-hidden
           />
-          <span className="text-[10px] font-medium text-primary/70 tracking-wide">
+          <span className="text-[10px] font-medium text-primary/70 tracking-wide truncate">
             {result?.branch
               ? `git · ${result.branch}`
               : repos.length > 1 && !repoSelector
@@ -445,15 +467,15 @@ export function DiffPanel({
                 : 'git diff HEAD'}
           </span>
           {result && (
-            <span className="text-[10px] text-muted-foreground/40">
+            <span className="text-[10px] text-muted-foreground/60 truncate">
               · {t('diff.filesChanged', { count: result.files.length })}
-              {result.counts
-                ? ` · ${result.counts.staged}/${result.counts.unstaged}/${result.counts.untracked}`
+              {countSummaryParts.length > 0
+                ? ` · ${countSummaryParts.join(', ')}`
                 : ''}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           {repos.length > 1 && (
             <select
               value={repoSelector}
@@ -475,7 +497,7 @@ export function DiffPanel({
               ))}
             </select>
           )}
-          {result?.hasDiff && (
+          {effectiveTab === 'changes' && result?.hasDiff && (
             <button
               type="button"
               onClick={() => {
@@ -494,7 +516,7 @@ export function DiffPanel({
               <span>{t('diff.commit')}</span>
             </button>
           )}
-          {result?.branch && (
+          {effectiveTab === 'changes' && result?.branch && (
             <button
               type="button"
               onClick={() => {
@@ -513,7 +535,7 @@ export function DiffPanel({
               <span>{t('diff.push')}</span>
             </button>
           )}
-          {result?.upstream && (
+          {effectiveTab === 'changes' && result?.upstream && (
             <button
               type="button"
               onClick={() => {
@@ -532,36 +554,91 @@ export function DiffPanel({
               <span>{t('diff.pr')}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              void fetchDiff();
-            }}
-            disabled={loading}
-            className="flex items-center gap-1 text-[10px] text-muted-foreground/60 hover:text-primary transition-colors disabled:opacity-40 shrink-0"
-            aria-label={t('diff.refreshDiff')}
-            title={t('diff.refresh')}
-          >
-            <RefreshCw
-              className={`size-3 ${loading ? 'animate-spin' : ''}`}
-              aria-hidden
-            />
-            <span>{t('diff.refresh')}</span>
-          </button>
+          {effectiveTab === 'changes' && (
+            <button
+              type="button"
+              onClick={() => {
+                void fetchDiff();
+              }}
+              disabled={loading}
+              className="flex items-center gap-1 text-[10px] text-muted-foreground/60 hover:text-primary transition-colors disabled:opacity-40 shrink-0"
+              aria-label={t('diff.refreshDiff')}
+              title={t('diff.refresh')}
+            >
+              <RefreshCw
+                className={`size-3 ${loading ? 'animate-spin' : ''}`}
+                aria-hidden
+              />
+              <span className="hidden sm:inline">{t('diff.refresh')}</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {conversationId && repoSelector && result?.fileCheckpoints && (
-        <FileCheckpoints
-          key={JSON.stringify([conversationId, repoSelector])}
-          conversationId={conversationId}
-          repo={repoSelector}
-          onRestore={() => void fetchDiff()}
-        />
+      {/* ── Changes / Checkpoints tabs ──────────────────────────────────── */}
+      {hasCheckpoints && (
+        <div
+          className="flex shrink-0 items-center gap-1 border-b border-primary/10 bg-[#0d0d14] px-3 pt-1 font-sans"
+          role="tablist"
+          aria-label={t('drawer.playgroundDiff')}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTab === 'changes'}
+            onClick={() => setActiveTab('changes')}
+            className={`relative px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              effectiveTab === 'changes'
+                ? 'text-primary'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {t('diff.tabChanges')}
+            {result?.files.length ? (
+              <span className="ml-1.5 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] tabular-nums text-primary">
+                {result.files.length}
+              </span>
+            ) : null}
+            {effectiveTab === 'changes' && (
+              <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-primary" />
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTab === 'checkpoints'}
+            onClick={() => setActiveTab('checkpoints')}
+            className={`relative px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              effectiveTab === 'checkpoints'
+                ? 'text-primary'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {t('diff.tabCheckpoints')}
+            {effectiveTab === 'checkpoints' && (
+              <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-primary" />
+            )}
+          </button>
+        </div>
       )}
 
+      {effectiveTab === 'checkpoints' &&
+        conversationId &&
+        repoSelector &&
+        result?.fileCheckpoints && (
+          <FileCheckpoints
+            key={JSON.stringify([conversationId, repoSelector])}
+            conversationId={conversationId}
+            repo={repoSelector}
+            mode="tab"
+            onRestore={() => {
+              void fetchDiff();
+            }}
+          />
+        )}
+
       {/* ── Operation result toast ─────────────────────────────────────── */}
-      {operationResult && (
+      {effectiveTab === 'changes' && operationResult && (
         <div
           className={`px-3 py-1.5 text-[11px] font-medium shrink-0 border-b border-primary/10 ${
             operationResult.ok
@@ -574,7 +651,7 @@ export function DiffPanel({
       )}
 
       {/* ── Not a git repo ──────────────────────────────────────────────── */}
-      {!loading && result && !result.isGitRepo && (
+      {effectiveTab === 'changes' && !loading && result && !result.isGitRepo && (
         <div className="flex-1 flex flex-col items-center justify-center gap-2 text-muted-foreground/50 px-6 text-center">
           <GitCompareArrows className="size-8 opacity-30" />
           <p className="text-xs">{t('diff.notGitRepo')}</p>
@@ -582,11 +659,11 @@ export function DiffPanel({
       )}
 
       {/* ── Error ──────────────────────────────────────────────────────── */}
-      {error && (
+      {effectiveTab === 'changes' && error && (
         <div className="px-4 py-2 text-xs text-red-400 shrink-0">{error}</div>
       )}
 
-      {!loading && !error && repos.length > 1 && !repoSelector && (
+      {effectiveTab === 'changes' && !loading && !error && repos.length > 1 && !repoSelector && (
         <div className="flex-1 flex flex-col items-center justify-center gap-2 text-muted-foreground/50 px-6 text-center">
           <GitCompareArrows className="size-8 opacity-30" />
           <p className="text-xs">{t('diff.selectRepoPrompt')}</p>
@@ -594,7 +671,8 @@ export function DiffPanel({
       )}
 
       {/* ── No changes ─────────────────────────────────────────────────── */}
-      {!loading &&
+      {effectiveTab === 'changes' &&
+        !loading &&
         !error &&
         !(repos.length > 1 && !repoSelector) &&
         result?.isGitRepo &&
@@ -606,7 +684,7 @@ export function DiffPanel({
         )}
 
       {/* ── Changed files strip ─────────────────────────────────────────── */}
-      {result?.files && result.files.length > 0 && (
+      {effectiveTab === 'changes' && result?.files && result.files.length > 0 && (
         <div className="shrink-0 border-b border-primary/10 bg-[#0d0d14]/80 px-3 py-1.5 flex flex-col gap-0.5 max-h-36 overflow-y-auto">
           <div className="flex items-center gap-2 pb-1">
             <input
@@ -674,8 +752,8 @@ export function DiffPanel({
       )}
 
       {/* ── Diff output ─────────────────────────────────────────────────── */}
-      {result?.diff && (
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-3 py-2 leading-5 text-[12px] whitespace-pre">
+      {effectiveTab === 'changes' && result?.diff && (
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-2 sm:px-3 py-2 leading-5 text-[12px] whitespace-pre">
           {lines.map(({ line, anchor, key }, idx) => {
             if (!anchor || !onComments)
               return <DiffLine key={idx} line={line} idx={idx} />;
@@ -685,8 +763,20 @@ export function DiffPanel({
                 <div className="flex items-center">
                   <button
                     type="button"
-                    className="sticky left-0 z-[1] mr-1 grid h-6 w-10 shrink-0 place-items-center rounded bg-card text-[10px] text-muted-foreground hover:bg-primary hover:text-primary-foreground"
+                    className={`sticky left-0 z-[1] mr-1.5 inline-flex h-5 w-7 sm:w-9 shrink-0 items-center justify-end pr-1.5 tabular-nums bg-[#0d0d14] text-[10px] transition-colors hover:text-primary ${
+                      comment
+                        ? 'font-semibold text-primary'
+                        : 'text-muted-foreground/60'
+                    }`}
                     aria-label={t('diff.commentAt', {
+                      location: location({
+                        ...anchor,
+                        repository: label,
+                        key,
+                        text: '',
+                      }),
+                    })}
+                    title={t('diff.commentAt', {
                       location: location({
                         ...anchor,
                         repository: label,
@@ -706,12 +796,12 @@ export function DiffPanel({
                           ?.focus();
                     }}
                   >
-                    <span className="hidden sm:inline group-hover/line:hidden">
+                    <span className="sm:group-hover/line:hidden">
                       {anchor.number}
                     </span>
                     <MessageSquarePlus
                       aria-hidden
-                      className="size-3.5 sm:hidden group-hover/line:block"
+                      className="hidden size-3 sm:group-hover/line:block"
                     />
                   </button>
                   <DiffLine line={line} idx={idx} />
@@ -722,7 +812,7 @@ export function DiffPanel({
           })}
         </div>
       )}
-      {onReview && comments.length > 0 && (
+      {effectiveTab === 'changes' && onReview && comments.length > 0 && (
         <div className="max-h-[35%] shrink-0 space-y-1 overflow-y-auto border-t border-border p-2 font-sans text-xs">
           {other.map((c) => (
             <div key={c.key}>

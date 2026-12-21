@@ -62,9 +62,10 @@ describe('SidebarStatsBar', () => {
     expect(screen.queryByText('No activity yet.')).toBeNull();
   });
 
-  it('shows stat counts when non-zero stats provided', () => {
+  it('shows Activity heading and total count badge when non-zero stats provided', () => {
     renderBar({ sessionStats: filledStats });
-    expect(screen.getAllByRole('tooltip').length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByText('Activity')).toBeTruthy();
+    expect(screen.getByTitle('Total actions')).toBeTruthy();
   });
 
   it('shows token usage when sessionTokenUsage is provided', () => {

@@ -1,28 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   Command,
   Ellipsis,
   GitCompareArrows,
+  GitFork,
+  Minimize2,
+  MonitorUp,
+  Moon,
   MessageSquare,
   Plus,
   RefreshCcw,
-  Search,
   CirclePlay,
+  Sun,
   TerminalSquare,
-  X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { EFFORT_OPTIONS, resolveEffort } from '@shared/effort.constants';
 import { CHAT_STATES } from './chat-state';
 import { ModelSelector } from './model-selector';
 import { LocaleSelector } from '../locale-selector';
-import { useT, type TranslationKey } from '../i18n';
+import { shouldHideThemeSwitch } from '../embed-config';
 import {
-  INPUT_SEARCH,
-  SEARCH_ICON_POSITION,
-  CLEAR_BUTTON_POSITION,
-} from '../ui-classes';
+  getEffectiveTheme,
+  onThemeChanged,
+  setStoredTheme,
+  THEME_OPTIONS,
+  type Theme,
+} from '../theme';
+import { useT, type TranslationKey } from '../i18n';
 import {
   computeFloatingPanelRect,
   MORE_MENU_PANEL_ATTR,
@@ -37,35 +44,53 @@ import {
 } from './chat-header-controls';
 import type { ChatHeaderProps } from './chat-header';
 
-export function SimplicateSwitch({
-  checked,
-  onChange,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) {
+function MenuThemeSwitcher() {
   const t = useT();
+  const [theme, setTheme] = useState<Theme>(() => getEffectiveTheme());
+
+  useEffect(() => onThemeChanged(() => setTheme(getEffectiveTheme())), []);
+
+  if (shouldHideThemeSwitch()) return null;
+
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={t('header.simplicate')}
-      onClick={() => onChange(!checked)}
-      className={`inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors focus:outline-none focus:ring-2 focus:ring-primary/30 ${
-        checked
-          ? 'border-primary/70 bg-primary'
-          : 'border-muted-foreground/50 bg-background/80'
-      } ${checked ? 'justify-end' : 'justify-start'}`}
-    >
-      <span
-        className={`pointer-events-none block size-4 rounded-full border shadow-sm transition-colors ${
-          checked
-            ? 'border-white/70 bg-white'
-            : 'border-muted-foreground/50 bg-muted-foreground'
-        }`}
-      />
-    </button>
+    <div className="mt-1 border-t border-border/40 px-2.5 py-2">
+      <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+        {theme === 'light' ? (
+          <Sun className="size-3.5" aria-hidden />
+        ) : (
+          <Moon className="size-3.5" aria-hidden />
+        )}
+        <span>{t('theme.selector')}</span>
+      </div>
+      <div
+        className="grid grid-cols-2 gap-1"
+        role="radiogroup"
+        aria-label={t('theme.selector')}
+      >
+        {THEME_OPTIONS.map((option) => {
+          const selected = option.value === theme;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              onClick={() => {
+                setStoredTheme(option.value);
+                setTheme(option.value);
+              }}
+              className={`h-8 rounded-md border px-2 text-xs font-medium transition-colors ${
+                selected
+                  ? 'border-primary/60 bg-primary/20 text-primary'
+                  : 'border-border/50 bg-background text-muted-foreground hover:bg-primary/10 hover:text-foreground'
+              }`}
+            >
+              {t(option.labelKey)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -248,14 +273,16 @@ export function ProviderModelMenu({
                 <ModelSelector
                   currentModel={currentModel}
                   options={modelOptions}
-                  onSelect={onModelSelect}
+                  onSelect={(model) => {
+                    onModelSelect(model);
+                    setOpen(false);
+                  }}
                   onInputChange={onModelInputChange}
                   visible={true}
                   modelLocked={modelLocked}
                   onRefresh={onRefreshModels}
                   refreshing={refreshingModels}
-                  variant="settings"
-                  dropdownPlacement="bottom"
+                  variant="inline"
                 />
               </div>
             )}
@@ -274,45 +301,45 @@ export function ProviderModelMenu({
 
 export interface MoreActionsMenuProps {
   playgroundProps: ChatHeaderProps;
-  searchQuery: string;
-  filteredMessagesCount: number;
-  onSearchChange: (value: string) => void;
+  isMobile?: boolean;
   statsLabel: string;
   statsAriaLabel: string;
   onStartAuth: () => void;
+  onOpenActivity?: () => void;
   state: string;
   onOpenFileBrowser?: () => void;
   onToggleTerminal?: () => void;
   terminalOpen: boolean;
   onToggleDiff?: () => void;
   diffOpen: boolean;
+  onTogglePreview?: () => void;
+  previewOpen?: boolean;
+  previewAvailable?: boolean;
   onToggleCli?: () => void;
   cliOpen: boolean;
   onToggleTonyStarkMode?: () => void;
-  simplicateMode: boolean;
-  onSimplicateModeChange?: (enabled: boolean) => void;
-  sessionActions?: {fork?: () => void; compact?: () => void};
+  sessionActions?: { fork?: () => void; compact?: () => void };
   onResetConversation?: () => void;
 }
 
 export function MoreActionsMenu({
   playgroundProps,
-  searchQuery,
-  filteredMessagesCount,
-  onSearchChange,
+  isMobile = false,
   statsLabel,
   statsAriaLabel,
   onStartAuth,
+  onOpenActivity,
   state,
   onToggleTerminal,
   terminalOpen,
   onToggleDiff,
   diffOpen,
+  onTogglePreview,
+  previewOpen = false,
+  previewAvailable = false,
   onToggleCli,
   cliOpen,
   onToggleTonyStarkMode,
-  simplicateMode,
-  onSimplicateModeChange,
   sessionActions,
   onResetConversation,
 }: MoreActionsMenuProps) {
@@ -406,22 +433,47 @@ export function MoreActionsMenu({
             }}
           >
             <div className="min-h-0 overflow-y-auto">
-              {onToggleTonyStarkMode && (
-                <Link
-                  to="/stark"
+              {isMobile && onOpenActivity && (
+                <button
+                  type="button"
                   role="menuitem"
-                  onClick={() => setOpen(false)}
+                  onClick={() => runAndClose(onOpenActivity)}
                   className={MORE_MENU_ITEM_CLASS}
-                  title={t('header.tonyStark')}
                 >
-                  <StarkGlassesIcon className="size-4 shrink-0 text-cyan-400" />
+                  <Activity className="size-4 shrink-0 text-primary" />
                   <span className="min-w-0 flex-1 truncate">
-                    {t('header.tonyStark')}
+                    {t('header.agentActivity')}
                   </span>
-                </Link>
+                </button>
               )}
 
-              <PlaygroundSelectorSlot props={playgroundProps} variant="menu" />
+              {onToggleDiff && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onToggleDiff)}
+                  className={`${MORE_MENU_ITEM_CLASS} ${diffOpen ? MORE_MENU_ITEM_ACTIVE_CLASS : ''}`}
+                >
+                  <GitCompareArrows className="size-4 shrink-0 text-emerald-300" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {t('header.gitDiff')}
+                  </span>
+                </button>
+              )}
+
+              {onTogglePreview && previewAvailable && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onTogglePreview)}
+                  className={`${MORE_MENU_ITEM_CLASS} ${previewOpen ? MORE_MENU_ITEM_ACTIVE_CLASS : ''}`}
+                >
+                  <MonitorUp className="size-4 shrink-0 text-primary" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {t('preview.title')}
+                  </span>
+                </button>
+              )}
 
               {onToggleTerminal && (
                 <button
@@ -451,18 +503,21 @@ export function MoreActionsMenu({
                 </button>
               )}
 
-              {onToggleDiff && (
-                <button
-                  type="button"
+              <PlaygroundSelectorSlot props={playgroundProps} variant="menu" />
+
+              {onToggleTonyStarkMode && (
+                <Link
+                  to="/stark"
                   role="menuitem"
-                  onClick={() => runAndClose(onToggleDiff)}
-                  className={`${MORE_MENU_ITEM_CLASS} ${diffOpen ? MORE_MENU_ITEM_ACTIVE_CLASS : ''}`}
+                  onClick={() => setOpen(false)}
+                  className={MORE_MENU_ITEM_CLASS}
+                  title={t('header.tonyStark')}
                 >
-                  <GitCompareArrows className="size-4 shrink-0 text-emerald-300" />
+                  <StarkGlassesIcon className="size-4 shrink-0 text-cyan-400" />
                   <span className="min-w-0 flex-1 truncate">
-                    {t('header.gitDiff')}
+                    {t('header.tonyStark')}
                   </span>
-                </button>
+                </Link>
               )}
 
               {canShowStartAuth && (
@@ -479,84 +534,69 @@ export function MoreActionsMenu({
                 </button>
               )}
 
-              {(['fork','compact'] as const).map(action => {
-                const run = sessionActions?.[action];
-                return run && <button type="button" role="menuitem" key={action}
-                  className={MORE_MENU_ITEM_CLASS} onClick={() => runAndClose(run)}
-                  title={t(action === 'fork' ? 'session.forkHint' : 'session.compactHint')}>
-                  {t(action === 'fork' ? 'session.fork' : 'session.compact')}
-                </button>;
-              })}
-              {onResetConversation && (
-                <button
-                  type="button"
-                  id="chat-header-reset-conversation-btn"
-                  role="menuitem"
-                  onClick={() => runAndClose(onResetConversation)}
-                  className={`${MORE_MENU_ITEM_CLASS} text-rose-400/80 hover:bg-rose-500/10 hover:text-rose-300`}
-                >
-                  <RefreshCcw className="size-4 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">
-                    {t('settings.resetTitle')}
-                  </span>
-                </button>
-              )}
-
-              {onSimplicateModeChange && (
+              {(sessionActions?.fork ||
+                sessionActions?.compact ||
+                onResetConversation) && (
                 <div className="mt-1 border-t border-border/40 pt-1">
-                  <div className="flex h-9 items-center justify-between gap-3 rounded-md px-2.5 text-sm text-foreground">
-                    <span className="min-w-0 flex-1 truncate">
-                      {t('header.simplicate')}
-                    </span>
-                    <SimplicateSwitch
-                      checked={simplicateMode}
-                      onChange={onSimplicateModeChange}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="mt-1 border-t border-border/40 px-2.5 py-2">
-                <div
-                  className="text-xs font-medium tabular-nums text-muted-foreground"
-                  aria-label={statsAriaLabel}
-                  title={statsAriaLabel}
-                >
-                  {statsLabel}
-                </div>
-              </div>
-
-              <LocaleSelector variant="menu" />
-
-              <div className="border-t border-border/40 px-1 pt-2">
-                <div className="relative h-8">
-                  <Search className={SEARCH_ICON_POSITION} aria-hidden />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => onSearchChange(e.target.value)}
-                    placeholder={t('header.searchPlaceholder')}
-                    className={INPUT_SEARCH}
-                  />
-                  {searchQuery && (
+                  {sessionActions?.fork && (
                     <button
                       type="button"
-                      onClick={() => onSearchChange('')}
-                      className={CLEAR_BUTTON_POSITION}
-                      aria-label={t('header.clearSearch')}
+                      role="menuitem"
+                      className={MORE_MENU_ITEM_CLASS}
+                      onClick={() => runAndClose(sessionActions.fork!)}
+                      title={t('session.forkHint')}
                     >
-                      <X className="size-3.5" />
+                      <GitFork className="size-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {t('session.fork')}
+                      </span>
+                    </button>
+                  )}
+                  {sessionActions?.compact && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={MORE_MENU_ITEM_CLASS}
+                      onClick={() => runAndClose(sessionActions.compact!)}
+                      title={t('session.compactHint')}
+                    >
+                      <Minimize2 className="size-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {t('session.compact')}
+                      </span>
+                    </button>
+                  )}
+                  {onResetConversation && (
+                    <button
+                      type="button"
+                      id="chat-header-reset-conversation-btn"
+                      role="menuitem"
+                      onClick={() => runAndClose(onResetConversation)}
+                      className={`${MORE_MENU_ITEM_CLASS} text-rose-400/80 hover:bg-rose-500/10 hover:text-rose-300`}
+                    >
+                      <RefreshCcw className="size-4 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {t('settings.resetTitle')}
+                      </span>
                     </button>
                   )}
                 </div>
-                {searchQuery && (
-                  <p className="px-1 pt-1.5 text-[10px] text-muted-foreground">
-                    {filteredMessagesCount === 1
-                      ? t('header.foundOne')
-                      : t('header.foundMany', { count: filteredMessagesCount })}
-                  </p>
-                )}
-              </div>
+              )}
+
+              <MenuThemeSwitcher />
+              <LocaleSelector variant="menu" />
+
+              {statsLabel && (
+                <div className="mt-1 border-t border-border/40 px-2.5 py-2">
+                  <div
+                    className="text-xs font-medium tabular-nums text-muted-foreground"
+                    aria-label={statsAriaLabel}
+                    title={statsAriaLabel}
+                  >
+                    {statsLabel}
+                  </div>
+                </div>
+              )}
             </div>
           </div>,
           document.body,

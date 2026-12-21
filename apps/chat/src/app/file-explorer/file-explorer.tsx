@@ -13,15 +13,12 @@ import {
   PANEL_HEADER_MIN_HEIGHT_PX,
   REFETCH_WHEN_EMPTY_MS,
 } from '../layout-constants';
-import { shouldHideThemeSwitch } from '../embed-config';
 import { SidebarToggle } from '../sidebar-toggle';
-import { ThemeToggle } from '../theme-toggle';
 import {
   BUTTON_ICON_ACCENT,
   BUTTON_ICON_ACCENT_SM,
   BUTTON_ICON_MUTED,
   CLEAR_BUTTON_POSITION,
-  HEADER_FIRST_ROW,
   INPUT_SEARCH,
   SEARCH_ICON_POSITION,
   SEARCH_ROW_WRAPPER,
@@ -59,7 +56,6 @@ import {
 export type { PlaygroundEntry } from './file-explorer-types';
 
 const SIDEBAR_TITLE = 'Agent';
-const SIDEBAR_SUBTITLE = `v${__APP_VERSION__}`;
 
 const isControlledTree = (
   t: PlaygroundEntry[] | null | undefined,
@@ -126,6 +122,8 @@ export function FileExplorer({
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
   const [quickSelectedIndex, setQuickSelectedIndex] = useState(0);
@@ -143,7 +141,16 @@ export function FileExplorer({
   const controlled = isControlledTree(treeProp);
   const controlledAgent = isControlledTree(agentTreeProp);
   const titleLabel = agentProviderLabel?.trim() || SIDEBAR_TITLE;
-  const modelLabel = currentModel?.trim() ?? '';
+  const showSearchBar = searchOpen || searchQuery.length > 0;
+  const toggleSearch = useCallback(() => {
+    if (searchOpen || searchQuery.length > 0) {
+      setSearchOpen(false);
+      setSearchQuery('');
+    } else {
+      setSearchOpen(true);
+      window.setTimeout(() => searchInputRef.current?.focus(), 0);
+    }
+  }, [searchOpen, searchQuery.length]);
   const playgroundTree = controlled ? treeProp : internalTree;
   const agentTree = controlledAgent ? agentTreeProp : [];
   const loadingState = controlled ? false : loading;
@@ -519,7 +526,8 @@ export function FileExplorer({
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'p') {
+      const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && (key === 'p' || key === 'k')) {
         event.preventDefault();
         openQuickOpen();
       }
@@ -545,7 +553,6 @@ export function FileExplorer({
         >
           <Settings className="size-4" />
         </button>
-        {!shouldHideThemeSwitch() && <ThemeToggle />}
       </div>
     </div>
   );
@@ -555,42 +562,35 @@ export function FileExplorer({
       className={`min-h-0 flex w-full flex-1 flex-col bg-card ${rightDividerClass}`}
     >
       <div
-        className={`border-b border-border/50 bg-card shrink-0 px-4 pb-3`}
+        className="border-b border-border/50 bg-card shrink-0 px-3 pb-1.5"
         style={{
           minHeight: PANEL_HEADER_MIN_HEIGHT_PX,
-          paddingTop: 'max(0.75rem, var(--sat))',
+          paddingTop: 'max(0.375rem, var(--sat))',
         }}
       >
-        <div
-          className={`flex items-center justify-between ${HEADER_FIRST_ROW}`}
-        >
+        <div className="flex h-10 items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="min-w-0">
-              <div className="flex min-w-0 items-baseline gap-2">
-                <h2
-                  className="font-semibold text-xs sm:text-sm text-foreground truncate"
-                  title={titleLabel}
-                >
-                  {titleLabel}
-                </h2>
-                {modelLabel && (
-                  <span
-                    className="max-w-28 truncate text-[10px] font-medium leading-none text-muted-foreground/70 sm:max-w-40 sm:text-[11px]"
-                    title={t('header.modelTitle', { model: modelLabel })}
-                  >
-                    {modelLabel}
-                  </span>
-                )}
-              </div>
-              <p className="text-[9px] sm:text-[10px] text-muted-foreground">
-                {SIDEBAR_SUBTITLE}
-              </p>
-            </div>
+            <h2
+              className="font-semibold text-xs sm:text-sm text-foreground truncate"
+              title={titleLabel}
+            >
+              {titleLabel}
+            </h2>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 shrink-0">
             {playgroundSelector && (
               <div className="shrink-0">{playgroundSelector}</div>
             )}
+            <button
+              type="button"
+              className={`${BUTTON_ICON_ACCENT_SM} ${showSearchBar ? 'bg-primary/15 text-primary' : ''}`}
+              title={t('fileExplorer.searchToggle')}
+              aria-label={t('fileExplorer.searchToggle')}
+              aria-pressed={showSearchBar}
+              onClick={toggleSearch}
+            >
+              <Search className="size-3.5 sm:size-4" />
+            </button>
             <button
               type="button"
               className={BUTTON_ICON_ACCENT_SM}
@@ -610,7 +610,6 @@ export function FileExplorer({
             >
               <Settings className="size-3.5 sm:size-4" />
             </button>
-            {!shouldHideThemeSwitch() && <ThemeToggle />}
             {onClose && (
               <button
                 type="button"
@@ -623,26 +622,35 @@ export function FileExplorer({
             )}
           </div>
         </div>
-        <div className={SEARCH_ROW_WRAPPER}>
-          <Search className={SEARCH_ICON_POSITION} aria-hidden />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t('fileExplorer.searchPlaceholder')}
-            className={INPUT_SEARCH}
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className={CLEAR_BUTTON_POSITION}
-              aria-label={t('fileExplorer.clearSearch')}
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
-        </div>
+        {showSearchBar && (
+          <div className={`${SEARCH_ROW_WRAPPER} pb-1`}>
+            <Search className={SEARCH_ICON_POSITION} aria-hidden />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setSearchQuery('');
+                  setSearchOpen(false);
+                }
+              }}
+              placeholder={t('fileExplorer.searchPlaceholder')}
+              className={INPUT_SEARCH}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className={CLEAR_BUTTON_POSITION}
+                aria-label={t('fileExplorer.clearSearch')}
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
       <div className="flex-1 min-h-0 flex flex-col pt-1">
         {showTabs && onTabChange && (

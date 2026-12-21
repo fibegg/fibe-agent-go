@@ -221,8 +221,10 @@ export const ConversationSidebar = memo(function ConversationSidebar({
 }: ConversationSidebarProps) {
   const t = useT();
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const showSearch = searchOpen || searchQuery.length > 0;
   const toggleLabel = collapsed
     ? t('conversation.expand')
     : t('conversation.collapse');
@@ -269,23 +271,49 @@ export const ConversationSidebar = memo(function ConversationSidebar({
             {t('conversation.title')}
           </span>
         </button>
-        <button
-          type="button"
-          onClick={onCreate}
-          className="flex items-center gap-1 rounded-md bg-primary/15 border border-primary/25 px-2 py-1 text-[10px] font-medium text-primary hover:bg-primary/25 transition-colors"
-          title={t('conversation.newChat')}
-          aria-label={t('conversation.newChat')}
-          id="conversation-sidebar-new-btn"
-        >
-          <Plus className="h-3 w-3" />
-          {t('conversation.new')}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {!collapsed && conversations.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (showSearch) {
+                  setSearchOpen(false);
+                  setSearchQuery('');
+                } else {
+                  setSearchOpen(true);
+                  window.setTimeout(() => searchRef.current?.focus(), 0);
+                }
+              }}
+              className={`flex size-6 items-center justify-center rounded-md transition-colors ${
+                showSearch
+                  ? 'bg-primary/15 text-primary'
+                  : 'text-muted-foreground/70 hover:bg-primary/10 hover:text-primary'
+              }`}
+              title={t('conversation.searchToggle')}
+              aria-label={t('conversation.searchToggle')}
+              aria-pressed={showSearch}
+            >
+              <Search className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onCreate}
+            className="flex items-center gap-1 rounded-md bg-primary/15 border border-primary/25 px-2 py-1 text-[10px] font-medium text-primary hover:bg-primary/25 transition-colors"
+            title={t('conversation.newChat')}
+            aria-label={t('conversation.newChat')}
+            id="conversation-sidebar-new-btn"
+          >
+            <Plus className="h-3 w-3" />
+            {t('conversation.new')}
+          </button>
+        </div>
       </div>
 
       {!collapsed && (
         <>
-          {/* Search */}
-          {conversations.length > 0 && (
+          {/* Search (on-demand) */}
+          {conversations.length > 0 && showSearch && (
             <div className="px-2 pt-2 shrink-0">
               <div className={SEARCH_ROW_WRAPPER}>
                 <Search className={SEARCH_ICON_POSITION} aria-hidden />
@@ -294,6 +322,12 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setSearchQuery('');
+                      setSearchOpen(false);
+                    }
+                  }}
                   placeholder={t('conversation.searchPlaceholder')}
                   className={INPUT_SEARCH}
                 />

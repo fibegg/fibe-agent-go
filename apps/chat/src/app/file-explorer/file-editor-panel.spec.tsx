@@ -164,36 +164,39 @@ describe('FileEditorPanel', () => {
     await waitFor(() => expect(screen.getByText('Network error')).toBeTruthy());
   });
 
-  it('Copy button is disabled while loading', () => {
+  it('Copy menuitem is disabled while loading', () => {
     (apiRequest as Mock).mockImplementation(() => new Promise(() => undefined));
     render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
     expect(
-      screen.getByRole('button', { name: /copy/i }).hasAttribute('disabled'),
+      screen.getByRole('menuitem', { name: /copy/i }).hasAttribute('disabled'),
     ).toBe(true);
   });
 
-  it('Download button is disabled while loading', () => {
+  it('Download menuitem is disabled while loading', () => {
     (apiRequest as Mock).mockImplementation(() => new Promise(() => undefined));
     render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
     expect(
       screen
-        .getByRole('button', { name: /download/i })
+        .getByRole('menuitem', { name: /download/i })
         .hasAttribute('disabled'),
     ).toBe(true);
   });
 
-  it('Copy button enabled after load and copies content', async () => {
+  it('Copy menuitem enabled after load and copies content', async () => {
     (apiRequest as Mock).mockResolvedValue({
       ok: true,
       json: async () => ({ content: 'hello world' }),
     });
     render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
-    fireEvent.click(screen.getByRole('button', { name: /copy/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /copy/i }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
   });
 
-  it('Download button triggers file download', async () => {
+  it('Download menuitem triggers file download', async () => {
     (apiRequest as Mock).mockResolvedValue({
       ok: true,
       json: async () => ({ content: 'download me' }),
@@ -201,7 +204,8 @@ describe('FileEditorPanel', () => {
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click');
     render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
-    fireEvent.click(screen.getByRole('button', { name: /download/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /download/i }));
     expect(global.URL.createObjectURL).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
     expect(global.URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock');
@@ -224,16 +228,31 @@ describe('FileEditorPanel', () => {
     expect(mockClose).toHaveBeenCalledTimes(1);
   });
 
-  it('Save button is disabled when content not dirty', async () => {
+  it('hides contextual Save button when content is clean and shows it with Unsaved badge when dirty', async () => {
     (apiRequest as Mock).mockResolvedValue({
       ok: true,
       json: async () => ({ content: 'clean' }),
     });
-    render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
+    render(
+      <FileEditorPanel
+        entry={{ ...ENTRY, gitStatus: 'modified' }}
+        onClose={mockClose}
+        inline
+      />,
+    );
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
-    expect(
-      screen.getByRole('button', { name: /save/i }).hasAttribute('disabled'),
-    ).toBe(true);
+    expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    // Filename stays visible even in inline/mobile layout
+    expect(screen.getByRole('heading', { name: 'app.ts' })).toBeTruthy();
+
+    const editor = (await screen.findByTestId(
+      'cm-mock',
+    )) as HTMLTextAreaElement;
+    fireEvent.input(editor, { target: { value: 'dirty' } });
+    expect(screen.getByRole('button', { name: /save/i })).toBeTruthy();
+    expect(screen.getByText('Unsaved')).toBeTruthy();
+    // Replaces git dot with single Unsaved pill (no duplicate amber dots)
+    expect(screen.queryByLabelText('Git: modified')).toBeNull();
   });
 
   it('shows language label in status bar after load', async () => {
@@ -317,7 +336,7 @@ describe('FileEditorPanel', () => {
     expect(call).toContain('/api/agent-files/file');
   });
 
-  it('renders image files from the raw file endpoint without fetching JSON content', () => {
+  it('renders image files in a single header bar without duplicating the path', () => {
     const imageEntry = {
       name: 'preview.png',
       path: 'assets/preview.png',
@@ -330,6 +349,9 @@ describe('FileEditorPanel', () => {
       '/api/playgrounds/file/raw?path=assets%2Fpreview.png',
     );
     expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    expect(screen.getAllByText('assets/preview.png')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Fit' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeTruthy();
   });
 
   it('uses custom rawApiBasePath for image preview', () => {
@@ -498,7 +520,7 @@ describe('FileEditorPanel', () => {
     expect(screen.getByText('Unsaved changes')).toBeTruthy();
   });
 
-  it('toggles the optional file preview rail', async () => {
+  it('toggles the optional file preview rail from the overflow menu', async () => {
     (apiRequest as Mock).mockResolvedValue({
       ok: true,
       json: async () => ({ content: 'const x = 1;\nconst y = 2;' }),
@@ -509,7 +531,8 @@ describe('FileEditorPanel', () => {
     expect(
       screen.queryByRole('complementary', { name: 'File preview' }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'File preview' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'File preview' }));
 
     expect(
       screen.getByRole('complementary', { name: 'File preview' }),
@@ -528,7 +551,8 @@ describe('FileEditorPanel', () => {
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
     await screen.findByTestId('cm-mock');
 
-    fireEvent.click(screen.getByRole('button', { name: 'File preview' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'File preview' }));
     const rail = screen.getByRole('complementary', { name: 'File preview' });
     fireEvent.pointerDown(rail, { clientY: 0 });
 
@@ -548,7 +572,8 @@ describe('FileEditorPanel', () => {
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
     await screen.findByTestId('cm-mock');
 
-    fireEvent.click(screen.getByRole('button', { name: 'File preview' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'File preview' }));
     const rail = screen.getByRole('complementary', { name: 'File preview' });
     Object.defineProperty(rail, 'scrollTop', {
       configurable: true,
@@ -591,7 +616,8 @@ describe('FileEditorPanel', () => {
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
     await screen.findByTestId('cm-mock');
 
-    fireEvent.click(screen.getByRole('button', { name: 'File preview' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'File preview' }));
     fireEvent.keyDown(
       screen.getByRole('complementary', { name: 'File preview' }),
       { key: 'Enter' },

@@ -35,10 +35,9 @@ export const SEARCH_ICON_POSITION =
 export const CLEAR_BUTTON_POSITION =
   'absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground';
 export const SEARCH_ROW_WRAPPER = 'relative h-8 mt-2';
-export const HEADER_FIRST_ROW =
-  'h-[3.25rem] mb-2 overflow-hidden flex-shrink-0';
+export const HEADER_FIRST_ROW = 'min-h-9 overflow-hidden flex-shrink-0';
 export const HEADER_BORDER = 'border-border';
-export const HEADER_PADDING = 'px-4 py-3';
+export const HEADER_PADDING = 'px-3 py-2';
 
 export const FLEX_ROW_CENTER = 'flex items-center gap-2 min-w-0';
 export const FLEX_ROW_CENTER_WRAP =

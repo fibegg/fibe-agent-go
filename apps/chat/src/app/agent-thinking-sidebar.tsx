@@ -1,5 +1,13 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Brain, CheckCircle2, Loader2, Search, CirclePlay, X } from 'lucide-react';
+import {
+  Brain,
+  CheckCircle2,
+  Loader2,
+  Search,
+  SlidersHorizontal,
+  CirclePlay,
+  X,
+} from 'lucide-react';
 import { useRef, useEffect, useState, useCallback } from 'react';
 import { SidebarToggle } from './sidebar-toggle';
 import {
@@ -20,7 +28,6 @@ import {
   INPUT_SEARCH,
   SEARCH_ICON_POSITION,
   SEARCH_ROW_WRAPPER,
-  SIDEBAR_HEADER,
   SIDEBAR_PANEL,
 } from './ui-classes';
 
@@ -29,6 +36,8 @@ import { useThinkingSidebarData } from './use-thinking-sidebar-data';
 import { SidebarStatsBar } from './sidebar-stats-bar';
 import { SidebarReasoningPanel } from './sidebar-reasoning-panel';
 import { SidebarActivityTooltip } from './sidebar-activity-tooltip';
+import { ActivityTypeFilters } from './activity-type-filters';
+import { usePersistedTypeFilter } from './use-persisted-type-filter';
 import { PanelResizeHandle } from './panel-resize-handle';
 import { useT } from './i18n';
 import { copyTextToClipboard, safeScrollIntoView } from './browser-compat';
@@ -134,6 +143,10 @@ export function AgentThinkingSidebar({
   const scrolledReasoningOnOpenRef = useRef(false);
   const [scrollContainerReady, setScrollContainerReady] = useState(false);
   const [downloadAnimating, setDownloadAnimating] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [typeFilter, setTypeFilter] = usePersistedTypeFilter();
   const [reasoningMaxHeightPx, setReasoningMaxHeightPx] = useState<number | null>(null);
   const [activityTooltip, setActivityTooltip] = useState<{
     rect: { left: number; top: number; height: number };
@@ -179,8 +192,19 @@ export function AgentThinkingSidebar({
     isStreaming,
     storyItems,
     sessionActivity,
-    pastActivityFromMessages
+    pastActivityFromMessages,
+    typeFilter,
   });
+  const showSearchBar = searchOpen || activitySearchQuery.length > 0;
+  const toggleSearch = useCallback(() => {
+    if (searchOpen || activitySearchQuery.length > 0) {
+      setSearchOpen(false);
+      setActivitySearchQuery('');
+    } else {
+      setSearchOpen(true);
+      window.setTimeout(() => searchInputRef.current?.focus(), 0);
+    }
+  }, [activitySearchQuery.length, searchOpen, setActivitySearchQuery]);
 
   const virtualizer = useVirtualizer({
     count: displayList.length,
@@ -336,39 +360,101 @@ export function AgentThinkingSidebar({
         }
         .brain-download-anim { animation: brainDownloadPulse 2.2s ease-in-out forwards; }
       `}</style>
-      <div className={SIDEBAR_HEADER} style={{ minHeight: PANEL_HEADER_MIN_HEIGHT_PX }}>
+      <div
+        className="border-b border-border shrink-0 px-3 pb-1.5"
+        style={{
+          minHeight: PANEL_HEADER_MIN_HEIGHT_PX,
+          paddingTop: 'max(0.375rem, var(--sat))',
+        }}
+      >
         {!isCollapsed ? (
           <>
-            <SidebarStatsBar
-              sessionStats={sessionStats}
-              brainClasses={brainClasses}
-              isStreaming={isStreaming}
-              downloadAnimating={downloadAnimating}
-              onRunCopy={() => void runCopyWithAnimation()}
-              sessionTokenUsage={sessionTokenUsage}
-              fullStoryItems={fullStoryItems}
-            />
-            <div className={SEARCH_ROW_WRAPPER}>
-              <Search className={SEARCH_ICON_POSITION} aria-hidden />
-              <input
-                type="text"
-                value={activitySearchQuery}
-                onChange={(e) => setActivitySearchQuery(e.target.value)}
-                placeholder={t('activity.searchActivity')}
-                className={INPUT_SEARCH}
-                aria-label={t('activity.searchActivity')}
-              />
-              {activitySearchQuery ? (
+            <div className="flex h-10 items-center justify-between gap-1.5 min-w-0">
+              <div className="min-w-0 flex-1 overflow-hidden">
+                <SidebarStatsBar
+                  sessionStats={sessionStats}
+                  brainClasses={brainClasses}
+                  isStreaming={isStreaming}
+                  downloadAnimating={downloadAnimating}
+                  onRunCopy={() => void runCopyWithAnimation()}
+                  sessionTokenUsage={sessionTokenUsage}
+                  fullStoryItems={fullStoryItems}
+                />
+              </div>
+              <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setActivitySearchQuery('')}
-                  className={CLEAR_BUTTON_POSITION}
-                  aria-label={t('header.clearSearch')}
+                  onClick={() => setFilterOpen((v) => !v)}
+                  className={`relative flex size-8 items-center justify-center rounded-md transition-colors ${
+                    filterOpen || typeFilter.length > 0
+                      ? 'bg-primary/15 text-primary'
+                      : 'text-muted-foreground hover:bg-primary/10 hover:text-primary'
+                  }`}
+                  title={t('activity.filterToggle')}
+                  aria-label={t('activity.filterToggle')}
+                  aria-pressed={filterOpen || typeFilter.length > 0}
                 >
-                  <X className="size-3.5" />
+                  <SlidersHorizontal className="size-3.5" />
+                  {typeFilter.length > 0 && (
+                    <span className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-primary text-[9px] font-bold text-primary-foreground">
+                      {typeFilter.length}
+                    </span>
+                  )}
                 </button>
-              ) : null}
+                <button
+                  type="button"
+                  onClick={toggleSearch}
+                  className={`flex size-8 items-center justify-center rounded-md transition-colors ${
+                    showSearchBar
+                      ? 'bg-primary/15 text-primary'
+                      : 'text-muted-foreground hover:bg-primary/10 hover:text-primary'
+                  }`}
+                  title={t('activity.searchActivity')}
+                  aria-label={t('activity.searchActivity')}
+                  aria-pressed={showSearchBar}
+                >
+                  <Search className="size-3.5" />
+                </button>
+              </div>
             </div>
+            {filterOpen && (
+              <div className="pt-1 pb-1">
+                <ActivityTypeFilters
+                  typeFilter={typeFilter}
+                  onTypeFilterChange={setTypeFilter}
+                />
+              </div>
+            )}
+            {showSearchBar && (
+              <div className={`${SEARCH_ROW_WRAPPER} pb-1`}>
+                <Search className={SEARCH_ICON_POSITION} aria-hidden />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={activitySearchQuery}
+                  onChange={(e) => setActivitySearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setActivitySearchQuery('');
+                      setSearchOpen(false);
+                    }
+                  }}
+                  placeholder={t('activity.searchActivity')}
+                  className={INPUT_SEARCH}
+                  aria-label={t('activity.searchActivity')}
+                />
+                {activitySearchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => setActivitySearchQuery('')}
+                    className={CLEAR_BUTTON_POSITION}
+                    aria-label={t('header.clearSearch')}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            )}
           </>
         ) : (
           <button

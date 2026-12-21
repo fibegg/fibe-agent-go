@@ -1,6 +1,5 @@
 import {
   ChevronDown,
-  ChevronRight,
   GitCompareArrows,
   Loader2,
   TerminalSquare,
@@ -75,8 +74,6 @@ import {
   RIGHT_SIDEBAR_MAX_WIDTH_PX,
   RIGHT_SIDEBAR_WIDTH_PX,
   RIGHT_SIDEBAR_WIDTH_STORAGE_KEY,
-  getInitialCompactFileBrowserOpen,
-  persistCompactFileBrowserOpen,
 } from '../layout-constants';
 
 import { getActivityPath } from '../activity-path';
@@ -140,8 +137,6 @@ interface PendingMessageFocus {
   requestId?: string;
 }
 
-const SIMPLICATE_STORAGE_KEY = 'simplicate-mode';
-
 function isConversationResetSeparator(
   item: ChatListItem,
 ): item is ConversationResetSeparator {
@@ -158,16 +153,6 @@ function visibleChatItemCount(
       0,
     ) + (isStreaming ? 1 : 0)
   );
-}
-
-function readStoredSimplicateMode(): boolean | null {
-  try {
-    const value = localStorage.getItem(SIMPLICATE_STORAGE_KEY);
-    if (value === null) return null;
-    return value === 'true';
-  } catch {
-    return null;
-  }
 }
 
 export function ChatPage() {
@@ -303,13 +288,6 @@ export function ChatPage() {
       `${agentProvider ?? ''} ${agentProviderLabel ?? ''}`.toLowerCase();
     return provider.includes('codex') || provider.includes('claude');
   }, [agentProvider, agentProviderLabel]);
-  const [simplicateMode, setSimplicateMode] = useState(
-    () => readStoredSimplicateMode() ?? false,
-  );
-  const [compactFileBrowserOpen, setCompactFileBrowserOpen] = useState(
-    getInitialCompactFileBrowserOpen,
-  );
-  const compactMode = simplicateMode;
   const canShowDiff = playgroundStats.hasGitRepo;
   const drawerOpen = terminalOpen || cliOpen || (canShowDiff && diffOpen);
   const openServicePreview = useCallback(
@@ -435,37 +413,6 @@ export function ChatPage() {
     });
   }, []);
 
-  const handleSimplicateModeChange = useCallback(
-    (enabled: boolean) => {
-      setSimplicateMode(enabled);
-      if (!enabled) {
-        setCompactFileBrowserOpen(false);
-        setSidebarOpen(false);
-        setRightSidebarOpen(false);
-      }
-      try {
-        localStorage.setItem(SIMPLICATE_STORAGE_KEY, String(enabled));
-      } catch {
-        // localStorage can be unavailable in restrictive embed contexts.
-      }
-    },
-    [setRightSidebarOpen, setSidebarOpen],
-  );
-
-  useEffect(
-    () => persistCompactFileBrowserOpen(compactFileBrowserOpen),
-    [compactFileBrowserOpen],
-  );
-
-  const toggleFileBrowser = useCallback(() => {
-    if (isMobile) {
-      setSidebarOpen((open) => !open);
-      return;
-    }
-    setCompactFileBrowserOpen((open) => !open);
-    setSidebarCollapsed(false);
-  }, [isMobile, setSidebarCollapsed, setSidebarOpen]);
-
   const leftResize = usePanelResize({
     initialWidth: SIDEBAR_WIDTH_PX,
     minWidth: SIDEBAR_MIN_WIDTH_PX,
@@ -518,9 +465,6 @@ export function ChatPage() {
         setSessionControls(config?.sessionActions === true);
         const modelLock = config?.lockChatModel;
         setRuntimeModelLock(typeof modelLock === 'boolean' ? modelLock : undefined);
-        if (readStoredSimplicateMode() === null) {
-          setSimplicateMode(config?.simplicate === true);
-        }
       })
       .catch(() => {
         if (cancelled) return;
@@ -829,8 +773,17 @@ export function ChatPage() {
 
   const agentIsStreaming = state === CHAT_STATES.AWAITING_RESPONSE;
   const latestActivity = sessionActivity.at(-1);
+  const workingElapsedMs =
+    agentIsStreaming && workingStartedAt !== null
+      ? Math.max(0, workingNow - workingStartedAt)
+      : 0;
   const progressRow = latestActivity?.progress && (
-    <TurnProgressRow key={latestActivity.id} progress={latestActivity.progress} live={agentIsStreaming} />
+    <TurnProgressRow
+      key={latestActivity.id}
+      progress={latestActivity.progress}
+      live={agentIsStreaming}
+      elapsedMs={workingElapsedMs}
+    />
   );
   const visibleMessageCount = useMemo(
     () => visibleChatItemCount(messages, agentIsStreaming),
@@ -1119,10 +1072,6 @@ export function ChatPage() {
     sessionActivity,
     lastSentMessage,
   });
-  const workingElapsedMs =
-    state === CHAT_STATES.AWAITING_RESPONSE && workingStartedAt !== null
-      ? Math.max(0, workingNow - workingStartedAt)
-      : 0;
 
   /**
    * Stops the active voice recording and resolves the final transcript.
@@ -1358,7 +1307,6 @@ export function ChatPage() {
             }}
           />
           <ChatSettingsModal
-            sessionActions={sessionActions}
             open={settingsOpen}
             onClose={closeSettings}
             state={state}
@@ -1366,13 +1314,6 @@ export function ChatPage() {
             onStartAuth={startAuth}
             onReauthenticate={reauthenticate}
             onLogout={logout}
-            simplicateMode={simplicateMode}
-            onSimplicateModeChange={handleSimplicateModeChange}
-            onResetConversation={
-              !anyProcessing
-                ? () => send({ action: WS_ACTION.RESET_CONVERSATION })
-                : undefined
-            }
           />
         </>
       }
@@ -1474,10 +1415,10 @@ export function ChatPage() {
         ) : null
       }
       leftPanel={
-        !isMobile && (!compactMode || compactFileBrowserOpen) ? (
+        !isMobile ? (
           <ChatLeftPanel
             hasAnyFiles={hasAnyFiles}
-            sidebarCollapsed={compactMode ? false : sidebarCollapsed}
+            sidebarCollapsed={sidebarCollapsed}
             width={leftResize.width}
             isDraggingResize={leftResize.isDragging}
             panelRef={leftResize.panelRef}
@@ -1489,13 +1430,7 @@ export function ChatPage() {
             agentStats={agentStats}
             onSettingsClick={openSettings}
             hideToggle={drawerOpen}
-            onToggleCollapse={() => {
-              if (compactMode) {
-                setCompactFileBrowserOpen(false);
-                return;
-              }
-              setSidebarCollapsed((v) => !v);
-            }}
+            onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
             onFileSelect={(entry) => {
               setViewingFile(entry);
               setServicePreviewOpen(false);
@@ -1574,9 +1509,7 @@ export function ChatPage() {
               onSearchChange={setSearchQuery}
               onReconnect={reconnect}
               onStartAuth={startAuth}
-              onOpenMenu={
-                compactMode ? toggleFileBrowser : () => setSidebarOpen(true)
-              }
+              onOpenMenu={() => setSidebarOpen(true)}
               onOpenActivity={() => setRightSidebarOpen(true)}
               onToggleTerminal={toggleTerminal}
               terminalOpen={terminalOpen}
@@ -1600,8 +1533,6 @@ export function ChatPage() {
               refreshingModels={refreshingModels}
               tonyStarkMode={tonyStarkMode}
               onToggleTonyStarkMode={handleToggleTonyStarkMode}
-              simplicateMode={simplicateMode}
-              onSimplicateModeChange={handleSimplicateModeChange}
               onResetConversation={
                 !anyProcessing
                   ? () => send({ action: WS_ACTION.RESET_CONVERSATION })
@@ -1620,16 +1551,6 @@ export function ChatPage() {
               onPlaygroundUnlink={pgSelector.unlinkPlayground}
               onPlaygroundLinked={refetchPlaygrounds}
               onPlaygroundUnlinked={refetchPlaygrounds}
-              conversations={compactMode ? conversations : undefined}
-              activeConversationId={
-                compactMode ? activeConversationId : undefined
-              }
-              onConversationSelect={
-                compactMode ? handleConversationSelect : undefined
-              }
-              onConversationCreate={
-                compactMode ? handleConversationCreate : undefined
-              }
             />
             <ChatErrorBanner
               errorMessage={errorMessage}
@@ -1644,22 +1565,6 @@ export function ChatPage() {
             {agentIsStreaming && progressRow}
           </>
         )}
-        {!viewingFile &&
-          !servicePreviewOpen &&
-          !isMobile &&
-          compactMode &&
-          !compactFileBrowserOpen &&
-          !drawerOpen && (
-            <button
-              type="button"
-              onClick={() => setCompactFileBrowserOpen(true)}
-              className="absolute left-0 top-1/2 z-30 flex size-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border/60 bg-card text-muted-foreground shadow-lg shadow-black/20 transition-all hover:scale-105 hover:bg-card hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-              aria-label={t('fileExplorer.expand')}
-              title={t('fileExplorer.expand')}
-            >
-              <ChevronRight className="size-4" aria-hidden />
-            </button>
-          )}
         <div className="relative flex-1 min-h-0 flex flex-col min-w-0">
           {!servicePreviewOpen && (
             <div
@@ -1676,11 +1581,7 @@ export function ChatPage() {
                   lastUserMessage={agentIsStreaming ? lastUserMessage : null}
                   scrollRef={scroll.scrollRef}
                   bothSidebarsCollapsed={
-                    !isMobile &&
-                    (compactMode
-                      ? !compactFileBrowserOpen
-                      : sidebarCollapsed) &&
-                    rightSidebarCollapsed
+                    !isMobile && sidebarCollapsed && rightSidebarCollapsed
                   }
                   noOutputBody={t('chat.noOutput')}
                   onRetry={handleSendContinue}
