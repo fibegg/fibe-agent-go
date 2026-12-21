@@ -66,7 +66,10 @@ func TestFakeClaudeCLI(t *testing.T) {
 			return
 		}
 		b, _ := json.MarshalIndent(entry, "", "  ")
-		_ = os.WriteFile(logPath, b, 0o600)
+		tmpPath := logPath + ".tmp"
+		if wErr := os.WriteFile(tmpPath, b, 0o600); wErr == nil {
+			_ = os.Rename(tmpPath, logPath)
+		}
 	}
 
 	envSnap := map[string]string{
@@ -283,6 +286,7 @@ func TestFakeClaudeCLI(t *testing.T) {
 		if resumeID != "" {
 			totalCost = 0.08
 		}
+		saveLog(callLog)
 		writeLine(map[string]any{
 			"type":           "result",
 			"session_id":     sessID,
@@ -292,7 +296,6 @@ func TestFakeClaudeCLI(t *testing.T) {
 			"usage":          map[string]any{"input_tokens": 12, "output_tokens": 8, "cache_read_input_tokens": 4},
 			"total_cost_usd": totalCost,
 		})
-		saveLog(callLog)
 		os.Exit(0)
 
 	case "questions_and_hooks":
@@ -442,12 +445,12 @@ func TestFakeClaudeCLI(t *testing.T) {
 				"content": []map[string]any{{"type": "text", "text": "parent done"}},
 			},
 		})
+		saveLog(callLog)
 		writeLine(map[string]any{
 			"type": "result", "session_id": "sess-hooks-1",
 			"subtype": "success", "is_error": false, "result": "",
 			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
 		})
-		saveLog(callLog)
 		os.Exit(0)
 
 	case "structured_output":
@@ -486,6 +489,7 @@ func TestFakeClaudeCLI(t *testing.T) {
 			req, _ := nextMsg["request"].(map[string]any)
 			if req["subtype"] == "interrupt" {
 				callLog.InterruptReceived = true
+				saveLog(callLog)
 				rid, _ := nextMsg["request_id"].(string)
 				writeLine(map[string]any{
 					"type": "control_response",

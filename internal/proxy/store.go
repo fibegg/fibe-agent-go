@@ -30,8 +30,10 @@ type StoreOptions struct {
 }
 
 type trafficState struct {
-	writer  *persistence.SequentialJSONWriter
-	records []CapturedProviderRequest
+	filePath string
+	writer   *persistence.SequentialJSONWriter
+	records  []CapturedProviderRequest
+	dirty    bool
 }
 
 // ProviderTrafficStore persists a bounded per-conversation ring of CapturedProviderRequest
@@ -73,7 +75,8 @@ func (s *ProviderTrafficStore) Append(record CapturedProviderRequest, conversati
 		copy(trimmed, state.records[excess:])
 		state.records = trimmed
 	}
-	writer := state.writer
+	state.dirty = true
+	writer := s.ensureWriterLocked(state)
 	syncFn := s.opts.OnSyncRawProviders
 	s.mu.Unlock()
 
@@ -109,28 +112,35 @@ func (s *ProviderTrafficStore) Clear(conversationID string) {
 	s.mu.Lock()
 	state := s.stateForLocked(id)
 	state.records = []CapturedProviderRequest{}
-	writer := state.writer
+	state.dirty = true
+	writer := s.ensureWriterLocked(state)
 	s.mu.Unlock()
 	if writer != nil {
 		writer.Schedule()
 	}
 }
 
-// Flush flushes all pending disk writes across all conversations.
+// Flush flushes all pending disk writes across all dirty conversation states.
 func (s *ProviderTrafficStore) Flush() error {
 	s.mu.Lock()
-	writers := make([]*persistence.SequentialJSONWriter, 0, len(s.states))
+	dirtyStates := make([]*trafficState, 0, len(s.states))
 	for _, st := range s.states {
-		if st.writer != nil {
-			writers = append(writers, st.writer)
+		if st.dirty && st.writer != nil {
+			st.dirty = false
+			dirtyStates = append(dirtyStates, st)
 		}
 	}
 	s.mu.Unlock()
 
 	var firstErr error
-	for _, w := range writers {
-		if err := w.Flush(true); err != nil && firstErr == nil {
-			firstErr = err
+	for _, st := range dirtyStates {
+		if err := st.writer.Flush(true); err != nil {
+			s.mu.Lock()
+			st.dirty = true
+			s.mu.Unlock()
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	return firstErr
@@ -153,25 +163,40 @@ func (s *ProviderTrafficStore) Close() error {
 	return err
 }
 
-func (s *ProviderTrafficStore) stateForLocked(id string) *trafficState {
-	if st, exists := s.states[id]; exists {
-		return st
-	}
+func (s *ProviderTrafficStore) filePathFor(id string) (string, string) {
 	dir := s.opts.DefaultDataDir
 	if s.opts.DataDirFor != nil {
 		dir = s.opts.DataDirFor(id)
 	}
+	return dir, filepath.Clean(filepath.Join(dir, "raw-providers.json"))
+}
+
+func (s *ProviderTrafficStore) stateForLocked(id string) *trafficState {
+	dir, filePath := s.filePathFor(id)
+	if st, exists := s.states[filePath]; exists {
+		return st
+	}
 	if dir != "" {
 		_ = os.MkdirAll(dir, 0o755)
 	}
-	filePath := filepath.Join(dir, "raw-providers.json")
 	records := s.load(filePath)
 	if len(records) > s.opts.MaxRecordsPerConversation {
 		records = records[len(records)-s.opts.MaxRecordsPerConversation:]
 	}
-	st := &trafficState{records: records}
+	st := &trafficState{
+		filePath: filePath,
+		records:  records,
+	}
+	s.states[filePath] = st
+	return st
+}
+
+func (s *ProviderTrafficStore) ensureWriterLocked(st *trafficState) *persistence.SequentialJSONWriter {
+	if st.writer != nil {
+		return st.writer
+	}
 	st.writer = persistence.NewSequentialJSONWriter(persistence.Options{
-		FilePath:      filePath,
+		FilePath:      st.filePath,
 		Debounce:      s.opts.WriteDebounce,
 		EncryptionKey: s.opts.EncryptionKey,
 		GetSnapshot: func() any {
@@ -182,8 +207,7 @@ func (s *ProviderTrafficStore) stateForLocked(id string) *trafficState {
 			return out
 		},
 	})
-	s.states[id] = st
-	return st
+	return st.writer
 }
 
 func (s *ProviderTrafficStore) load(filePath string) []CapturedProviderRequest {
