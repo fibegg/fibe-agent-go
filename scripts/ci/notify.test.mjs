@@ -24,7 +24,7 @@ test('release metadata does not change the result of passing or failing CI steps
       await writeJson(service, { service, status: 'passed', exit_code: 0 });
       await writeJson(`build-${provider}`, { 'containerimage.digest': 'sha256:fixture' });
       await writeJson(`promotion-${provider}`, { target: `${provider}-latest`, smoked: true });
-      await writeFile(path.join(images, `${service}.txt`), `ghcr.io/example/fibe-agent:${provider}-fixture\n`);
+      await writeFile(path.join(images, `${service}.txt`), `ghcr.io/example/fibe-agent-go:${provider}-fixture\n`);
     }
 
     const notify = () => spawnSync(process.execPath, [notifier], {

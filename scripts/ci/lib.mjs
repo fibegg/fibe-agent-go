@@ -126,9 +126,9 @@ export function setupGhcrImageContext() {
     ghUsername,
     imageOwner,
     lowerOwner,
-    image: `ghcr.io/${lowerOwner}/fibe-agent`,
-    cacheImage: `ghcr.io/${lowerOwner}/fibe-agent-buildcache`,
-    builderName: process.env.BUILDX_BUILDER_NAME || 'fibe-agent-ci',
+    image: `ghcr.io/${lowerOwner}/fibe-agent-go`,
+    cacheImage: `ghcr.io/${lowerOwner}/fibe-agent-go-buildcache`,
+    builderName: process.env.BUILDX_BUILDER_NAME || 'fibe-agent-go-ci',
   };
 }
 

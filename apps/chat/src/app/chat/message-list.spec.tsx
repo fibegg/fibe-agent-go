@@ -79,7 +79,7 @@ describe('MessageList', () => {
       }, async () => {
         const { result } = renderHook(() => useChatInitialData(true, conversationId), {
           wrapper: ({ children }) => (
-            <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <MemoryRouter>
               {children}
             </MemoryRouter>
           ),

@@ -14,7 +14,7 @@ vi.mock('../api-url', async () => ({
 
 function wrapper({ children }: { children: React.ReactNode }) {
   return (
-    <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter>
       {children}
     </MemoryRouter>
   );

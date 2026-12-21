@@ -1,4 +1,4 @@
-const REPO_URL = 'https://github.com/fibegg/fibe-agent';
+const REPO_URL = 'https://github.com/fibegg/fibe-agent-go';
 const FIBE_INDIGO = '#4F46E5';
 const DIM = '#8892a0';
 

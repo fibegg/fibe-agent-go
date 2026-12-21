@@ -22,7 +22,7 @@ describe('logConsoleBanner', () => {
     expect(firstArg).toContain('fibe.');
     expect(firstArg).toContain('Fibe Agent');
     expect(firstArg).toMatch(/v\d+\.\d+\.\d+/);
-    expect(firstArg).toContain('https://github.com/fibegg/fibe-agent');
+    expect(firstArg).toContain('https://github.com/fibegg/fibe-agent-go');
     expect(firstArg).not.toContain('██');
     expect(firstArg).not.toContain('FIBE');
   });

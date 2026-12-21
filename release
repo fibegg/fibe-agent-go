@@ -103,7 +103,7 @@ if [ -z "${FIBE_REPOSITORY_URL:-}" ]; then
   elif [[ "$remote_url" == https://github.com/* ]]; then
     export FIBE_REPOSITORY_URL="${remote_url%.git}"
   else
-    export FIBE_REPOSITORY_URL="https://github.com/fibegg/fibe-agent"
+    export FIBE_REPOSITORY_URL="https://github.com/fibegg/fibe-agent-go"
   fi
 fi
 echo "Using FIBE_REPOSITORY_URL=$FIBE_REPOSITORY_URL"
@@ -117,7 +117,7 @@ if [ -z "${FIBE_REPOSITORY_LABEL:-}" ] && [ -n "$repository_path" ]; then
 fi
 
 echo "Using FIBE_REPOSITORY_OWNER=${FIBE_REPOSITORY_OWNER:-fibegg}"
-echo "Using FIBE_REPOSITORY_LABEL=${FIBE_REPOSITORY_LABEL:-fibegg/fibe-agent}"
+echo "Using FIBE_REPOSITORY_LABEL=${FIBE_REPOSITORY_LABEL:-fibegg/fibe-agent-go}"
 
 required_prompt "GH_USERNAME" "GitHub username for ghcr.io login"
 required_prompt "GH_TOKEN" "GitHub token with GHCR push permissions" "true"
@@ -198,4 +198,4 @@ if [ "${FIBE_CANDIDATE_BUILD:-0}" = "1" ]; then
   export FIBE_CLI_BINARY_PATH=/release/candidate-fibe
 fi
 docker compose --project-directory "$release_snapshot/workspace" -f "$release_snapshot/workspace/ci.yml" \
-  -p "fibe-agent-ci-$FIBE_BRANCH" "${compose_up_args[@]}"
+  -p "fibe-agent-go-ci-$FIBE_BRANCH" "${compose_up_args[@]}"

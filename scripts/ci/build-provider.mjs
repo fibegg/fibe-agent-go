@@ -41,7 +41,7 @@ const revisionTag = tags.at(-1);
 const channelTag = cliBuild.candidate ? undefined : tags[0];
 
 const providerName = providerDisplayName(provider);
-const imageSource = process.env.FIBE_REPOSITORY_URL || 'https://github.com/fibegg/fibe-agent';
+const imageSource = process.env.FIBE_REPOSITORY_URL || 'https://github.com/fibegg/fibe-agent-go';
 const imageTitle = `Fibe Agent (${providerName})`;
 const imageDescription = `Fibe Agent runtime image with ${providerName} for Fibe playgrounds and CI jobs.`;
 const imageVersion = `${tagName}-${gitSha}`;

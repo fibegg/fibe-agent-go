@@ -3,7 +3,7 @@
 
 services:
   agent:
-    image: ghcr.io/fibegg/fibe-agent:${AGENT_PROVIDER:-gemini}-latest
+    image: ghcr.io/fibegg/fibe-agent-go:${AGENT_PROVIDER:-gemini}-latest
     restart: unless-stopped
     ports:
       - '${PORT:-3000}:3000'

@@ -6,7 +6,7 @@ import { failurePayload, redactSecrets } from './diagnostics.mjs';
 
 const resultsDir = process.env.CI_RESULTS_DIR || '/results';
 const branch = process.env.FIBE_BRANCH || '';
-const repositoryLabel = process.env.FIBE_REPOSITORY_LABEL || 'fibegg/fibe-agent';
+const repositoryLabel = process.env.FIBE_REPOSITORY_LABEL || 'fibegg/fibe-agent-go';
 const expectedSteps = (process.env.CI_EXPECTED_STEPS || '')
   .split(/\s+/)
   .filter(Boolean);
