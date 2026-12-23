@@ -10,22 +10,24 @@ Community and Enterprise select Pi at runtime via `PI_VERSION`. When unset,
 the Agent uses a preinstalled `pi` on `PATH`. The exact Pi devDependency
 is used only for tests.
 
-API runtime dependencies use their own `apps/api/package-lock.json`
-and `npm ci`; the workspace builder uses `bun.lock`. CI checks cached Bun and
-node-gyp versions before reusing them. The Antigravity manifest includes the publisher's SHA512 for each
+The runtime backend is a static Go binary (`CGO_ENABLED=0`) using `go.mod` and
+`go.sum` with zero `/app/node_modules`; the Chat SPA and provider CLI workspace
+use `bun.lock`. CI checks cached Bun and node-gyp versions before reusing them.
+The Antigravity manifest includes the publisher's SHA512 for each
 architecture. Cursor uses its versioned download URL and a stable runtime path.
 
-Reviewed on 2026-12-19. `bun run provider:pins` compares the provider pins with
+Reviewed on 2026-12-24. `bun run provider:pins` compares the provider pins with
 the latest published versions; see [Pin drift and bumps](#pin-drift-and-bumps).
 
 | Tool | Version | Upstream source |
 | --- | --- | --- |
+| Go (`go.mod` / Docker builder) | 1.26.0 / 1.27.1 | [Go releases](https://go.dev/dl/) |
+| Node.js runtime base | 24 (`node:24-slim`) | [Node.js](https://nodejs.org/) |
+| Corepack / pnpm | 0.34.5 / 10.18.3 | [npm](https://www.npmjs.com/package/pnpm) |
 | Claude Code | 2.1.348 | [npm](https://www.npmjs.com/package/@anthropic-ai/claude-code) |
-| Claude Agent SDK | 0.3.348 | [npm](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) |
-| Anthropic SDK | 0.131.0 | [npm](https://www.npmjs.com/package/@anthropic-ai/sdk) |
 | Codex | 0.178.0 | [npm](https://www.npmjs.com/package/@openai/codex) |
 | Gemini CLI | 0.74.0 | [npm](https://www.npmjs.com/package/@google/gemini-cli) |
-| Pi | Runtime selection via `PI_VERSION` or `PATH` | [Pi setup](providers/runtime-contracts.md#pi) |
+| Pi | Runtime selection via `PI_VERSION` or `PATH` (test devDep `1.10.0`) | [Pi setup](providers/runtime-contracts.md#pi) |
 | OpenCode | 1.19.6 | [npm](https://www.npmjs.com/package/opencode-ai) |
 | Cursor Agent | 2026.09.28-64d2043 | [installer](https://cursor.com/install) |
 | Antigravity | 1.5.32 | [installer](https://antigravity.google/cli/install.sh) |
@@ -62,9 +64,8 @@ no sandbox choice.
 provider CLI pinned in `package.json` and `scripts/provider-versions.json`, the
 pinned version, the latest version published on npm, a status (`current`,
 `behind`, `ahead`, `unknown`) and the date and age in days of the commit that
-introduced the pin. The Claude Agent SDK is listed with Claude Code because the
-two are bumped together, once for `package.json` and once for
-`apps/api/package.json`, which the API runtime installs. Cursor and Antigravity
+introduced the pin. The pure-Go backend drives the `claude` CLI directly over
+stdio without a Node Agent SDK companion package. Cursor and Antigravity
 have no registry lookup and show `check installer`. The report is read-only: it
 runs `npm view <package> version` per npm pin and never edits a pin. `--offline`
 skips the registry and still prints pins and ages, `--json` prints the rows for
@@ -77,15 +78,14 @@ releases. Bump one provider at a time:
 1. Run `bun run provider:pins` and pick one provider that is `behind`.
 2. Read that provider's release notes between the pinned and the new version for
    protocol, flag, authentication, configuration and model-list changes.
-3. Change only that provider's exact pin. Claude Code means
-   `@anthropic-ai/claude-code` and `@anthropic-ai/claude-agent-sdk` together,
-   including the Agent SDK pin in `apps/api/package.json` and its lockfile. Cursor
-   and Antigravity change in `scripts/provider-versions.json`: version, download
-   URLs and, for Antigravity, the publisher's SHA512 for each architecture.
-   Refresh `bun.lock` with `bun install`.
+3. Change only that provider's exact pin in `package.json` (for npm CLIs such as
+   `@anthropic-ai/claude-code`, `@openai/codex`, `@google/gemini-cli`, or
+   `opencode-ai`) or in `scripts/provider-versions.json` (for Cursor and
+   Antigravity: version, download URLs and, for Antigravity, the publisher's
+   SHA512 for each architecture). Refresh `bun.lock` with `bun install`.
 4. Update the version table above and any example pin in `docs/providers/`.
 5. Run `node --test scripts/ci/install-provider.test.mjs` and that provider's
-   strategy tests under `apps/api/src/app/strategies/`, then the provider's
+   Go strategy tests (`go test -race ./internal/providers/...`), then the provider's
    consumer cases at the next integration checkpoint. Provider-gated skips are
    reported as skips, not passes.
 6. Commit the bump on its own, naming the provider and both versions. Building
@@ -135,7 +135,7 @@ docker run --rm --user node --entrypoint node --tmpfs /opt/fibe \
   -v "$PWD/scripts:/audit:ro" <runtime-image> /audit/ci/runtime-smoke.mjs
 ```
 
-The smoke check exercises the native terminal addon, both browser launch paths,
+The smoke check exercises the Go PTY (`fibe-agent --smoke-pty`), both browser launch paths,
 Chrome screenshots without sandbox flags (Playwright Chrome channel, the CLI and
 the Playwright MCP), MCP initialization and tool discovery, and an HTTP MCP bridge with a local dummy
 authentication header. It does not contact provider APIs or use live tokens.
@@ -144,10 +144,7 @@ authentication header. It does not contact provider APIs or use live tokens.
 
 Retained knowingly at the last publication review: Nx's exact Axios 1.18.1
 ([data-URL advisory](https://github.com/axios/axios/security/advisories/GHSA-c29m-xwm3-cm6r)
-needs untrusted malformed data URLs; Nx callers use configured URLs; the API lock has
-no Axios) and React Router 6.30.6 (chat uses declarative `BrowserRouter`, excluded from
-the [hydration advisory](https://github.com/remix-run/react-router/security/advisories/GHSA-337j-9hxr-rhxg);
-the [navigation advisory](https://github.com/remix-run/react-router/security/advisories/GHSA-wrjc-x8rr-h8h6)
-applies to the library, but callers use fixed routes or the `/activity/` prefix). This bounded
+needs untrusted malformed data URLs; Nx callers use configured URLs; the Go runtime has
+no Axios). Chat upgraded `react-router-dom` to `7.18.8`, resolving the earlier React Router 6.30.6 advisories. This bounded
 review does not prove operator-configured or compromised provider URLs, or future
 callers, safe. No override, downgrade or CSP change was made; recheck when callers change.

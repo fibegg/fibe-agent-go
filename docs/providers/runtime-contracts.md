@@ -1,6 +1,6 @@
 # Provider runtime contracts
 
-Checked on 2026-12-19 against official documentation and the installed Linux CLIs (pins in
+Checked on 2026-12-24 against official documentation and the installed Linux CLIs (pins in
 `docs/runtime-tools.md`). Example `cliVersion` values select the FIBE CLI used by
 MCP tools, not provider CLIs.
 
@@ -15,7 +15,7 @@ that evidence and report unconfigured probes as skipped.
 | --- | --- | --- | --- |
 | `gemini` | | `@google/gemini-cli` CLI | `gemini` |
 | `antigravity` | | Antigravity CLI (`agy`) | `antigravity` |
-| `claude-code` (default) | | `@anthropic-ai/claude-agent-sdk` (in-process SDK) | `claude-code` |
+| `claude-code` (default) | | `@anthropic-ai/claude-code` CLI (`stream-json` + control protocol) | `claude-code` |
 | `openai-codex` | `openai` | `@openai/codex` CLI | `openai-codex` |
 | `cursor` | | `cursor-agent` CLI | `cursor` |
 | `pi` | | Pi JSONL RPC | `pi` |
@@ -25,17 +25,15 @@ that evidence and report unconfigured probes as skipped.
 Set `AGENT_PROVIDER` explicitly in production. `mock` echoes configurable fake
 responses for local UI work without a key.
 
-Each WebSocket message passes through `OrchestratorService`,
-`StrategyRegistryService` and the active `AgentStrategy`, which runs or contacts the provider and streams the
-response over the same socket. One HTTP upgrade dispatcher serves `/ws` (chat)
+Each WebSocket message passes through `internal/orchestrator`,
+`internal/registry` and the active `provider.Strategy`, which runs or contacts the provider and streams the
+response over the same socket. One HTTP upgrade dispatcher (`internal/server`) serves `/ws` (chat)
 and `/ws-terminal` (PTY), so their listeners do not compete.
 
-Strategies live in `apps/api/src/app/strategies/`: one `<name>.strategy.ts` per
-provider (`claude-sdk.strategy.ts` for Claude Code), `abstract-cli.strategy.ts`
-(shared base for CLI-process strategies), `tool-use-to-event.ts` (Claude SDK
-tool events), `strategy-registry.service.ts` (resolves `AGENT_PROVIDER`) and
-`strategy.types.ts` (`AgentStrategy`, `AuthConnection`, `StreamingCallbacks`,
-`TokenUsage`).
+Strategies live in `internal/providers/` (one sub-package per provider:
+`claude`, `codex`, `gemini`, `antigravity`, `cursor`, `opencode`, `pi`, and
+`mock`), implementing `internal/provider.Strategy` with shared CLI helpers in
+`internal/provider` and resolution in `internal/registry`.
 
 `AgentStrategy` requires `executeAuth(connection)`, `submitAuthCode(code)`,
 `cancelAuth()`, `clearCredentials()`, `executeLogout(connection)`,
@@ -58,7 +56,7 @@ Optional: `ensureSettings()` (write provider config before the first run),
   [`docs/API.md`](../API.md#provider-and-frontend-environment).
 
 `AGENT_CREDENTIALS_JSON` (setting `agentCredentials`) maps file names to
-content. `credential-injector.ts` writes them into `SESSION_DIR` with mode
+content. The credential injector (`internal/credentials`) writes them into `SESSION_DIR` with mode
 `0600` before the strategy starts, so an Agent starts signed in; `SESSION_DIR`
 must be set with it and file names with path separators are skipped. Examples:
 Gemini `{ "agent_token.txt": "ya29.xxx" }`; Claude Code and OpenCode
@@ -79,7 +77,7 @@ Gemini `{ "agent_token.txt": "ya29.xxx" }`; Claude Code and OpenCode
 Codex uses the CLI app-server protocol. Model discovery opens a separate control
 process, initializes it, walks every `model/list` page and closes it. Refreshing
 the model picker does not replace an active prompt process. The catalog is
-account-dependent; the maintained Rails fallback lists `gpt-6.1-sol`,
+account-dependent; the maintained platform fallback lists `gpt-6.1-sol`,
 `gpt-6-astra` and `gpt-6-luna`, with Sol first. Explicit saved model choices and
 administrator configuration retain precedence.
 
@@ -102,33 +100,34 @@ session tests. Neither proves authenticated generation or account entitlement.
 
 ## Claude Code
 
-Claude uses the Agent SDK control and streaming protocols. API-token mode uses
+The Go backend drives the `claude` CLI (`@anthropic-ai/claude-code` `2.1.348`)
+directly over stdio using the `stream-json` wire format and control protocol
+(`internal/providers/claude/wire.go`). API-token mode uses
 `ANTHROPIC_API_KEY`; OAuth uses `CLAUDE_CODE_OAUTH_TOKEN` or an OAuth token submitted
 to the sign-in dialog. These credential kinds remain separate. A pasted API key
 must not be exported as an OAuth token. Logout removes the saved manual token.
 
-Model refresh calls SDK `supportedModels()` on a temporary control channel and
+Model refresh queries supported models over a temporary control channel and
 closes it without sending a user prompt. Account model aliases can evolve; the
 example uses `haiku`, `sonnet` and `opus`. A selected Chat model takes precedence
 over a provider argument; the provider argument remains available as a fallback
-when Chat does not choose a model. Effort is passed through the SDK option.
+when Chat does not choose a model. Effort is passed through the control option.
 
-Each user turn opens a fresh SDK query and resumes the saved provider session.
+Each user turn opens a fresh `claude` CLI control session and resumes the saved provider session.
 Text deltas, tool blocks, reasoning and usage are forwarded separately. A stream
 that ends before its terminal result fails even if it produced visible text.
-Interruption cancels the active query, and steering queues the next turn.
+Interruption cancels the active turn, and steering queues the next turn.
 
-With Agent SDK 0.3.348 and CLI 2.1.348, native `AskUserQuestion` tool calls and
-simple MCP string/enum elicitation prompts route through `provider-questions.ts`
-(`claudeAnswers` and `elicit`) to Chat multi-question forms (`questionForms: true`)
+With CLI 2.1.348, native `AskUserQuestion` tool calls and
+simple MCP string/enum elicitation prompts route through the Go control bridge
+(`internal/providers/claude`) to Chat multi-question forms (`questionForms: true`)
 whenever an interactive conversation client is attached, returning the selected
 question-to-answer map in `updatedInput.answers`. Headless turns with no attached
 client fall back cleanly without blocking. Idle Claude sessions also support
 native conversation `fork` and `compact` (`sessionActions: true`).
 
 - [Anthropic model configuration](https://code.claude.com/docs/en/model-config)
-- [Agent SDK TypeScript reference](https://platform.claude.com/docs/en/agent-sdk/typescript)
-- [Agent SDK release history](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md)
+- [Claude Code CLI documentation](https://code.claude.com/docs/en/overview)
 
 ## Gemini CLI
 
@@ -288,8 +287,8 @@ queued for the next turn; interruption stops the CLI.
 
 Focused provider tests cover parsing, terminal errors, tools/usage, credential
 formats, model discovery, session continuation and interruption/steering. They
-use deterministic CLI/SDK fixtures. Antigravity additionally exercises OAuth
-code entry and cancellation in a real Node terminal.
+use deterministic CLI fixtures. Antigravity additionally exercises OAuth
+code entry and cancellation in a real Go PTY (`creack/pty`).
 
 Real unauthenticated CLI checks confirmed missing-auth behavior, Cursor status
 JSON and login URLs, OpenCode model output, and Gemini's installed stream-schema

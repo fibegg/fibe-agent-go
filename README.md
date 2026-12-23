@@ -44,9 +44,9 @@ It combines a **pure-Go single-binary runtime** (`cmd/fibe-agent`) with a **Reac
 | **`@`-mention files** | Type `@` to reference playground files; the API injects their contents into the prompt. |
 | **Conversation persistence** | Messages, activity, model and effort choices, uploads, and provider sessions by conversation id. |
 | **Fibe integration** | `FibeSyncService`, `postMessage` auto-auth, and iframe embedding with parent-controlled theming. |
-| **Security** | Helmet (CSP, frame-ancestors), rate limiting (100 req/min), shared-password bearer auth, multipart validation. |
+| **Security** | Custom security headers (`internal/security/headers.go`, CSP/frame-ancestors), route-tiered rate limiting (`100 req/min` default, `600 req/min` polling on `/api/health` and `/api/agent/status`, `10 req/min` on `/api/auth/login`), shared-password bearer auth, multipart validation. |
 | **Structured logging** | One JSON object per line with request IDs and HTTP/WebSocket context; `LOG_LEVEL`. |
-| **Testing** | Co-located unit tests (Bun for the API, Vitest for Chat), plus end-to-end suites for the API and Chat. |
+| **Testing** | Co-located unit tests (Go `go test -race ./...` for the runtime, Vitest for Chat), plus end-to-end suites for the API and Chat. |
 | **Docker** | Multi-arch (`linux/amd64`, `linux/arm64`) GHCR images per provider, published by the Compose CI in [`ci.yml`](ci.yml). |
 
 ## Pi
@@ -81,6 +81,7 @@ flowchart LR
     Antigravity["Antigravity"]
     Claude["Claude Code"]
     Codex["OpenAI Codex"]
+    Cursor["Cursor"]
     Pi["Pi RPC"]
     OpenCode["OpenCode"]
   end
@@ -98,6 +99,7 @@ flowchart LR
   Strategies --> Antigravity
   Strategies --> Claude
   Strategies --> Codex
+  Strategies --> Cursor
   Strategies --> Pi
   Strategies --> OpenCode
 ```
@@ -114,7 +116,7 @@ API_URL=http://localhost:3000 bunx nx serve chat # Chat UI http://localhost:3100
 
 Chat's Vite server proxies `/api` and `/ws` to the API. For password protection set `agentPassword` in `fibe.yml` or `FIBE_SETTINGS_JSON`; `AGENT_PASSWORD` alone does not enable authentication.
 
-Fibe containers receive one built-in `fibe` MCP entry through `MCP_CONFIG_JSON` (`--tools agent` / `FIBE_MCP_TOOL_PROFILE=agent` with `FIBE_API_KEY` and `FIBE_DOMAIN`). `FibeMcpDaemonService` supervises one persistent loopback Streamable HTTP `fibe mcp serve` daemon per container and rewrites supported provider configs to Streamable HTTP, falling back cleanly to stdio if the daemon cannot start. Expose Fibe only once per environment to avoid duplicate tools.
+Fibe containers receive one built-in `fibe` MCP entry through `MCP_CONFIG_JSON` (`--tools agent` / `FIBE_MCP_TOOL_PROFILE=agent` with `FIBE_API_KEY` and `FIBE_DOMAIN`). The Go MCP daemon supervisor (`internal/mcp/daemon.go`) keeps one persistent loopback Streamable HTTP `fibe mcp serve` daemon per container and rewrites supported provider configs to Streamable HTTP, falling back cleanly to stdio if the daemon cannot start. Expose Fibe only once per environment to avoid duplicate tools.
 
 ## Documentation
 
@@ -127,7 +129,6 @@ Fibe containers receive one built-in `fibe` MCP entry through `MCP_CONFIG_JSON` 
 | [contracts/mobile-client.md](contracts/mobile-client.md) | Mobile client request, response and event contract |
 | [docs/providers/runtime-contracts.md](docs/providers/runtime-contracts.md) | Providers, `AgentStrategy`, authentication modes, credential injection, provider CLI/SDK runtime contracts |
 | [docs/runtime-tools.md](docs/runtime-tools.md) | Tool and provider CLI pins, pin drift report and bump routine, image smoke checks |
-| [apps/api/BACKEND_BOUNDARIES.md](apps/api/BACKEND_BOUNDARIES.md) | API module map and backend boundaries |
 | [prompts/README.md](prompts/README.md) | System prompt reference library |
 
 ## Embedding (iframe)
@@ -137,7 +138,7 @@ Fibe containers receive one built-in `fibe` MCP entry through `MCP_CONFIG_JSON` 
 
 ## Light and Dark appearance
 
-The interface uses neutral zinc surfaces with Fibe Indigo (`#4F46E5`) primary actions, solid cards, standard controls, and bundled Fibe fonts (Instrument Sans, Bricolage Grotesque, JetBrains Mono, and Inter as Cyrillic fallback) with no third-party font requests. Editor and terminal chrome follow the theme; syntax, ANSI and status colors keep their meaning. Tony Stark mode keeps its separate interface. Waiting messages use ordinary status text regardless of prompt keywords.
+The interface uses neutral zinc surfaces with Fibe Indigo (`#4F46E5`) primary actions, solid cards, standard controls, and bundled Fibe fonts (Instrument Sans, Bricolage Grotesque, JetBrains Mono, and Inter as Cyrillic fallback) with no third-party font requests. The workspace uses a unified 52 px header with HUD, language, and theme controls in the overflow menu, a 3-tab Settings modal (General, Sync & Data, Advanced), split Changes/Checkpoints diff tabs, a flat inline Model + Effort popover, and a collapsible Plan pill. Editor and terminal chrome follow the theme; syntax, ANSI and status colors keep their meaning. Tony Stark HUD keeps its separate fullscreen interface with an **Exit HUD** control. Waiting messages use ordinary status text regardless of prompt keywords.
 
 The `chat-theme` storage key and `fibe_theme_changed` event are unchanged. Canonical themes are `light` and `dark`; `winter` migrates to `light`, and `halloween`, `dracula`, `midnight` and `contrast` migrate to `dark`. Startup follows the system preference without saving an inferred choice.
 

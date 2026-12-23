@@ -1,8 +1,8 @@
 # API
 
-NestJS + Fastify API for `apps/api`.
+Pure-Go HTTP and WebSocket API (`cmd/fibe-agent`).
 
-**Base URL:** `http://localhost:3000/api` when served with `nx serve api`.
+**Base URL:** `http://localhost:3000/api` when served with `go run ./cmd/fibe-agent`.
 
 Chat and tests share route constants from `shared/api-paths.ts` (`API_PATHS.*`, `API_PATH_UPLOADS_BY_FILENAME`).
 
@@ -31,7 +31,7 @@ Several values that look like env vars are Fibe settings first:
 | `defaultModel` | `DEFAULT_MODEL` | Initial model; falls back to the first `modelOptions` entry. |
 | `piVersion` | `PI_VERSION` | Exact Pi package version. Unset uses `pi` from PATH. `PI_API_PROVIDER` selects the manual key upstream. `PI_TURN_TIMEOUT_MS` defaults to 1800000. |
 | `dataDir` | `DATA_DIR` | Base persistence dir, default `<cwd>/data`. |
-| `systemPrompt` | `SYSTEM_PROMPT` | Inline prompt content from `fibe.yml` or `FIBE_SETTINGS_JSON`; settings promotion exposes it to child processes. A bare process env value is not a direct API input. If absent, the API loads the bundled `dist/assets/SYSTEM_PROMPT.md`. |
+| `systemPrompt` | `SYSTEM_PROMPT` | Inline prompt content from `fibe.yml` or `FIBE_SETTINGS_JSON`; settings promotion exposes it to child processes. A bare process env value is not a direct API input. If absent, the API uses the embedded `assets/SYSTEM_PROMPT.md` (`internal/config/system_prompt.go`). |
 | `hostRoot` | `HOST_ROOT` | Host root, default `/opt/fibe`; the local playground CLI receives `<hostRoot>/playgrounds` as `HOST_ROOT`. |
 | `postInitScript` | `POST_INIT_SCRIPT` | Shell command run once after startup; state is exposed at `GET /api/init-status`. |
 | `websocketMaxConnections` | `WEBSOCKET_MAX_CONNECTIONS` | Maximum connected chat WebSockets before oldest-client eviction; default `5`. |
@@ -48,7 +48,7 @@ with their existing controls. The Agent does not launch extra workers.
 
 | Provider | Example | Behavior |
 | --- | --- | --- |
-| Claude Code | `{"Explore":"haiku","Plan":"sonnet"}` | Set the model on matching Agent and Task calls through the SDK pre-tool hook. Existing prompts and tool lists stay in place. |
+| Claude Code | `{"Explore":"haiku","Plan":"sonnet"}` | Set the model on matching Agent and Task calls through the Go Claude control bridge (`internal/providers/claude/wire.go`). Existing prompts and tool lists stay in place. |
 | Codex | `{"explorer":"gpt-5.4-mini","worker":"gpt-5.4"}` | Pass a private model-only TOML file as each role’s `config_file` to app-server and exec. This replaces any custom config file binding for that role. Use one configuration source per role. |
 | OpenCode | `{"explore":"openai/gpt-5.4-mini"}` | Merge sub-agent models into the native agent map. Use provider-qualified IDs. Built-in primary and internal roles are excluded. |
 
@@ -76,7 +76,7 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | --- | --- | --- | --- |
 | GET | `/api/health` | No | Health check. Returns `{ status: 'ok' }`. |
 | POST | `/api/auth/login` | No | Body `{ password? }`. Returns `{ success, message?, token? }` or `401`. |
-| GET | `/api/runtime-config` | No | Runtime chat config: avatar settings, provider label, Simplicate flag and lockChatModel boolean. |
+| GET | `/api/runtime-config` | No | Runtime chat config: avatar settings, provider label, `agentProvider`, `simplicate` (wire-only; retired from Chat UI), `lockChatModel`, `questionForms`, `fileCheckpoints`, `sessionActions`, `structuredOutput`, and `requestReplyLink`. |
 | GET | `/api/messages` | Bearer | Default conversation messages enriched with activity usage. |
 | GET | `/api/activities` | Bearer | Default conversation activity timeline. |
 | GET | `/api/activities/by-entry/:entryId` | Bearer | Activity containing a story entry id. |
@@ -96,6 +96,7 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | POST | `/api/playgrounds/upload?dir=...` | Bearer | Multipart playground upload. Returns `{ ok: true, path }`. |
 | POST | `/api/playgrounds/checkpoints` | Bearer | List, save, preview or restore [file checkpoints](#file-checkpoints) for one conversation and linked Repository. |
 | POST | `/api/playgrounds/git-stage` | Bearer | Body `{ files, confirm, repo? }`. Stage git files in the selected repo; `repo` is required when multiple repos are linked. |
+| POST | `/api/playgrounds/git-unstage` | Bearer | Body `{ files, confirm, repo? }`. Unstage git files in the selected repo; `repo` is required when multiple repos are linked. |
 | POST | `/api/playgrounds/git-commit` | Bearer | Body `{ message, confirm, repo? }`. Commit staged playground changes in the selected repo. |
 | POST | `/api/playgrounds/git-branch` | Bearer | Body `{ create, repo? }`. Create or inspect branch state in the selected repo. |
 | POST | `/api/playgrounds/git-push` | Bearer | Body `{ remote?, branch?, confirm, repo? }`. Push playground git changes from the selected repo. |
@@ -138,9 +139,12 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | PATCH | `/api/conversations/:id/queue/:turnId` | Bearer | Update a queued turn for one conversation. |
 | POST | `/api/conversations/:id/queue/reorder` | Bearer | Reorder one conversation's queue. |
 | GET | `/api/provider-traffic?conversationId=...` | Bearer | Raw provider traffic for the requested or default conversation. |
+| GET | `/api/provider-usage` | Bearer | Current provider quota/usage summary for the active provider. |
+| POST | `/api/provider-usage/refresh` | Bearer | Force-refresh provider quota/usage readings. |
 | GET | `/api/fibe-sync-settings` | Bearer | Current Fibe sync/raw-provider-capture settings. |
 | PATCH | `/api/fibe-sync-settings` | Bearer | Update Fibe sync settings. |
 | GET | `/api/init-status` | Bearer | Post-init script state. |
+| POST | `/api/init-status/retry` | Bearer | Retry a failed post-init script execution. |
 | GET | `/api/data-privacy/export` | Bearer | Export default conversation core data. |
 | DELETE | `/api/data-privacy` | Bearer | Delete default conversation data and clear in-memory stores. |
 | GET | `/api/agent-mode` | Bearer | Current agent mode display string. |
@@ -226,7 +230,7 @@ not execute a model turn. Clients should treat an absent capability on an older
 runtime as unadvertised support rather than guessing from the provider label.
 
 Schemas must have an object root (`type: "object"`) and use JSON Schema draft-07
-accepted by Ajv strict validation, including standard `ajv-formats` formats.
+validated strictly by `github.com/santhosh-tekuri/jsonschema/v6` (`internal/types/response_format.go`), including standard formats.
 Unknown keywords, malformed schemas, external `$ref` references, schemas larger
 than 64 KiB, and nesting beyond 32 levels are rejected. Local references are
 allowed. No type coercion, default insertion, or property removal occurs.
@@ -287,15 +291,15 @@ mode-trigger processing.
 
 `dataDir` defaults to `<cwd>/data`. The default conversation stores messages, activity, model and effort state, uploads, init status, and provider session markers under `<dataDir>/<FIBE_AGENT_ID or CONVERSATION_ID or default>`.
 
-Named conversations are indexed in `dataDir/conversations/index.json` and stored under `dataDir/conversations/<id>/`. Supported providers share the default workspace but keep session markers per conversation. `encryptionKey` enables AES-256-GCM for JSON written through `SequentialJsonWriter`.
+Named conversations are indexed in `dataDir/conversations/index.json` and stored under `dataDir/conversations/<id>/`. Supported providers share the default workspace but keep session markers per conversation. `encryptionKey` enables AES-256-GCM for persisted JSON stores (`internal/storage`).
 
 Uploads are conversation-scoped. `POST /api/uploads` and `GET /api/uploads/:filename` accept `conversationId`; omitted values target the default conversation.
 
-`PLAYGROUNDS_DIR` is the shared root for the file explorer, shells and CLI/MCP tools. Blank means `<dataDir>/<storage-id>/playground`, using the same sanitized storage id as other data (or `default`); an explicit or linked override wins, and relative values are resolved to an absolute path at startup before it is exported to provider and MCP child processes. The data directory must be writable by the runtime user; linking replaces the directory atomically, so its parent must be writable too. Fibe MCP entries (`FibeMcpDaemonService` persistent loopback Streamable HTTP daemon with stdio fallback) receive the path and Host variables explicitly, because MCP clients may filter inherited environment; other MCP servers are left intact.
+`PLAYGROUNDS_DIR` is the shared root for the file explorer, shells and CLI/MCP tools. Blank means `<dataDir>/<storage-id>/playground`, using the same sanitized storage id as other data (or `default`); an explicit or linked override wins, and relative values are resolved to an absolute path at startup before it is exported to provider and MCP child processes. The data directory must be writable by the runtime user; linking replaces the directory atomically, so its parent must be writable too. Fibe MCP entries (the Go MCP daemon supervisor in `internal/mcp/daemon.go`, running a persistent loopback Streamable HTTP daemon with stdio fallback) receive the path and Host variables explicitly, because MCP clients may filter inherited environment; other MCP servers are left intact.
 
 ## Local MCP tools
 
-Every provider that supports MCP receives a built-in stdio server, `fibe-local` (`local-mcp.server.ts`), next to the servers from `mcpConfig` (`MCP_CONFIG_JSON`). It forwards calls over loopback `POST /api/local-tool-call` to `LocalMcpService`, which emits WebSocket events to Chat.
+Every provider that supports MCP receives a built-in stdio server, `fibe-local` (`FIBE_LOCAL_MCP_SERVER=1`, `internal/mcp/stdio_server.go`), next to the servers from `mcpConfig` (`MCP_CONFIG_JSON`). It forwards calls over loopback `POST /api/local-tool-call` to `internal/mcp/local_service.go`, which emits WebSocket events to Chat.
 
 | Tool | Blocks the agent | Purpose |
 | --- | --- | --- |
@@ -350,10 +354,6 @@ The API writes one JSON object per line to stdout or stderr for filtering by lev
 | Env or setting | Description |
 | --- | --- |
 | `LOG_LEVEL` | `error`, `warn`, `info` (default), `log`, `debug`, `verbose` (case-insensitive). `info` and `log` are equivalent. |
-| `piVersion` | `PI_VERSION` | Exact Pi package version. Unset uses `pi` from PATH. `PI_API_PROVIDER` selects the manual key upstream. `PI_TURN_TIMEOUT_MS` defaults to 1800000. |
-| `dataDir` | Base directory for persistence. Configure via `fibe.yml` or `FIBE_SETTINGS_JSON`; it is promoted to `DATA_DIR` for child/runtime helpers. |
-| `postInitScript` | Optional shell script run once on first container load. Configure via Fibe settings. |
-| `hostRoot` | Base Host directory for Fibe local playground discovery. Configure via Fibe settings. |
 | `PLAYGROUNDS_DIR` | Active workspace path for file explorer, editor, uploads into playground, and terminal cwd. The Fibe CLI manages local playground linking; fibe-agent does not validate symlink targets itself. |
 
 ### Provider and frontend environment
@@ -496,7 +496,7 @@ workspace data. These events require no client action or approval.
 
 **Auth:** same `?token=<password>` behavior as `/ws`.
 
-Each connection spawns a dedicated `node-pty` shell session in `PLAYGROUNDS_DIR`. Multiple terminal sessions can run at once. Client messages are raw strings written to PTY stdin, except JSON resize messages:
+Each connection spawns a dedicated native Go PTY (`github.com/creack/pty`) shell session in `PLAYGROUNDS_DIR`. Multiple terminal sessions can run at once. Client messages are raw strings written to PTY stdin, except JSON resize messages:
 
 ```json
 { "type": "resize", "cols": 120, "rows": 40 }
@@ -547,7 +547,7 @@ an effect cannot prove what happened afterward: use a fresh generation rather th
 reusing such an old scope. There is no independent permanent delivery archive.
 Interrupted provider operations remain uncertain and require review.
 
-Scheduled delivery requires an upgraded runtime supporting this handshake. Rails
+Scheduled delivery requires an upgraded runtime supporting this handshake. The control plane
 defers legacy runtimes with an explicit error instead of sending an unsafe retry.
 
 
