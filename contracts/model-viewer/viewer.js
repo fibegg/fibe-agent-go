@@ -125,7 +125,7 @@ async function show(buffer) {
     cancel.hidden = false;
     cancel.focus({preventScroll:true});
     try {
-      const file = await capture(kind, {renderer, camera, scene, controls, stage, progress, signal});
+      const file = await capture(kind, {renderer, camera, scene, controls, stage, progress, signal, native: !!input});
       cancel.hidden = true;
       label.textContent = 'Saving…';
       await save(file, !!input, signal);

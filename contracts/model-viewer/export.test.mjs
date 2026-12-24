@@ -68,3 +68,49 @@ test('sandbox exports the selected view and two turntables without network acces
   assert.deepEqual((await save('picture')).bytes, picture.bytes);
   assert.deepEqual(requests, []);
 });
+
+// Exercise the generated Apple page with WebCodecs unavailable and no file download.
+test('Apple streams a bounded movie, cancels after a rejected frame and can retry', {timeout: 150000}, async t => {
+  const browser = await chromium.launch({channel: process.env.CHROME_CHANNEL, args:['--enable-unsafe-swiftshader']});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport:{width:480,height:240}});
+  const template = await readFile(new URL('../../apps/chat/src/app/chat/ModelPreview.html', import.meta.url), 'utf8');
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'VideoEncoder', {value:undefined});
+    let reject = true, remaining = 0;
+    window.events = [];
+    window.webkit = {messageHandlers:{fibeVideo:{async postMessage(message) {
+      if (message.startsWith('begin:') || ['cancel','finish'].includes(message)) {
+        events.push(message);
+        remaining = 0;
+      } else if (message.startsWith('png:')) {
+        if (remaining) throw Error('Incomplete frame');
+        remaining = Number(message.slice(4));
+        if (!(remaining > 0 && remaining <= 4194304)) throw Error('Invalid size');
+      } else {
+        const chunk = atob(message);
+        if (!remaining || chunk.length !== Math.min(49152, remaining)) throw Error('Invalid chunk');
+        remaining -= chunk.length;
+        if (!remaining) {
+          events.push('frame');
+          if (reject) {
+            reject = false;
+            throw Error('Encoder failed');
+          }
+        }
+      }
+      return 'ok';
+    }}}};
+  });
+  await page.setContent(template.replace('__FIBE_MODEL__', triangle().toString('base64')));
+  const exportVideo = async () => {
+    await page.locator('#export').click();
+    await page.locator('[data-kind="video"]').click();
+    await page.locator('#meter').waitFor({state:'hidden',timeout:60000});
+    return page.evaluate(() => events.splice(0));
+  };
+  const failed = await exportVideo();
+  assert.match(failed[0], /^begin:960:\d+$/);
+  assert.deepEqual(failed.slice(1), ['frame', 'cancel']);
+  assert.deepEqual(await exportVideo(), [failed[0], ...Array(144).fill('frame'), 'finish']);
+});

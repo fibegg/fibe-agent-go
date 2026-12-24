@@ -77,6 +77,41 @@ async function mp4Writer(width, height) {
   };
 }
 
+// Catalyst may expose neither WebCodecs nor canvas WebP. Stream one lossless
+// frame at a time to the app and leave the completed MP4 on the native side.
+const nativeMovie = Symbol('native movie');
+async function appleMovie(bridge, width, height, encode, signal) {
+  const post = async message => {
+    if (await bridge.postMessage(message) !== 'ok') throw Error('Export refused');
+  };
+  try {
+    await post(`begin:${width}:${height}`);
+    return await encode({
+      fps: 24,
+      async write(ctx) {
+        // Canvas can supply base64 directly. Avoid a JS byte-by-byte copy of
+        // every frame and keep the same 48 KiB decoded chunk limit as save().
+        const url = ctx.canvas.toDataURL('image/png');
+        const prefix = 'data:image/png;base64,';
+        if (!url.startsWith(prefix)) throw Error('Missing frame');
+        const padding = url.endsWith('==') ? 2 : url.endsWith('=') ? 1 : 0;
+        await post('png:' + ((url.length - prefix.length) * 3 / 4 - padding));
+        for (let i = prefix.length; i < url.length; i += 65536) {
+          signal.throwIfAborted();
+          await post(url.slice(i, i + 65536));
+        }
+      },
+      finish() {
+        signal.throwIfAborted();
+        return nativeMovie;
+      },
+    });
+  } catch (error) {
+    await post('cancel');
+    throw error;
+  }
+}
+
 // A browser without an AVC encoder can still supply an intra-coded VP8 frame
 // through its WebP encoder. Mux the frames at fixed timestamps, independent of GPU speed.
 function webmWriter(width, height) {
@@ -108,7 +143,7 @@ function webmWriter(width, height) {
   };
 }
 
-export async function capture(kind, {renderer, camera, scene, controls, stage, progress, signal}) {
+export async function capture(kind, {renderer, camera, scene, controls, stage, progress, signal, native}) {
   const picture = kind === 'picture';
   const animation = kind === 'gif';
   const {clientWidth: w, clientHeight: h} = stage;
@@ -163,6 +198,8 @@ export async function capture(kind, {renderer, camera, scene, controls, stage, p
       signal.throwIfAborted();
       console.warn('MP4 encoding unavailable', error);
     }
+    const bridge = native && globalThis.webkit?.messageHandlers?.fibeVideo;
+    if (bridge) return await appleMovie(bridge, width, height, encode, signal);
     return await encode(webmWriter(width, height));
   } finally {
     renderer.setDrawingBufferSize(w, h, ratio);
@@ -191,6 +228,11 @@ function send(message) {
 }
 
 export async function save(blob, native, signal) {
+  if (native && blob === nativeMovie) {
+    const bridge = globalThis.webkit.messageHandlers.fibeVideo;
+    await bridge.postMessage(signal.aborted ? 'cancel' : 'finish');
+    return;
+  }
   const ext = {'image/png':'png', 'image/gif':'gif', 'video/mp4':'mp4', 'video/webm':'webm'}[blob.type];
   if (!ext || !blob.size || blob.size > limit) throw Error('Invalid export');
   signal.throwIfAborted();
