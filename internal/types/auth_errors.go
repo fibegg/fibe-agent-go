@@ -46,6 +46,7 @@ var (
 	quotaRes = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\b(?:RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|TerminalQuotaError)\b`),
 		regexp.MustCompile(`(?i)\b(?:insufficient_quota|exceeded your current quota)\b`),
+		regexp.MustCompile(`(?i)\b(?:credit_balance_exhausted|no credits remaining|out of credits|insufficient credits)\b`),
 		regexp.MustCompile(`(?i)\bquota (?:exceeded|will reset)\b`),
 		regexp.MustCompile(`(?i)\bexhausted your (?:daily quota|capacity)\b`),
 		regexp.MustCompile(`(?i)\bquota/rate limit exhausted\b`),

@@ -39,6 +39,14 @@ func TestProviderFailureClassification(t *testing.T) {
 	require.NotNil(t, quota)
 	assert.Equal(t, "quota", quota.Kind)
 
+	creditQuota := DetectProviderFailure(`timestamp=2026-12-24T14:28:18.000Z level=ERROR run=b75e2106 message="stream error" providerID=openai modelID=gpt-4o-mini error.error="AI_APICallError: You have no credits remaining. Add credits to continue."`)
+	require.NotNil(t, creditQuota)
+	assert.Equal(t, "quota", creditQuota.Kind)
+
+	creditCode := DetectProviderFailure(`{"error":{"type":"insufficient_quota","code":"credit_balance_exhausted"}}`)
+	require.NotNil(t, creditCode)
+	assert.Equal(t, "quota", creditCode.Kind)
+
 	missing := DetectProviderFailure("No conversation found with session ID: 123")
 	require.NotNil(t, missing)
 	assert.Equal(t, "missing_session", missing.Kind)

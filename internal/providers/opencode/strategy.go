@@ -822,7 +822,8 @@ type openCodeEventProps struct {
 	Part      json.RawMessage `json:"part"`
 	Info      json.RawMessage `json:"info"`
 	Status    *struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
+		Message string `json:"message"`
 	} `json:"status"`
 	Error any `json:"error"`
 }
@@ -2744,7 +2745,17 @@ func (s *OpencodeStrategy) handleAppServerOutput(state *openCodeEventState, out 
 	buf := state.processOutputBuffer
 	state.mu.Unlock()
 
-	failure := types.DetectProviderFailure(buf)
+	evalBuf := buf
+	if idx := strings.LastIndexByte(buf, '\n'); idx >= 0 {
+		evalBuf = buf[:idx+1]
+	} else if f := types.DetectProviderFailure(buf); f != nil && f.Kind == "provider_error" {
+		// Wait for the rest of a split log line before classifying as generic provider_error,
+		// because structured error details (e.g. error.error="AI_APICallError: You have no credits remaining...")
+		// can follow message="stream error" later on the same line.
+		return
+	}
+
+	failure := types.DetectProviderFailure(evalBuf)
 	if failure == nil {
 		return
 	}
@@ -2756,7 +2767,7 @@ func (s *OpencodeStrategy) handleAppServerOutput(state *openCodeEventState, out 
 		return
 	}
 	s.logAppServerPhase(state, "provider_failure", fmt.Sprintf("stream=%s kind=%s reason=%s", out.Stream, failure.Kind, provider.SanitizeLogValue(failure.Reason)))
-	s.failAppServerTurn(state, s.withAppServerErrorExcerpt(msg, buf))
+	s.failAppServerTurn(state, s.withAppServerErrorExcerpt(msg, evalBuf))
 }
 
 func (s *OpencodeStrategy) appServerErrorExcerpt(output string) string {
@@ -3152,8 +3163,24 @@ func (s *OpencodeStrategy) handleOpenCodeEvent(state *openCodeEventState, data s
 		}
 
 	case "session.status":
-		if props.Status != nil && props.Status.Type == "idle" {
-			s.handleOpenCodeSessionIdle(state, props.SessionID)
+		if props.Status != nil {
+			switch props.Status.Type {
+			case "idle":
+				s.handleOpenCodeSessionIdle(state, props.SessionID)
+			case "retry":
+				if msgText := strings.TrimSpace(props.Status.Message); msgText != "" {
+					state.mu.Lock()
+					match := props.SessionID == state.sessionID && state.messagePostStarted
+					state.mu.Unlock()
+					if match {
+						if failure := types.DetectProviderFailure(msgText); failure != nil &&
+							(failure.Kind == "quota" || failure.Kind == "auth" || failure.Kind == "missing_credentials" || failure.Kind == "model_not_found") {
+							msg := s.failAppServerProviderError(state, msgText)
+							s.emitChunk(state, "⚠️ "+msg)
+						}
+					}
+				}
+			}
 		}
 
 	case "session.idle":

@@ -410,6 +410,17 @@ func runFakeOpencodeServe(args []string) {
 				return
 			}
 
+			if fakeRespMode == "provider-log-credits-exhausted" {
+				if isPromptAsync {
+					w.WriteHeader(204)
+				}
+				// Split across two writes to verify partial stream-error lines wait for the full line.
+				_, _ = fmt.Fprint(os.Stderr, `timestamp=2026-12-24T14:28:18.000Z level=ERROR run=b75e2106 message="stream error" providerID=openai modelID=gpt-4o-mini `)
+				time.Sleep(15 * time.Millisecond)
+				_, _ = fmt.Fprintln(os.Stderr, `error.error="AI_APICallError: You have no credits remaining. Add credits to continue."`)
+				return
+			}
+
 			if fakeRespMode == "plain-provider-error" {
 				if isPromptAsync {
 					w.WriteHeader(204)
@@ -1074,6 +1085,13 @@ func TestOpencodeAppServerLifecycleReuseRestartInterruptAndFiltering(t *testing.
 	require.Contains(t, err.Error(), "OpenCode provider quota/rate limit exhausted")
 	require.NotContains(t, err.Error(), "prompt-body-that-must-not-leak")
 	require.NotContains(t, err.Error(), "sk-test-secret")
+
+	t.Setenv("OPENCODE_FAKE_MESSAGE_RESPONSE", "provider-log-credits-exhausted")
+	sCredits := NewOpencodeStrategy(provider.StaticDataDirProvider{DataDir: filepath.Join(home, "credits-conv")}, nil, nil)
+	defer sCredits.Shutdown()
+	err = sCredits.ExecutePromptStreaming(ctx, "hello", "openai/gpt-4o-mini", func(string) {}, nil, "", nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "OpenCode provider quota/rate limit exhausted")
 
 	t.Setenv("OPENCODE_FAKE_MESSAGE_RESPONSE", "plain-provider-error")
 	t.Setenv("ANTHROPIC_API_KEY", "configured-opaque-value")
