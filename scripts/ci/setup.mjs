@@ -4,7 +4,7 @@ import { captureText, cpuCount, run } from './lib.mjs';
 const packageManager = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url))).packageManager;
 if (!/^bun@\d+\.\d+\.\d+$/.test(packageManager)) throw new Error('Pin the Bun package manager to an exact version');
 const bunVersion = packageManager.slice(4);
-const goVersion = '1.26.2';
+const goVersion = '1.27.5';
 
 process.env.DEBIAN_FRONTEND = 'noninteractive';
 process.env.PATH = `/opt/fibe-ci-tools/go/bin:/opt/fibe-ci-tools/node_modules/.bin:${process.env.PATH}`;

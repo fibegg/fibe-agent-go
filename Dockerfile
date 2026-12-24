@@ -127,7 +127,8 @@ COPY --link --from=docker-tools /usr/local/libexec/docker/cli-plugins/ /usr/loca
 ENV COREPACK_HOME=/usr/local/share/corepack
 RUN npm install -g corepack@0.37.0 \
     && corepack enable pnpm \
-    && corepack prepare pnpm@12.30.1 --activate \
+    && corepack prepare pnpm@10.34.10 --activate \
+    && pnpm --version \
     && chown -R node:node /usr/local/share/corepack
 
 # The apt repository retains only its current version. Use immutable release
