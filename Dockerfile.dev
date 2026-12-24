@@ -136,12 +136,20 @@ RUN --mount=type=cache,target=/root/.npm \
 
 COPY --from=gitea-mcp /go/bin/gitea-mcp /usr/local/bin/gitea-mcp
 
+COPY scripts/default-mcp/package.json scripts/default-mcp/package-lock.json /usr/local/lib/fibe/default-mcp/
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefix /usr/local/lib/fibe/default-mcp --omit=dev --ignore-scripts --no-audit --no-fund && \
+    for server in context7-mcp playwright-mcp; do \
+        ln -s "/usr/local/lib/fibe/default-mcp/node_modules/.bin/$server" "/usr/local/bin/$server" && \
+        test -x "/usr/local/bin/$server" || exit 1; \
+    done
+
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/* && \
-    DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.0-alpha-2026-12-10 install-deps chromium && \
+    DEBIAN_FRONTEND=noninteractive /usr/local/lib/fibe/default-mcp/node_modules/.bin/playwright install-deps chromium && \
     if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
-        DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.0-alpha-2026-12-10 install chrome; \
+        DEBIAN_FRONTEND=noninteractive /usr/local/lib/fibe/default-mcp/node_modules/.bin/playwright install chrome; \
     else \
         apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium && \
         mkdir -p /opt/google/chrome && \
@@ -188,8 +196,8 @@ RUN mkdir -p /app/data /app/playground /home/node/.cache \
 
 RUN git config --system --add safe.directory "*"
 
-RUN --mount=type=cache,target=/root/.npm \
-    PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright npx -y playwright@1.66.0-alpha-2026-12-10 install chromium && \
+RUN PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright \
+        /usr/local/lib/fibe/default-mcp/node_modules/.bin/playwright install chromium && \
     chmod -R a+rX /usr/local/share/ms-playwright
 
 USER node
@@ -220,14 +228,6 @@ RUN --mount=type=cache,target=/root/.cache/uv set -eu; \
     fi
 
 RUN ln -s /usr/bin/vim.tiny /usr/local/bin/vim
-
-COPY scripts/default-mcp/package.json scripts/default-mcp/package-lock.json /usr/local/lib/fibe/default-mcp/
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --prefix /usr/local/lib/fibe/default-mcp --omit=dev --ignore-scripts --no-audit --no-fund && \
-    for server in context7-mcp playwright-mcp; do \
-        ln -s "/usr/local/lib/fibe/default-mcp/node_modules/.bin/$server" "/usr/local/bin/$server" && \
-        test -x "/usr/local/bin/$server" || exit 1; \
-    done
 ENV FIBE_DEFAULT_MCP_BIN_DIR=/usr/local/bin
 
 FROM runtime-packages AS runtime-cli-0

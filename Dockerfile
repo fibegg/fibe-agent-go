@@ -175,14 +175,25 @@ WORKDIR /app
 RUN --mount=type=cache,target=/root/.npm \
     npm install -g node-gyp@13.2.0 mcp-remote@0.19.1
 
+# Install the default npm MCP servers from the runtime lockfile before Playwright
+# browser setup so bundled Chromium always matches @playwright/mcp's exact Playwright build.
+COPY --link scripts/default-mcp/package.json scripts/default-mcp/package-lock.json /usr/local/lib/fibe/default-mcp/
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefix /usr/local/lib/fibe/default-mcp --omit=dev --ignore-scripts --no-audit --no-fund && \
+    for server in context7-mcp playwright-mcp; do \
+        ln -s "/usr/local/lib/fibe/default-mcp/node_modules/.bin/$server" "/usr/local/bin/$server" && \
+        test -x "/usr/local/bin/$server" || exit 1; \
+    done
+ENV FIBE_DEFAULT_MCP_BIN_DIR=/usr/local/bin
+
 # System libraries and Chrome channel required by Playwright. Install this as
 # root at build time so non-root agent sessions do not try to elevate later.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/* && \
-    DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.1 install-deps chromium && \
+    DEBIAN_FRONTEND=noninteractive /usr/local/lib/fibe/default-mcp/node_modules/.bin/playwright install-deps chromium && \
     if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
-        DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.1 install chrome; \
+        DEBIAN_FRONTEND=noninteractive /usr/local/lib/fibe/default-mcp/node_modules/.bin/playwright install chrome; \
     else \
         apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium && \
         mkdir -p /opt/google/chrome && \
@@ -216,8 +227,8 @@ RUN mkdir -p /app/data /app/playground /home/node/.cache \
 RUN git config --system --add safe.directory "*"
 
 # Keep bundled Chromium outside the Agent's /home/node volume.
-RUN --mount=type=cache,target=/root/.npm \
-    PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright npx -y playwright@1.66.1 install chromium && \
+RUN PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright \
+        /usr/local/lib/fibe/default-mcp/node_modules/.bin/playwright install chromium && \
     chmod -R a+rX /usr/local/share/ms-playwright
 
 USER node
@@ -242,16 +253,6 @@ RUN chmod +x /usr/local/bin/install-fibe.sh
 
 # vim-tiny exposes vi/vim.tiny; EDITOR=vim also needs the usual command name.
 RUN ln -s /usr/bin/vim.tiny /usr/local/bin/vim
-
-# Install the default npm MCP servers from the runtime lockfile.
-COPY --link scripts/default-mcp/package.json scripts/default-mcp/package-lock.json /usr/local/lib/fibe/default-mcp/
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --prefix /usr/local/lib/fibe/default-mcp --omit=dev --ignore-scripts --no-audit --no-fund && \
-    for server in context7-mcp playwright-mcp; do \
-        ln -s "/usr/local/lib/fibe/default-mcp/node_modules/.bin/$server" "/usr/local/bin/$server" && \
-        test -x "/usr/local/bin/$server" || exit 1; \
-    done
-ENV FIBE_DEFAULT_MCP_BIN_DIR=/usr/local/bin
 
 FROM runtime-packages AS runtime-cli-0
 ARG FIBE_CLI_VERSION
