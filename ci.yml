@@ -71,7 +71,7 @@ x-required-ci-env: &required-ci-env
   GH_TOKEN:
 
 x-common-build: &common-build
-  image: docker:29.10.1-cli
+  image: docker:29.10.2-cli
   working_dir: /app
   volumes:
     - ./:/app
@@ -156,7 +156,7 @@ services:
     command: ["node", "/app/scripts/ci/ci-step.mjs", "node", "/app/scripts/ci/test.mjs"]
 
   ci-scan:
-    image: aquasec/trivy:0.69.3
+    image: aquasec/trivy:0.77.0
     working_dir: /app
     depends_on:
       ci-setup:

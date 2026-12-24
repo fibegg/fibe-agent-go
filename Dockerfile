@@ -3,7 +3,7 @@
 ARG FIBE_CANDIDATE_BUILD=0
 ARG FIBE_CLI_VERSION
 
-FROM docker:29.10.1-cli AS docker-tools
+FROM docker:29.10.2-cli AS docker-tools
 
 FROM node:24-slim AS cli-base
 
@@ -29,7 +29,7 @@ RUN mkdir -p /usr/local/share/cursor-agent
 
 RUN find /usr/local/lib/node_modules -type f -name "*.map" -delete 2>/dev/null || true
 
-FROM golang:1.27.1-alpine AS go-builder
+FROM golang:1.27.5-alpine AS go-builder
 
 ARG TARGETARCH
 
@@ -48,7 +48,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     /usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /out/fibe-agent ./cmd/fibe-agent
 
 FROM node:24-slim AS builder
-COPY --link --from=oven/bun:1.4.2-slim /usr/local/bin/bun /usr/local/bin/bun
+COPY --link --from=oven/bun:1.5.0-slim /usr/local/bin/bun /usr/local/bin/bun
 
 ARG BUILDKIT_INLINE_CACHE=1
 ARG NPM_CONFIG_JOBS
@@ -81,9 +81,9 @@ RUN --mount=type=cache,target=/app/.nx/cache \
 
 COPY --link --from=go-builder /out/fibe-agent /app/fibe-agent
 
-FROM golang:1.27.1-alpine AS gitea-mcp
+FROM golang:1.27.5-alpine AS gitea-mcp
 
-ARG GITEA_MCP_VERSION=1.8.0
+ARG GITEA_MCP_VERSION=1.14.0
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
@@ -92,7 +92,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM node:24-slim AS runtime-packages
 
 ARG BUILDKIT_INLINE_CACHE=1
-ARG GITHUB_MCP_VERSION=1.12.2
+ARG GITHUB_MCP_VERSION=2.4.2
 ARG NPM_CONFIG_JOBS
 
 RUN rm -f /etc/apt/apt.conf.d/docker-clean && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
@@ -125,9 +125,9 @@ COPY --link --from=docker-tools /usr/local/bin/docker /usr/local/bin/docker
 COPY --link --from=docker-tools /usr/local/libexec/docker/cli-plugins/ /usr/local/lib/docker/cli-plugins/
 
 ENV COREPACK_HOME=/usr/local/share/corepack
-RUN npm install -g corepack@0.34.5 \
+RUN npm install -g corepack@0.37.0 \
     && corepack enable pnpm \
-    && corepack prepare pnpm@10.18.3 --activate \
+    && corepack prepare pnpm@12.30.1 --activate \
     && chown -R node:node /usr/local/share/corepack
 
 # The apt repository retains only its current version. Use immutable release
@@ -135,13 +135,13 @@ RUN npm install -g corepack@0.34.5 \
 COPY scripts/github-release.sh /usr/local/bin/github-release.sh
 RUN --mount=type=secret,id=gh_token,required=true set -eu; \
     case "$(dpkg --print-architecture)" in \
-      amd64) GH_ARCH=amd64; GH_SHA256=bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386 ;; \
-      arm64) GH_ARCH=arm64; GH_SHA256=7862c86c72f43df3a2d93ddde6f473285b4e2af61b494849846827e513ef6484 ;; \
+      amd64) GH_ARCH=amd64; GH_SHA256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e ;; \
+      arm64) GH_ARCH=arm64; GH_SHA256=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 ;; \
       *) echo "Unsupported GitHub CLI architecture" >&2; exit 1 ;; \
     esac; \
-    github-release.sh --asset cli/cli v2.102.0 "gh_2.102.0_linux_${GH_ARCH}.tar.gz" /tmp/gh.tar.gz; \
+    github-release.sh --asset cli/cli v2.108.0 "gh_2.108.0_linux_${GH_ARCH}.tar.gz" /tmp/gh.tar.gz; \
     printf '%s  /tmp/gh.tar.gz\n' "$GH_SHA256" | sha256sum --check --strict -; \
-    tar -xzf /tmp/gh.tar.gz --strip-components=2 -C /usr/local/bin "gh_2.102.0_linux_${GH_ARCH}/bin/gh"; \
+    tar -xzf /tmp/gh.tar.gz --strip-components=2 -C /usr/local/bin "gh_2.108.0_linux_${GH_ARCH}/bin/gh"; \
     rm /tmp/gh.tar.gz; \
     gh --version
 
@@ -161,27 +161,27 @@ RUN --mount=type=secret,id=gh_token,required=true ARCH=$(uname -m) && \
 
 COPY --link --from=gitea-mcp /go/bin/gitea-mcp /usr/local/bin/gitea-mcp
 
-COPY --link --from=ghcr.io/astral-sh/uv:0.12.21 /uv /uvx /usr/local/bin/
+COPY --link --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /usr/local/bin/
 
 ENV DENO_INSTALL=/usr/local
 RUN --mount=type=secret,id=gh_token,required=true set -eu; \
-    github-release.sh --asset denoland/deno v2.9.7 "deno-$(uname -m)-unknown-linux-gnu.zip" /tmp/deno.zip; \
+    github-release.sh --asset denoland/deno v2.9.10 "deno-$(uname -m)-unknown-linux-gnu.zip" /tmp/deno.zip; \
     unzip -oq /tmp/deno.zip -d /usr/local/bin; rm /tmp/deno.zip; deno --version
 
 WORKDIR /app
 
 # Global developer CLI helpers (zero /app/node_modules runtime overhead).
 RUN --mount=type=cache,target=/root/.npm \
-    npm install -g node-gyp@13.0.2 mcp-remote@0.14.3
+    npm install -g node-gyp@13.2.0 mcp-remote@0.19.1
 
 # System libraries and Chrome channel required by Playwright. Install this as
 # root at build time so non-root agent sessions do not try to elevate later.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/* && \
-    DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.0-alpha-2026-12-10 install-deps chromium && \
+    DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.1 install-deps chromium && \
     if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
-        DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.0-alpha-2026-12-10 install chrome; \
+        DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.1 install chrome; \
     else \
         apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium && \
         mkdir -p /opt/google/chrome && \
@@ -216,7 +216,7 @@ RUN git config --system --add safe.directory "*"
 
 # Keep bundled Chromium outside the Agent's /home/node volume.
 RUN --mount=type=cache,target=/root/.npm \
-    PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright npx -y playwright@1.66.0-alpha-2026-12-10 install chromium && \
+    PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright npx -y playwright@1.66.1 install chromium && \
     chmod -R a+rX /usr/local/share/ms-playwright
 
 USER node
@@ -295,7 +295,7 @@ LABEL gg.fibe.cli.version=$FIBE_CLI_VERSION \
 
 FROM runtime-cli-${FIBE_CANDIDATE_BUILD} AS runtime-base
 
-COPY --link --from=oven/bun:1.4.2-slim /usr/local/bin/bun /usr/local/bin/bun
+COPY --link --from=oven/bun:1.5.0-slim /usr/local/bin/bun /usr/local/bin/bun
 
 FROM runtime-base
 

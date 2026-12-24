@@ -772,7 +772,7 @@ export function ChatPage() {
   );
 
   const agentIsStreaming = state === CHAT_STATES.AWAITING_RESPONSE;
-  const latestActivity = sessionActivity.at(-1);
+  const latestActivity = sessionActivity[sessionActivity.length - 1];
   const workingElapsedMs =
     agentIsStreaming && workingStartedAt !== null
       ? Math.max(0, workingNow - workingStartedAt)
