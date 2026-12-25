@@ -111,3 +111,28 @@ func TestProviderTrafficStoreForgetsAnErasedConversation(t *testing.T) {
 	require.NoError(t, store.Flush())
 	require.NoFileExists(t, filepath.Join(dir, "raw-providers.json"))
 }
+
+func TestProviderTrafficStoreKeepsNothingForAMissingConversation(t *testing.T) {
+	dir := t.TempDir()
+	exists := map[string]bool{"default": true, "gone": true}
+	var synced []string
+	store := NewProviderTrafficStore(StoreOptions{
+		DefaultDataDir:     dir,
+		DataDirFor:         func(id string) string { return filepath.Join(dir, id) },
+		ConversationExists: func(id string) bool { return exists[id] },
+		OnSyncRawProviders: func(_ func() string, id string) { synced = append(synced, id) },
+		WriteDebounce:      time.Hour,
+	})
+	defer func() { _ = store.Close() }()
+
+	exists["gone"] = false
+	store.Forget("gone")
+	// The process of the deleted conversation sends one more request.
+	late := sampleRecord("late", ProviderAnthropic)
+	late.Timestamp = time.Now().Add(time.Minute).UTC().Format(timestampLayout)
+	store.Append(late, "gone")
+	store.Append(late, "")
+	require.NoError(t, store.Flush())
+	require.Equal(t, []string{"default"}, synced)
+	require.NoDirExists(t, filepath.Join(dir, "gone"))
+}

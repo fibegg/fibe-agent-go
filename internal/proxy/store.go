@@ -24,6 +24,7 @@ const (
 type StoreOptions struct {
 	DefaultDataDir            string
 	DataDirFor                func(conversationID string) string
+	ConversationExists        func(conversationID string) bool // nil means always
 	EncryptionKey             string
 	OnSyncRawProviders        func(getContent func() string, conversationID string)
 	MaxRecordsPerConversation int
@@ -68,6 +69,10 @@ func NewProviderTrafficStore(opts StoreOptions) *ProviderTrafficStore {
 // and triggers raw-provider sync if configured.
 func (s *ProviderTrafficStore) Append(record CapturedProviderRequest, conversationID string) {
 	id := normalizeConversationID(conversationID)
+	// A provider process can outlive its conversation for a moment. Its traffic must not create the conversation again.
+	if s.opts.ConversationExists != nil && !s.opts.ConversationExists(id) {
+		return
+	}
 
 	s.mu.Lock()
 	// An exchange that began before the erase belongs to the erased history.
