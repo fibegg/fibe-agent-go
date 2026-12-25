@@ -56,7 +56,7 @@ func TestTrafficRecorderSimpleCaptureAndRedaction(t *testing.T) {
 			"Authorization: Bearer sk-secret\r\n" +
 			"X-Api-Key: secret-key\r\n" +
 			"Cookie: session=topsecret\r\n" +
-			"Content-Length: 34\r\n\r\n" +
+			"Content-Length: 36\r\n\r\n" +
 			`{"model":"claude-sonnet-4-20250514"}`,
 	))
 	rec.FeedResponse([]byte(
@@ -245,14 +245,32 @@ func TestTrafficRecorderRedactsEveryRequestOfAReusedConnection(t *testing.T) {
 	}
 	require.NotEqual(t, records[0].ID, records[1].ID)
 
-	// Pipelined requests are dropped, never stored as body text.
+	// Pipelined requests are dropped, never stored as body text, wherever the reads split them.
+	pipelined := string(request("/first", "sk-first")) + string(request("/second", "sk-second"))
+	for split := 1; split < len(pipelined); split++ {
+		records = nil
+		rec = NewTrafficRecorder("api.anthropic.com", 443, func(r CapturedProviderRequest) {
+			records = append(records, r)
+		})
+		rec.FeedRequest([]byte(pipelined[:split]))
+		rec.FeedRequest([]byte(pipelined[split:]))
+		rec.FeedRequest(request("/third", "sk-third"))
+		rec.End("")
+		require.Len(t, records, 1)
+		require.Equal(t, "https://api.anthropic.com/first", records[0].Request.URL)
+		require.Equal(t, "{}", *records[0].Request.Body)
+	}
+
+	// Frames after a protocol switch stay with the request that opened it.
 	records = nil
-	rec = NewTrafficRecorder("api.anthropic.com", 443, func(r CapturedProviderRequest) {
+	rec = NewTrafficRecorder("api.openai.com", 443, func(r CapturedProviderRequest) {
 		records = append(records, r)
 	})
-	rec.FeedRequest(append(request("/first", "sk-first"), request("/second", "sk-second")...))
-	rec.FeedRequest(request("/third", "sk-third"))
+	rec.FeedRequest([]byte("GET /v1/realtime HTTP/1.1\r\nUpgrade: websocket\r\n\r\n"))
+	rec.FeedResponse([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"))
+	rec.FeedRequest([]byte("frame one "))
+	rec.FeedRequest([]byte("frame two"))
 	rec.End("")
 	require.Len(t, records, 1)
-	require.Equal(t, "{}", *records[0].Request.Body)
+	require.Equal(t, "frame one frame two", *records[0].Request.Body)
 }

@@ -22,8 +22,6 @@ const maxHeaderBufferBytes = 1024 * 1024 // 1 MiB safety cap on raw HTTP headers
 
 var httpStatusLineRe = regexp.MustCompile(`^HTTP/\d\.\d\s+(\d+)\s*(.*)`)
 
-var httpRequestLineRe = regexp.MustCompile(`^(?:\r\n)*[A-Z]{3,10} [^\r\n]* HTTP/1\.\d\r\n`)
-
 // RecorderOptions configures TrafficRecorder body size limits and redaction.
 type RecorderOptions struct {
 	MaxBodySize  int
@@ -69,9 +67,9 @@ type TrafficRecorder struct {
 	reqBody          bytes.Buffer
 	reqBodyTruncated bool
 	reqBodyBytesRead int
-	reqLength        int // declared Content-Length
-	reqRawBytes      int // body bytes received as sent
-	reqDropping      bool
+	reqLength        int  // declared Content-Length
+	reqRawBytes      int  // body bytes received as sent
+	reqDropping      bool // requests are pipelined, so the rest is not recorded
 	reqChunked       bool
 	reqChunkState    chunkParseState
 
@@ -139,16 +137,15 @@ func (r *TrafficRecorder) FeedRequest(data []byte) {
 	// Bytes after a complete, answered request start the next one on a reused
 	// connection. A 101 switches protocols, so nothing follows as HTTP there.
 	if r.reqHeadersDone && r.requestComplete() && r.resStatusCode != 101 {
-		if r.resHeadersDone {
-			record := r.buildRecordLocked()
-			finished = &record
-			r.startNextExchangeLocked()
-		} else if httpRequestLineRe.Match(data) {
-			// Pipelined: its headers must not become part of this body.
-			r.reqDropping = true
+		data = bytes.TrimLeft(data, "\r\n")
+		if len(data) == 0 || !r.resHeadersDone {
+			r.reqDropping = len(data) > 0
 			r.mu.Unlock()
 			return
 		}
+		record := r.buildRecordLocked()
+		finished = &record
+		r.startNextExchangeLocked()
 	}
 	r.bytesSent += int64(len(data))
 	r.feedRequestLocked(data)
@@ -162,7 +159,6 @@ func (r *TrafficRecorder) FeedRequest(data []byte) {
 
 func (r *TrafficRecorder) feedRequestLocked(data []byte) {
 	if r.reqHeadersDone {
-		r.reqRawBytes += len(data)
 		r.appendReqBody(data)
 		return
 	}
@@ -184,12 +180,7 @@ func (r *TrafficRecorder) feedRequestLocked(data []byte) {
 	r.reqHeaderBuf.Reset()
 	r.parseRequestHeaders(headerSection)
 	r.reqHeadersDone = true
-	if !r.reqChunked && len(bodyStart) > r.reqLength && httpRequestLineRe.Match(bodyStart[r.reqLength:]) {
-		bodyStart = bodyStart[:r.reqLength]
-		r.reqDropping = true
-	}
 	if len(bodyStart) > 0 {
-		r.reqRawBytes += len(bodyStart)
 		r.appendReqBody(bodyStart)
 	}
 }
@@ -381,6 +372,13 @@ func (r *TrafficRecorder) parseResponseHeaders(raw string) {
 }
 
 func (r *TrafficRecorder) appendReqBody(data []byte) {
+	// Only the declared length is body. The headers of a request that follows
+	// at once must not be stored as text.
+	if rest := r.reqLength - r.reqRawBytes; !r.reqChunked && r.resStatusCode != 101 && len(data) > rest {
+		r.reqDropping = len(bytes.TrimLeft(data[rest:], "\r\n")) > 0
+		data = data[:rest]
+	}
+	r.reqRawBytes += len(data)
 	chunk := data
 	if r.reqChunked {
 		// Framing is followed past truncation to find where the request ends.
