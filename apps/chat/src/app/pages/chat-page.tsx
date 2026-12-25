@@ -582,6 +582,12 @@ export function ChatPage() {
           ...(payload.model ? { model: payload.model } : {}),
         };
         setMessages((prev) => {
+          // The history read after a reconnect can already hold this message.
+          if (serverMsg.id && prev.some((m) => !('kind' in m) && m.id === serverMsg.id)) {
+            return prev.map((m) =>
+              !('kind' in m) && m.id === serverMsg.id ? { ...m, ...serverMsg } : m,
+            );
+          }
           const last = prev[prev.length - 1];
           const lastMsg =
             last && !('kind' in last) ? (last as ChatMessage) : null;

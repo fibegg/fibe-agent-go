@@ -8,12 +8,49 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { apiRequest, buildApiUrl } from '../api-url';
 import { API_PATHS, API_PATH_CONVERSATION_MESSAGES } from '@shared/api-paths';
-import type { ChatListItem } from './message-list';
+import type { ChatListItem, ChatMessage } from './message-list';
 
 function messagesPathForConversation(conversationId: string): string {
   return conversationId === 'default'
     ? API_PATHS.MESSAGES
     : API_PATH_CONVERSATION_MESSAGES(conversationId);
+}
+
+// Puts the saved history in place of what the tab showed when it asked for it.
+// What this tab sent or received since then stays, unless the history has it.
+function mergeHistory(
+  saved: ChatListItem[],
+  shown: ChatListItem[],
+  current: ChatListItem[],
+): ChatListItem[] {
+  const idOf = (item: ChatListItem) => ('kind' in item ? undefined : item.id);
+  const shownIds = new Set(shown.map(idOf));
+  const savedById = new Map(saved.map((item) => [idOf(item), item]));
+  const fresh = saved.filter((item) => !shownIds.has(idOf(item)));
+  const matched = new Map<ChatListItem, ChatMessage>();
+  const kept = current.filter((entry) => {
+    if ('kind' in entry) return !shown.includes(entry);
+    const twin = entry.id
+      ? savedById.get(entry.id)
+      : fresh.find(
+          (item) =>
+            !('kind' in item) &&
+            !matched.has(item) &&
+            item.role === entry.role &&
+            item.body.trim() === entry.body.trim(),
+        );
+    if (twin) {
+      matched.set(twin, entry);
+      return false;
+    }
+    if (entry.optimistic) return true;
+    return entry.id ? !shownIds.has(entry.id) : !shown.includes(entry);
+  });
+  const history = saved.map((item) => {
+    const old = matched.get(item);
+    return old?.queued ? { ...item, queued: true, queueStatus: old.queueStatus } : item;
+  });
+  return [...history, ...kept];
 }
 
 export function useChatInitialData(
@@ -79,26 +116,17 @@ export function useChatInitialData(
   // Reads the history again without blanking the list, for a tab that missed messages.
   const refreshMessages = useCallback(async () => {
     const loadSeq = loadSeqRef.current;
+    let shown: ChatListItem[] = [];
+    setMessages((prev) => {
+      shown = prev;
+      return prev;
+    });
     try {
       const res = await apiRequest(messagesPathForConversation(conversationId));
       if (!res.ok) return;
       const data = (await res.json()) as ChatListItem[];
       if (loadSeq !== loadSeqRef.current || !Array.isArray(data)) return;
-      setMessages((prev) => {
-        const local = prev.flatMap((item) => ('kind' in item ? [] : [item]));
-        const saved = data.map((item) => {
-          if ('kind' in item || !item.id) return item;
-          const old = local.find((entry) => entry.id === item.id);
-          return old?.queued ? { ...item, queued: true, queueStatus: old.queueStatus } : item;
-        });
-        // Messages sent from this tab that the server has not saved yet stay.
-        const unsaved = local.filter(
-          (entry) =>
-            entry.optimistic &&
-            !data.some((item) => !('kind' in item) && item.role === entry.role && item.body === entry.body),
-        );
-        return [...saved, ...unsaved];
-      });
+      setMessages((prev) => mergeHistory(data, shown, prev));
     } catch {
       // Keep what is shown; the next reconnect reads again.
     }

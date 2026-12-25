@@ -204,6 +204,81 @@ describe('useChatInitialData', () => {
     expect(result.current.messagesLoadError).toBe(true);
   });
 
+  describe('refreshMessages', () => {
+    const row = (id: string | undefined, role: string, body: string): ChatListItem => ({
+      ...(id ? { id } : {}),
+      role,
+      body,
+      created_at: '2026-01-01',
+    });
+    const response = (rows: unknown[]) => ({ ok: true, status: 200, json: async () => rows });
+    const shown = (items: ChatListItem[]) =>
+      items.map((item) => ('kind' in item ? item.kind : [item.id, item.body]));
+
+    async function renderHistory(rows: ChatListItem[]) {
+      mockApiRequest
+        .mockResolvedValueOnce(response(rows))
+        .mockResolvedValueOnce(response([]));
+      const { result } = renderHook(() => useChatInitialData(true, 'thread-1'), { wrapper });
+      await waitFor(() => expect(result.current.messagesLoaded).toBe(true));
+      return result;
+    }
+
+    async function refreshWhile(
+      result: Awaited<ReturnType<typeof renderHistory>>,
+      arrive: ChatListItem[],
+      rows: ChatListItem[],
+    ) {
+      let respond: (value: unknown) => void = () => undefined;
+      mockApiRequest.mockReturnValueOnce(new Promise((resolve) => { respond = resolve; }));
+      let done: Promise<void> = Promise.resolve();
+      act(() => { done = result.current.refreshMessages(); });
+      act(() => { result.current.setMessages((prev) => [...prev, ...arrive]); });
+      await act(async () => {
+        respond(response(rows));
+        await done;
+      });
+    }
+
+    it('keeps what arrives while the history is read', async () => {
+      const result = await renderHistory([row('u1', 'user', 'First')]);
+      await refreshWhile(
+        result,
+        [row('u2', 'user', 'Second'), row(undefined, 'assistant', 'Second reply'), row('u3', 'user', 'Third')],
+        [row('u1', 'user', 'First'), row('a1', 'assistant', 'First reply'), row('u2', 'user', 'Second')],
+      );
+      expect(shown(result.current.messages)).toEqual([
+        ['u1', 'First'],
+        ['a1', 'First reply'],
+        ['u2', 'Second'],
+        [undefined, 'Second reply'],
+        ['u3', 'Third'],
+      ]);
+    });
+
+    it('replaces an incomplete reply and keeps an unsent repeat of an earlier message', async () => {
+      const result = await renderHistory([row('u1', 'user', 'Continue')]);
+      const repeat = { ...row(undefined, 'user', 'Continue'), optimistic: true } as ChatListItem;
+      act(() => {
+        result.current.setMessages((prev) => [...prev, row(undefined, 'assistant', 'one,'), repeat]);
+      });
+      const saved = [row('u1', 'user', 'Continue'), row('a1', 'assistant', 'one, two')];
+      await refreshWhile(result, [], saved);
+      expect(shown(result.current.messages)).toEqual([
+        ['u1', 'Continue'],
+        ['a1', 'one, two'],
+        [undefined, 'Continue'],
+      ]);
+
+      await refreshWhile(result, [], [...saved, row('u2', 'user', 'Continue')]);
+      expect(shown(result.current.messages)).toEqual([
+        ['u1', 'Continue'],
+        ['a1', 'one, two'],
+        ['u2', 'Continue'],
+      ]);
+    });
+  });
+
   it('refreshModelOptions calls POST and updates modelOptions', async () => {
     mockApiRequest
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [] })
