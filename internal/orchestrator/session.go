@@ -405,6 +405,15 @@ func (c *SessionContext) SetCurrentActivityID(id string) {
 	c.mu.Unlock()
 }
 
+// ClearCurrentActivityID clears the current activity only while it is still id.
+func (c *SessionContext) ClearCurrentActivityID(id string) {
+	c.mu.Lock()
+	if c.currentActivityID == id {
+		c.currentActivityID = ""
+	}
+	c.mu.Unlock()
+}
+
 func (c *SessionContext) ReasoningTextAccumulated() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

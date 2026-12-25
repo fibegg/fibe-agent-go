@@ -414,7 +414,7 @@ Chat detects standalone and embedded modes. Unless set, `VITE_THEME_SOURCE` and 
 | `send_chat_message` | `{ text, images?, audio?, audioFilename?, attachmentFilenames?, busyPolicy?, responseFormat? }` | Send a user turn. Text may contain `@path` references to playground files; attachment filenames come from `POST /api/uploads`. |
 | `queue_message` | `{ text, responseFormat? }` | Explicitly queue a message while busy. |
 | `steer_message` | `{ text, responseFormat? }` | Try to steer the active run when the provider supports it. |
-| `submit_story` | `{ story }` | Submit activity story after stream end. |
+| `submit_story` | `{ story, activityId? }` | Submit activity story after stream end. `activityId` is the one `stream_end` named; a story for an earlier turn is ignored once the next turn runs. |
 | `get_model` / `set_model` | `{ model }` for set | Read or update current model. |
 | `get_effort` / `set_effort` | `{ effort }` for set | Read or update Claude effort (`low`, `medium`, `high`, `xhigh`, `max`). |
 | `interrupt_agent` | - | Stop the current provider run. |
