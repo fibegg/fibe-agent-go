@@ -440,6 +440,13 @@ func (s *ActivityStore) Retire() {
 	s.schedMu.Unlock()
 }
 
+// Retired reports whether this store is closed for good, because its conversation was deleted or erased.
+func (s *ActivityStore) Retired() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.retired
+}
+
 // Close flushes pending writes and stops the background writer goroutine.
 func (s *ActivityStore) Close() error {
 	_ = s.Flush()

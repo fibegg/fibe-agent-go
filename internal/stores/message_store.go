@@ -2186,6 +2186,13 @@ func (s *MessageStore) Retire() {
 	unavailablePathsMu.Unlock()
 }
 
+// Retired reports whether this store is closed for good, because its conversation was deleted or erased.
+func (s *MessageStore) Retired() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.retired
+}
+
 // Close flushes pending writes and stops the background writer goroutine.
 func (s *MessageStore) Close() error {
 	_ = s.Flush(false)

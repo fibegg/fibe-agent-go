@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -369,6 +371,94 @@ func TestForgetStopsTheUploadsOfADeletedConversation(t *testing.T) {
 	require.Eventually(t, func() bool { return count("kept") >= 3 }, 3*time.Second, 10*time.Millisecond)
 	require.Equal(t, 1, count("sending"))
 	require.Zero(t, count("waiting"))
+}
+
+func TestForgetBreaksOffAnUploadThatDoesNotEnd(t *testing.T) {
+	arrived := make(chan struct{}, 1)
+	brokenOff := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		arrived <- struct{}{}
+		<-r.Context().Done()
+		brokenOff <- struct{}{}
+	}))
+	defer srv.Close()
+	svc := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions(func(o *Options) {
+		o.RequestTimeout = time.Minute
+	}))
+	defer svc.Close()
+
+	svc.SyncMessages(func() string { return `[{"id":"m"}]` }, "conv")
+	<-arrived
+	start := time.Now()
+	svc.Forget("conv")
+	require.Less(t, time.Since(start), 10*time.Second)
+	<-brokenOff
+}
+
+func TestEmptyContentIsNotSent(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+	svc := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions())
+	defer svc.Close()
+
+	svc.SyncMessages(func() string { return "" }, "deleted")
+	require.NoError(t, svc.Flush(context.Background()))
+	require.Zero(t, calls.Load())
+}
+
+func TestRestartResendsOnlyWhatFibeDidNotGet(t *testing.T) {
+	var reachable atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !reachable.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer srv.Close()
+	stateFile := filepath.Join(t.TempDir(), "unsent.json")
+	start := func() *FibeSyncService {
+		return NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions(func(o *Options) {
+			o.StateFile = stateFile
+		}))
+	}
+	resent := func(svc *FibeSyncService) []string {
+		ids := []string{}
+		svc.ResendUnsent(func(id string) { ids = append(ids, id) })
+		return ids
+	}
+	saved := func() string {
+		raw, _ := os.ReadFile(stateFile)
+		return string(raw)
+	}
+	content := func() string { return `[{"id":"m"}]` }
+
+	reachable.Store(true)
+	svc := start()
+	require.Empty(t, resent(svc))
+	svc.SyncMessages(content, "arrived")
+	require.NoError(t, svc.Flush(context.Background()))
+	reachable.Store(false)
+	svc.SyncMessages(content, "waiting")
+	svc.SyncActivity(content, "waiting")
+	svc.SyncRawProviders(content, "traffic")
+	// Written while the Agent runs, because it can be killed at any time.
+	require.Eventually(t, func() bool { return strings.Contains(saved(), "waiting") }, 2*time.Second, 5*time.Millisecond)
+	svc.Close()
+
+	// A stop before the resend loses nothing.
+	start().Close()
+	svc = start()
+	require.Equal(t, []string{"waiting"}, resent(svc))
+	require.Empty(t, resent(svc))
+	reachable.Store(true)
+	svc.SyncMessages(content, "waiting")
+	require.NoError(t, svc.Flush(context.Background()))
+	svc.Close()
+
+	svc = start()
+	defer svc.Close()
+	require.Empty(t, resent(svc))
 }
 
 func TestUploadsOfManyConversationsAreLimited(t *testing.T) {

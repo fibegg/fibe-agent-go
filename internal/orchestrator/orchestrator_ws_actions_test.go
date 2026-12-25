@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -948,15 +949,19 @@ func TestModelAndEffortAreSavedAfterTheDefaultConversationWasErased(t *testing.T
 	assert.Equal(t, "high", stores.NewEffortStore(stores.EffortStoreOptions{DataDir: dir}).Get())
 }
 
-func TestInitCopiesEveryConversationToFibe(t *testing.T) {
+func TestInitCopiesToFibeWhatItDidNotGet(t *testing.T) {
 	h := newTestHarness(t)
 	idle, err := h.convMgr.Create("Idle")
 	require.NoError(t, err)
 	_, err = h.convMgr.Get(idle.ID).MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "not copied before the stop"})
 	require.NoError(t, err)
 	h.convMgr.Get(idle.ID).ActivityStore.CreateWithEntry(types.StoredStoryEntry{ID: "s1", Type: "step", Message: "worked", Timestamp: isoNow()})
-	_, err = h.convMgr.Create("Empty")
+	copiedBefore, err := h.convMgr.Create("Copied before the stop")
 	require.NoError(t, err)
+	_, err = h.convMgr.Get(copiedBefore.ID).MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "copied before the stop"})
+	require.NoError(t, err)
+	stateFile := filepath.Join(t.TempDir(), "unsent.json")
+	require.NoError(t, os.WriteFile(stateFile, []byte(`["`+idle.ID+`","deleted-meanwhile"]`), 0o600))
 
 	var mu sync.Mutex
 	copied := map[string]string{}
@@ -973,7 +978,7 @@ func TestInitCopiesEveryConversationToFibe(t *testing.T) {
 	defer srv.Close()
 	h.orch.fibeSync = fibesync.NewService(fibesync.StaticConfig{
 		SyncEnabled: true, APIURL: srv.URL, APIKey: "key", AgentID: "7",
-	})
+	}, fibesync.Options{StateFile: stateFile})
 	defer h.orch.fibeSync.Close()
 
 	require.NoError(t, h.orch.Init(context.Background()))
@@ -984,6 +989,29 @@ func TestInitCopiesEveryConversationToFibe(t *testing.T) {
 	assert.Len(t, copied, 2)
 	assert.Contains(t, copied["/api/agents/7/messages "+idle.ID], "not copied before the stop")
 	assert.Contains(t, copied["/api/agents/7/activity "+idle.ID], "worked")
+}
+
+func TestNothingOfADeletedConversationIsCopiedToFibe(t *testing.T) {
+	h := newTestHarness(t)
+	conv, err := h.convMgr.Create("Deleted")
+	require.NoError(t, err)
+	bundle := h.convMgr.Get(conv.ID)
+	_, err = bundle.MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "private"})
+	require.NoError(t, err)
+
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent.Add(1) }))
+	defer srv.Close()
+	h.orch.fibeSync = fibesync.NewService(fibesync.StaticConfig{
+		SyncEnabled: true, APIURL: srv.URL, APIKey: "key", AgentID: "7",
+	})
+	defer h.orch.fibeSync.Close()
+
+	require.True(t, h.convMgr.Delete(conv.ID, func() { h.orch.fibeSync.Forget(conv.ID) }))
+	// A turn that ends in the same moment still asks for the copy.
+	h.orch.syncConversation(conv.ID, bundle.MessageStore, bundle.ActivityStore)
+	require.NoError(t, h.orch.fibeSync.Flush(context.Background()))
+	assert.Zero(t, sent.Load())
 }
 
 func TestRuntimeStatusLiveStateAndModelOptions(t *testing.T) {

@@ -7,16 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fibegg/fibe-agent-go/internal/logger"
+	"github.com/fibegg/fibe-agent-go/internal/persistence"
 	"github.com/fibegg/fibe-agent-go/internal/types"
 	"github.com/google/uuid"
 )
@@ -43,10 +46,13 @@ const (
 	defaultRequestTimeout = 30 * time.Second
 	defaultMobileTimeout  = 5 * time.Second
 	maxMobilePending      = 128
-	// After a start every conversation is waiting to be copied.
+	// After an outage or a start many conversations can wait to be copied.
 	maxParallelUploads = 4
-	// How long a deletion waits for an upload of the same conversation that is already being sent.
-	forgetTimeout = 5 * time.Second
+	// How long a deletion waits for an upload of the same conversation before it breaks the upload off. Fibe waits two
+	// seconds for the answer to the deletion.
+	forgetTimeout = time.Second
+	// How long after a change the state file is written.
+	stateWriteDelay = 50 * time.Millisecond
 )
 
 // Config supplies Fibe API target and sync feature flags to FibeSyncService.
@@ -199,7 +205,10 @@ func NewConfigFromEnv() (StaticConfig, error) {
 
 // Options configures optional dependencies and timing parameters for FibeSyncService.
 type Options struct {
-	SettingsStore  *FibeSyncSettingsStore
+	SettingsStore *FibeSyncSettingsStore
+	// StateFile keeps the IDs of conversations with changes that Fibe has not received, for ResendUnsent after a
+	// restart. Empty keeps them in memory only.
+	StateFile      string
 	HTTPClient     *http.Client
 	Now            func() time.Time
 	Debounce       time.Duration
@@ -245,6 +254,8 @@ type pendingSync struct {
 	getContent     func() string
 	timer          *time.Timer
 	syncing        bool
+	uploadCtx      context.Context
+	abortUpload    context.CancelFunc
 	flushed        chan struct{} // closed when the upload that syncing stands for has ended
 	version        uint64
 	retryCount     int
@@ -294,6 +305,12 @@ type FibeSyncService struct {
 	mobilePending        int
 	activeUploads        int
 	activeWorkers        sync.WaitGroup
+
+	// stateWriter is nil without a state file. savedUnsent is what the file holds, and unsent what it held at the
+	// start until ResendUnsent has run.
+	stateWriter *persistence.SequentialJSONWriter
+	savedUnsent map[string]struct{}
+	unsent      []string
 }
 
 // NewService constructs a FibeSyncService with a bounded memory-lean HTTP connection pool.
@@ -358,7 +375,7 @@ func NewService(cfg Config, opts ...Options) *FibeSyncService {
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 
-	return &FibeSyncService{
+	s := &FibeSyncService{
 		cfg:            cfg,
 		settingsStore:  o.SettingsStore,
 		log:            logger.New("FibeSyncService"),
@@ -379,6 +396,67 @@ func NewService(cfg Config, opts ...Options) *FibeSyncService {
 		notBefore:      make(map[string]time.Time),
 		mobileQueues:   make(map[string]*mobileQueue),
 	}
+	if o.StateFile != "" {
+		s.openState(o.StateFile)
+	}
+	return s
+}
+
+func (s *FibeSyncService) openState(path string) {
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(raw, &s.unsent)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.log.Warn(fmt.Sprintf("Could not read which conversations wait for Fibe sync: %v", err))
+	}
+	s.savedUnsent = make(map[string]struct{}, len(s.unsent))
+	for _, id := range s.unsent {
+		s.savedUnsent[id] = struct{}{}
+	}
+	s.stateWriter = persistence.NewSequentialJSONWriter(persistence.Options{
+		FilePath:    path,
+		Debounce:    stateWriteDelay,
+		GetSnapshot: s.saveUnsent,
+		OnWriteFailure: func(error) {
+			// The next change has to write again.
+			s.mu.Lock()
+			clear(s.savedUnsent)
+			s.mu.Unlock()
+		},
+	})
+}
+
+// saveUnsent returns the conversations with messages or activity that Fibe has not received yet.
+func (s *FibeSyncService) saveUnsent() any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.savedUnsent)
+	for _, id := range s.unsent {
+		s.savedUnsent[id] = struct{}{}
+	}
+	for _, p := range s.pendingSyncs {
+		if p.syncType != SyncTypeProviderTraffic {
+			s.savedUnsent[p.conversationID] = struct{}{}
+		}
+	}
+	ids := slices.AppendSeq(make([]string, 0, len(s.savedUnsent)), maps.Keys(s.savedUnsent))
+	slices.Sort(ids)
+	return ids
+}
+
+// ResendUnsent calls resend for every conversation with changes that Fibe had not received when the Agent stopped.
+// Conversations that Fibe has are not sent again: a copy that a person removed there would come back.
+func (s *FibeSyncService) ResendUnsent(resend func(conversationID string)) {
+	s.mu.Lock()
+	ids := s.unsent
+	s.mu.Unlock()
+	for _, id := range ids {
+		resend(id)
+	}
+	s.mu.Lock()
+	s.unsent = nil
+	s.mu.Unlock()
 }
 
 // NotifyMobile enqueues an ordered per-conversation mobile push callback to Fibe API.
@@ -642,15 +720,25 @@ func (s *FibeSyncService) Close() {
 			p.timer = nil
 		}
 	}
-	clear(s.pendingSyncs)
-	clear(s.synced)
-	clear(s.notBefore)
 	s.hasPendingUsage = false
 	s.pendingUsage = nil
+	stateChanged := len(s.savedUnsent)+len(s.unsent)+len(s.pendingSyncs) > 0
 	s.mu.Unlock()
 
 	s.rootCancel()
 	s.activeWorkers.Wait()
+	if s.stateWriter != nil {
+		if !stateChanged {
+			s.stateWriter.Retire()
+		}
+		s.stateWriter.Close()
+	}
+
+	s.mu.Lock()
+	clear(s.pendingSyncs)
+	clear(s.synced)
+	clear(s.notBefore)
+	s.mu.Unlock()
 }
 
 // Destroy is an alias for Close matching NestJS OnModuleDestroy.
@@ -661,7 +749,11 @@ func (s *FibeSyncService) Destroy() {
 // Forget drops the uploads of a conversation that is deleted, and waits for one that is already being sent. Fibe
 // removes its copy after the Agent answered, and an upload that arrives later would bring the conversation back.
 func (s *FibeSyncService) Forget(conversationID string) {
-	var sending []chan struct{}
+	type upload struct {
+		done  chan struct{}
+		abort context.CancelFunc
+	}
+	var sending []upload
 	s.mu.Lock()
 	for key, p := range s.pendingSyncs {
 		if p.conversationID != conversationID {
@@ -672,7 +764,7 @@ func (s *FibeSyncService) Forget(conversationID string) {
 			p.timer = nil
 		}
 		if p.syncing {
-			sending = append(sending, p.flushed)
+			sending = append(sending, upload{done: p.flushed, abort: p.abortUpload})
 		}
 		delete(s.pendingSyncs, key)
 	}
@@ -685,11 +777,16 @@ func (s *FibeSyncService) Forget(conversationID string) {
 
 	timeout := time.NewTimer(forgetTimeout)
 	defer timeout.Stop()
-	for _, done := range sending {
+	for i, current := range sending {
 		select {
-		case <-done:
+		case <-current.done:
 		case <-timeout.C:
-			s.log.Warn(fmt.Sprintf("Fibe sync: an upload of the deleted conversation %s is still running", conversationID))
+			for _, late := range sending[i:] {
+				late.abort()
+			}
+			for _, late := range sending[i:] {
+				<-late.done
+			}
 			return
 		}
 	}
@@ -699,7 +796,7 @@ func (s *FibeSyncService) Forget(conversationID string) {
 func (s *FibeSyncService) isPending(key string, p *pendingSync) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pendingSyncs[key] == p
+	return !s.stopped && s.pendingSyncs[key] == p
 }
 
 func (s *FibeSyncService) isStopped() bool {
@@ -757,6 +854,10 @@ func (s *FibeSyncService) scheduleSync(syncType SyncType, getContent func() stri
 			getContent:     getContent,
 		}
 		s.pendingSyncs[key] = p
+		// A conversation leaves the file with the next write only, so after a crash Fibe can get it once more.
+		if _, saved := s.savedUnsent[conversationID]; !saved && s.stateWriter != nil && syncType != SyncTypeProviderTraffic {
+			s.stateWriter.Schedule()
+		}
 	}
 	p.getContent = getContent
 	p.version++
@@ -820,6 +921,7 @@ func (s *FibeSyncService) triggerFlushFromTimer(key string, expected *pendingSyn
 func (s *FibeSyncService) beginFlushLocked(p *pendingSync) {
 	p.timer = nil
 	p.syncing = true
+	p.uploadCtx, p.abortUpload = context.WithCancel(s.rootCtx)
 	p.flushed = make(chan struct{})
 	s.activeUploads++
 	s.activeWorkers.Add(1)
@@ -827,14 +929,16 @@ func (s *FibeSyncService) beginFlushLocked(p *pendingSync) {
 
 func (s *FibeSyncService) runPendingFlush(key string, p *pendingSync) {
 	defer s.activeWorkers.Done()
-	defer close(p.flushed)
-	s.flushPending(key, p)
+	flushed, uploadCtx, abort := p.flushed, p.uploadCtx, p.abortUpload
+	defer close(flushed)
+	defer abort()
+	s.flushPending(uploadCtx, key, p)
 	s.mu.Lock()
 	s.activeUploads--
 	s.mu.Unlock()
 }
 
-func (s *FibeSyncService) flushPending(key string, p *pendingSync) {
+func (s *FibeSyncService) flushPending(ctx context.Context, key string, p *pendingSync) {
 	s.mu.Lock()
 	if s.stopped || s.pendingSyncs[key] != p {
 		s.mu.Unlock()
@@ -865,7 +969,11 @@ func (s *FibeSyncService) flushPending(key string, p *pendingSync) {
 		return
 	}
 
-	result := s.sync(p, content)
+	// Empty content comes from a conversation that was deleted or erased since the upload was asked for.
+	var result syncResult
+	if content != "" {
+		result = s.sync(ctx, p, content)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -928,7 +1036,7 @@ func (s *FibeSyncService) nextOversizedRetryLocked(key string) (time.Time, bool)
 	return earliest, found
 }
 
-func (s *FibeSyncService) sync(p *pendingSync, content string) syncResult {
+func (s *FibeSyncService) sync(ctx context.Context, p *pendingSync, content string) syncResult {
 	syncType, conversationID := p.syncType, p.conversationID
 	target, ok := s.syncTarget(syncType)
 	if !ok {
@@ -946,7 +1054,7 @@ func (s *FibeSyncService) sync(p *pendingSync, content string) syncResult {
 			return syncResult{status: syncDone, bytes: 0}
 		}
 		nBytes := len(bodyBytes)
-		outcome, detail := s.put(syncType, endpoint, target.apiKey, bodyBytes)
+		outcome, detail := s.put(ctx, syncType, endpoint, target.apiKey, bodyBytes)
 		if outcome == outcomeRefused {
 			s.log.Warn(fmt.Sprintf("Fibe sync %s refused: %s (non-array content, %d bytes); not retried until it changes", syncType, detail, nBytes))
 		}
@@ -1000,7 +1108,7 @@ func (s *FibeSyncService) sync(p *pendingSync, content string) syncResult {
 		}
 		totalBytes += batch.Bytes
 		bodyStr := SyncBody(batch.Parts, conversationID)
-		outcome, detail := s.put(syncType, endpoint, target.apiKey, []byte(bodyStr))
+		outcome, detail := s.put(ctx, syncType, endpoint, target.apiKey, []byte(bodyStr))
 		if outcome == outcomeUnauthorized {
 			return syncResult{status: syncRetryLater, bytes: totalBytes}
 		}
@@ -1048,11 +1156,11 @@ func (s *FibeSyncService) recordRefusal(syncType SyncType, conversationID string
 	return time.Time{}
 }
 
-func (s *FibeSyncService) put(syncType SyncType, endpoint, apiKey string, body []byte) (putOutcome, string) {
+func (s *FibeSyncService) put(ctx context.Context, syncType SyncType, endpoint, apiKey string, body []byte) (putOutcome, string) {
 	if s.isStopped() {
 		return outcomeFailed, "Fibe sync is stopped"
 	}
-	ctx, cancel := context.WithTimeout(s.rootCtx, s.requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(body))

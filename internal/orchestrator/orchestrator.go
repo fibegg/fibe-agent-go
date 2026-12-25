@@ -474,13 +474,19 @@ func (o *Orchestrator) Init(ctx context.Context) error {
 	}
 
 	// 8. Recover interrupted turns from turn-in-progress.json markers.
-	_, _ = o.conversations.RecoverInterruptedTurns()
+	recovered, _ := o.conversations.RecoverInterruptedTurns()
 
-	// Uploads that waited when the Agent stopped are lost, so each conversation is copied to FIBE once.
-	for _, meta := range o.conversations.List() {
-		if b := o.conversations.Get(meta.ID); b != nil && meta.MessageCount > 0 {
-			o.syncConversation(meta.ID, b.MessageStore, b.ActivityStore)
+	// Copy to FIBE what it did not get before the stop.
+	resend := func(conversationID string) {
+		if b := o.conversations.Get(conversationID); b != nil {
+			o.syncConversation(conversationID, b.MessageStore, b.ActivityStore)
 		}
+	}
+	for _, conversationID := range recovered {
+		resend(conversationID)
+	}
+	if o.fibeSync != nil {
+		o.fibeSync.ResendUnsent(resend)
 	}
 
 	// 9. Recover running (mark outcome_unknown) and pending (re-admit in queue order) API requests.
@@ -2988,12 +2994,7 @@ func (o *Orchestrator) addUserMessageAndEmit(
 		return preparedUserMessage{}, flushErr
 	}
 
-	if o.fibeSync != nil {
-		o.fibeSync.SyncMessages(func() string {
-			b, _ := marshalCompactNoEscape(msgStore.All())
-			return string(b)
-		}, convID)
-	}
+	syncMessages(o.fibeSync, msgStore, convID)
 
 	pubMsg := types.ToPublicMessage(userMsg)
 	o.sessions.BroadcastToConversation(convID, types.WSEventMessage, publicMessageToMap(pubMsg))
@@ -3665,13 +3666,7 @@ func (o *Orchestrator) persistAgentErrorActivity(sess *SessionContext, message s
 			"entry": *entry,
 		})
 	}
-	if o.fibeSync != nil {
-		actStore := bundle.ActivityStore
-		o.fibeSync.SyncActivity(func() string {
-			b, _ := marshalCompactNoEscape(actStore.All())
-			return string(b)
-		}, sess.ConversationID())
-	}
+	syncActivity(o.fibeSync, bundle.ActivityStore, sess.ConversationID())
 }
 
 func (o *Orchestrator) emitQueueUpdate(sess *SessionContext, removedMessageID string) {
@@ -3855,15 +3850,35 @@ func (o *Orchestrator) handleSubmitStory(sess *SessionContext, activityID string
 }
 
 func (o *Orchestrator) syncConversation(conversationID string, messages *stores.MessageStore, activities *stores.ActivityStore) {
-	if o.fibeSync == nil {
+	syncMessages(o.fibeSync, messages, conversationID)
+	syncActivity(o.fibeSync, activities, conversationID)
+}
+
+// syncMessages copies the messages of a conversation to FIBE. A retired store gives nothing: FIBE would create the
+// deleted conversation again.
+func syncMessages(target *fibesync.FibeSyncService, store *stores.MessageStore, conversationID string) {
+	if target == nil {
 		return
 	}
-	o.fibeSync.SyncMessages(func() string {
-		b, _ := marshalCompactNoEscape(messages.All())
+	target.SyncMessages(func() string {
+		b, _ := marshalCompactNoEscape(store.All())
+		if store.Retired() {
+			return ""
+		}
 		return string(b)
 	}, conversationID)
-	o.fibeSync.SyncActivity(func() string {
-		b, _ := marshalCompactNoEscape(activities.All())
+}
+
+// syncActivity is syncMessages for the activity log.
+func syncActivity(target *fibesync.FibeSyncService, store *stores.ActivityStore, conversationID string) {
+	if target == nil {
+		return
+	}
+	target.SyncActivity(func() string {
+		b, _ := marshalCompactNoEscape(store.All())
+		if store.Retired() {
+			return ""
+		}
 		return string(b)
 	}, conversationID)
 }

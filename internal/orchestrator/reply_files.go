@@ -317,13 +317,7 @@ func FinishAgentStream(
 			_ = deps.MessageStore.FinalizeLastAssistant(entry.Story, currentID)
 		}
 	}
-	if deps.FibeSync != nil {
-		msgStore := deps.MessageStore
-		deps.FibeSync.SyncMessages(func() string {
-			b, _ := marshalCompactNoEscape(msgStore.All())
-			return string(b)
-		}, deps.ConversationID)
-	}
+	syncMessages(deps.FibeSync, deps.MessageStore, deps.ConversationID)
 
 	stepData := map[string]any{
 		"id":        stepID,
@@ -359,12 +353,8 @@ func FinishAgentStream(
 		}
 	}
 
-	if deps.FibeSync != nil && deps.ActivityStore != nil {
-		actStore := deps.ActivityStore
-		deps.FibeSync.SyncActivity(func() string {
-			b, _ := marshalCompactNoEscape(actStore.All())
-			return string(b)
-		}, deps.ConversationID)
+	if deps.ActivityStore != nil {
+		syncActivity(deps.FibeSync, deps.ActivityStore, deps.ConversationID)
 	}
 
 	if deps.ClearLastStreamUsage != nil {
