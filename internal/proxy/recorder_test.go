@@ -219,3 +219,40 @@ func TestSanitizeHeadersPreservesCasing(t *testing.T) {
 	require.Equal(t, "[REDACTED]", out["Cookie"])
 	require.Equal(t, "req-1", out["X-Request-Id"])
 }
+
+func TestTrafficRecorderRedactsEveryRequestOfAReusedConnection(t *testing.T) {
+	var records []CapturedProviderRequest
+	rec := NewTrafficRecorder("api.anthropic.com", 443, func(r CapturedProviderRequest) {
+		records = append(records, r)
+	})
+	request := func(path, key string) []byte {
+		return []byte("POST " + path + " HTTP/1.1\r\nAuthorization: Bearer " + key + "\r\nContent-Length: 2\r\n\r\n{}")
+	}
+	response := []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+	rec.FeedRequest(request("/first", "sk-first"))
+	rec.FeedResponse(response)
+	rec.FeedRequest(request("/second", "sk-second"))
+	rec.FeedResponse(response)
+	rec.End("")
+
+	require.Len(t, records, 2)
+	for i, path := range []string{"/first", "/second"} {
+		require.Equal(t, "https://api.anthropic.com"+path, records[i].Request.URL)
+		require.Equal(t, "[REDACTED]", records[i].Request.Headers["authorization"])
+		require.Equal(t, "{}", *records[i].Request.Body)
+		require.Equal(t, "ok", *records[i].Response.Body)
+	}
+	require.NotEqual(t, records[0].ID, records[1].ID)
+
+	// Pipelined requests are dropped, never stored as body text.
+	records = nil
+	rec = NewTrafficRecorder("api.anthropic.com", 443, func(r CapturedProviderRequest) {
+		records = append(records, r)
+	})
+	rec.FeedRequest(append(request("/first", "sk-first"), request("/second", "sk-second")...))
+	rec.FeedRequest(request("/third", "sk-third"))
+	rec.End("")
+	require.Len(t, records, 1)
+	require.Equal(t, "{}", *records[0].Request.Body)
+}
