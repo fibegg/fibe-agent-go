@@ -342,6 +342,7 @@ func TestCursorStrategyEndToEnd(t *testing.T) {
 
 	// Next turn receives [Operator Interruption]
 	t.Setenv("CURSOR_FAKE_MODE", "")
+	apiStrategy.ResetStreamInterrupted()
 	require.NoError(t, apiStrategy.ExecutePromptStreaming(context.Background(), "next", "", func(string) {}, nil, "", nil))
 	rawArgs, err = os.ReadFile(argsFile)
 	require.NoError(t, err)
