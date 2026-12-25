@@ -832,12 +832,14 @@ func TestOpencodeRunFallbackTransport(t *testing.T) {
 	marker, err := os.ReadFile(filepath.Join(convDir, ".opencode_session"))
 	require.NoError(t, err)
 	require.Equal(t, "legacy", string(marker))
+	require.True(t, s.HasNativeSessionSupport())
 
 	// Missing session clears marker
 	t.Setenv("OPENCODE_FAKE_MODE", "missing-session")
 	err = s.ExecutePromptStreaming(ctx, "continue", "openai/gpt-5.4", func(string) {}, nil, "", nil)
 	require.ErrorContains(t, err, "No conversation found with session ID: stale-opencode-session")
 	require.False(t, pathExists(filepath.Join(convDir, ".opencode_session")))
+	require.False(t, s.HasNativeSessionSupport())
 
 	// Structured output unsupported on CLI transport
 	err = s.ExecutePromptStreaming(ctx, "extract", "", func(string) {}, nil, "", &provider.RuntimeOptions{
@@ -1485,6 +1487,7 @@ func TestOpencodeHTTPAppServerProcessAndEdgeCases(t *testing.T) {
 	var c3 []string
 	require.NoError(t, sSlow.ExecutePromptStreaming(ctx, "hello", "openai/gpt-5.4", func(c string) { c3 = append(c3, c) }, nil, "", nil))
 	require.Equal(t, "after a slow tool", strings.Join(c3, ""))
+	require.True(t, sSlow.HasNativeSessionSupport())
 
 	t.Setenv("OPENCODE_APP_SERVER_TURN_TIMEOUT_MS", "80")
 	t.Setenv("OPENCODE_FAKE_MESSAGE_RESPONSE", "empty-no-idle")
@@ -1496,6 +1499,7 @@ func TestOpencodeHTTPAppServerProcessAndEdgeCases(t *testing.T) {
 	err = sEmpty.ExecutePromptStreaming(ctx, "hello", "openai/gpt-5.4", func(string) {}, nil, "", nil)
 	require.ErrorContains(t, err, "OpenCode app-server turn timed out after 80ms")
 	require.False(t, pathExists(filepath.Join(emptyConv, ".opencode_session")))
+	require.False(t, sEmpty.HasNativeSessionSupport())
 
 	// Missing session on app-server clears marker
 	t.Setenv("OPENCODE_FAKE_MESSAGE_RESPONSE", "")

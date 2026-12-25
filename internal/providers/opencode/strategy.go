@@ -1083,8 +1083,12 @@ func (s *OpencodeStrategy) PrepareWorkingDir() {
 	s.paths.PrepareWorkspace()
 }
 
+// HasNativeSessionSupport is false when the next turn starts a new session, so the history is added to the prompt.
 func (s *OpencodeStrategy) HasNativeSessionSupport() bool {
-	return true
+	if useAppServerTransport() {
+		return s.SessionReady()
+	}
+	return s.readStoredSession() != ""
 }
 
 func (s *OpencodeStrategy) SessionReady() bool {
