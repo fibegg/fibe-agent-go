@@ -703,4 +703,34 @@ describe('FileEditorPanel', () => {
     render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
     await waitFor(() => expect(screen.getByText('Saved')).toBeTruthy());
   });
+
+  it('saves against the opened version and keeps text typed during the save', async () => {
+    let finishSave!: (response: unknown) => void;
+    (apiRequest as Mock)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ content: 'one', version: 'v1' }),
+      })
+      .mockReturnValueOnce(new Promise((resolve) => (finishSave = resolve)))
+      .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({}) });
+    render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
+    const editor = (await screen.findByTestId('cm-mock')) as HTMLTextAreaElement;
+
+    fireEvent.input(editor, { target: { value: 'two' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    fireEvent.input(editor, { target: { value: 'two and more' } });
+    finishSave({ ok: true, json: async () => ({ ok: true, version: 'v2' }) });
+    await waitFor(() => expect(screen.getByText('File saved')).toBeTruthy());
+    expect(screen.getByTestId('cm-mock')).toBe(editor);
+    expect(editor.value).toBe('two and more');
+
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/changed after you opened it/)).toBeTruthy(),
+    );
+    const bodies = (apiRequest as Mock).mock.calls
+      .slice(1)
+      .map(([, init]) => JSON.parse(init.body as string));
+    expect(bodies.map((body) => body.version)).toEqual(['v1', 'v2']);
+  });
 });

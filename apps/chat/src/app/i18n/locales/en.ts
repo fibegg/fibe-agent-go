@@ -487,6 +487,7 @@ export const en = {
   'fileEditor.failedLoadFile': 'Failed to load file',
   'fileEditor.failedLoad': 'Failed to load',
   'fileEditor.saveFailed': 'Failed to save file',
+  'fileEditor.changedSinceOpened': 'This file changed after you opened it. Copy your changes, then open the file again.',
   'fileEditor.fileSaved': 'File saved',
   'fileEditor.saveTitle': 'Save (Cmd+S)',
   'fileEditor.save': 'Save',

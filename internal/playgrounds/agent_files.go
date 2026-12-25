@@ -316,12 +316,12 @@ func (s *AgentFilesService) GetFilePath(ctx context.Context, relPath, conversati
 }
 
 // SaveFileContent writes UTF-8 content to relPath in the agent workspace.
-func (s *AgentFilesService) SaveFileContent(ctx context.Context, relPath, content, conversationID string) error {
+func (s *AgentFilesService) SaveFileContent(ctx context.Context, relPath, content, conversationID string, openedVersion ...string) error {
 	scope, err := s.fileScope(ctx, normalizeConvID(conversationID), "")
 	if err != nil {
 		return err
 	}
-	return trustedfs.WriteTrustedFile(ctx, scope, relPath, []byte(content))
+	return writeIfUnchanged(ctx, scope, relPath, content, openedVersion)
 }
 
 // UploadFile writes buffer bytes into relDir/sanitized(filename) in the agent workspace.

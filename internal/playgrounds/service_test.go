@@ -568,3 +568,22 @@ func TestPlaygroundWatcherEmitsEvents(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, fired.Load(), int32(1))
 }
+
+func TestSaveFileContentRefusesAStaleVersion(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "notes.txt")
+	require.NoError(t, os.WriteFile(path, []byte("opened"), 0o644))
+	cfg := StaticConfig{PlaygroundsDir: root}
+	svc := NewPlaygroundsService(cfg, nil, NewLocalPlaygroundsRunner(cfg, &mockCommandRunner{}), nil)
+	ctx := context.Background()
+
+	require.NoError(t, os.WriteFile(path, []byte("changed by the agent"), 0o644))
+	err := svc.SaveFileContent(ctx, "notes.txt", "from the editor", contentVersion([]byte("opened")))
+	status, _, _, _ := StatusCodeOf(err)
+	require.Equal(t, http.StatusConflict, status)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "changed by the agent", string(got))
+
+	require.NoError(t, svc.SaveFileContent(ctx, "notes.txt", "from the editor", contentVersion(got)))
+}

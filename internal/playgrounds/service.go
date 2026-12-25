@@ -624,9 +624,10 @@ func (s *PlaygroundsService) GetFilePath(ctx context.Context, relPath string) (s
 }
 
 // SaveFileContent writes UTF-8 content to relPath inside the mutation guard.
-func (s *PlaygroundsService) SaveFileContent(ctx context.Context, relPath, content string) error {
+// openedVersion, when given, refuses the save if the file changed since.
+func (s *PlaygroundsService) SaveFileContent(ctx context.Context, relPath, content string, openedVersion ...string) error {
 	return s.mutate(ctx, func(mctx context.Context) error {
-		return trustedfs.WriteTrustedFile(mctx, s.FileScope(mctx), relPath, []byte(content))
+		return writeIfUnchanged(mctx, s.FileScope(mctx), relPath, content, openedVersion)
 	})
 }
 
