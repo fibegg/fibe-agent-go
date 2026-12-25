@@ -616,3 +616,15 @@ func TestGitPanelHandlesNamesWithSpacesAccentsAndRenames(t *testing.T) {
 	require.Contains(t, paths, "café.txt")
 	require.NotContains(t, paths, "old.txt")
 }
+
+func TestGitWritesOutliveTheirRequest(t *testing.T) {
+	cfg := StaticConfig{PlaygroundsDir: t.TempDir()}
+	svc := NewPlaygroundsService(cfg, nil, NewLocalPlaygroundsRunner(cfg, &mockCommandRunner{}), nil)
+	ctx, leave := context.WithCancel(context.Background())
+
+	require.NoError(t, svc.mutate(ctx, func(mctx context.Context) error {
+		leave()
+		return mctx.Err()
+	}))
+	require.ErrorIs(t, svc.mutate(ctx, func(context.Context) error { return nil }), context.Canceled)
+}

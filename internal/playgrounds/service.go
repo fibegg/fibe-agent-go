@@ -308,7 +308,19 @@ func (s *PlaygroundsService) Browser() *PlaygroundBrowserService {
 	return s.browser
 }
 
+// mutationTimeLimit bounds a write that no longer follows its request.
+const mutationTimeLimit = 10 * time.Minute
+
 func (s *PlaygroundsService) mutate(ctx context.Context, fn func(context.Context) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A write that has started finishes even if the browser that asked for it leaves.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mutationTimeLimit)
+	defer cancel()
 	if s.guard != nil {
 		return s.guard.Mutation(ctx, fn)
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -110,6 +111,9 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
+// commandStopGrace is how long a stopped command has to clean up before SIGKILL.
+const commandStopGrace = 5 * time.Second
+
 // Run executes name with args using exec.CommandContext.
 func (ExecCommandRunner) Run(ctx context.Context, name string, args []string, opts CommandOptions) (CommandResult, error) {
 	if ctx == nil {
@@ -123,6 +127,9 @@ func (ExecCommandRunner) Run(ctx context.Context, name string, args []string, op
 	}
 
 	cmd := exec.CommandContext(runCtx, name, args...)
+	// SIGTERM lets Git remove its lock files.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = commandStopGrace
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir
 	}
@@ -140,6 +147,10 @@ func (ExecCommandRunner) Run(ctx context.Context, name string, args []string, op
 	cmd.Stderr = stderr
 
 	err := cmd.Run()
+	// The command succeeded; only a process it left behind still holds the output.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
 	exitCode := 0
 	if err != nil {
 		var exitErr *exec.ExitError
