@@ -128,6 +128,7 @@ func NewApp(opts Options) (*App, error) {
 	uploadsSvc := uploads.NewUploadsService(uploads.Options{
 		DefaultConversationDataDir: cfg.GetConversationDataDir,
 		ConversationDataDir:        convMgr.DataDirFor,
+		ConversationExists:         func(id string) bool { return convMgr.Get(id) != nil },
 		DataDir:                    cfg.GetDataDir,
 		OCRConversionMaxBytes: func() int64 {
 			return int64(cfg.GetOCRConversionMaxBytes())
