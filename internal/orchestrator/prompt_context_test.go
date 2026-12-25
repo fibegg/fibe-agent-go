@@ -52,11 +52,15 @@ func TestChatPromptContext_HistoryTruncationAndCaps(t *testing.T) {
 	// Total history character budget caps at 30,000 characters.
 	hugeMsgs := make([]HistoryMessage, 25)
 	for i := range hugeMsgs {
-		hugeMsgs[i] = HistoryMessage{Role: "user", Body: strings.Repeat("x", 2000)}
+		hugeMsgs[i] = HistoryMessage{Role: "user", Body: strings.Repeat("x", 1998) + itoa(10+i)}
 	}
 	capped := ctxSvc.BuildHistoryContext(hugeMsgs)
 	// Each line is "User: " (6) + 2000 = 2006 chars -> floor(30000 / 2006) = 14 messages fit.
 	assert.Contains(t, capped, "[Conversation History: 14 prior messages]")
+	// The newest ones, in the order they were written.
+	assert.NotContains(t, capped, "x20\n")
+	assert.Less(t, strings.Index(capped, "x21\n"), strings.Index(capped, "x34\n"))
+	assert.Contains(t, capped, "x21\n")
 }
 
 func TestChatPromptContext_FileAndFullPromptAssembly(t *testing.T) {

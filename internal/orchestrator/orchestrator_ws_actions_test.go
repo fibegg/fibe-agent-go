@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -325,6 +326,43 @@ func TestWSActions_ChatQueueSteerSubmitStoryAndInterrupt(t *testing.T) {
 		defer mu.Unlock()
 		return turnCount == 2 && !h.orch.IsProcessing()
 	})
+}
+
+func TestQueuedTurnGetsTheReplyBeforeItAsHistory(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.hasNativeSession = false
+		s.executeFn = func(_ context.Context, prompt, _ string, onChunk func(string), _ *provider.StreamingCallbacks, _ string, _ *provider.RuntimeOptions) error {
+			if strings.HasSuffix(prompt, "first question") {
+				close(started)
+				<-release
+				onChunk("first answer")
+				return nil
+			}
+			onChunk("second answer")
+			return nil
+		}
+	})
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+
+	chatDone := make(chan error, 1)
+	go func() {
+		chatDone <- h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "first question"})
+	}()
+	<-started
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionQueueMessage, Text: "second question"}))
+	close(release)
+	require.NoError(t, <-chatDone)
+	waitForCondition(t, 5*time.Second, "queued turn finished", func() bool {
+		return len(h.strat.getExecuteCalls()) == 2 && !h.orch.IsProcessing()
+	})
+
+	calls := h.strat.getExecuteCalls()
+	assert.Contains(t, calls[1].Prompt, "[Conversation History: 2 prior messages]\nUser: first question\nAssistant: first answer\n")
+	assert.Equal(t, 1, strings.Count(calls[1].Prompt, "second question"))
 }
 
 func TestWSActions_StopWhileTheTurnStarts(t *testing.T) {

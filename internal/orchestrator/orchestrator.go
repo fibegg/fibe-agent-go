@@ -1987,6 +1987,7 @@ func (o *Orchestrator) sendApiMessage(
 		if runErr := o.runAgentResponse(
 			context.Background(),
 			sess,
+			prepared.messageID,
 			prepared.text,
 			prepared.imageURLs,
 			prepared.audioFilename,
@@ -2508,6 +2509,7 @@ func (o *Orchestrator) handleChatMessage(
 	_ = o.runAgentResponse(
 		ctx,
 		sess,
+		prepared.messageID,
 		prepared.text,
 		prepared.imageURLs,
 		prepared.audioFilename,
@@ -3009,6 +3011,7 @@ func (o *Orchestrator) addUserMessageAndEmit(
 func (o *Orchestrator) runAgentResponse(
 	turnCtx context.Context,
 	sess *SessionContext,
+	messageID string,
 	text string,
 	imageURLs []string,
 	audioFilename string,
@@ -3302,11 +3305,10 @@ func (o *Orchestrator) runAgentResponse(
 
 		var historyMessages []HistoryMessage
 		if sess.Strategy == nil || !sess.Strategy.HasNativeSessionSupport() {
-			allMsgs := requestStore.All()
-			if len(allMsgs) > 1 {
-				historyMessages = make([]HistoryMessage, len(allMsgs)-1)
-				for i, m := range allMsgs[:len(allMsgs)-1] {
-					historyMessages[i] = HistoryMessage{Role: m.Role, Body: m.Body}
+			// A queued message was saved before the reply to the turn it waited for, so it is not always the last one.
+			for _, m := range requestStore.All() {
+				if m.ID != messageID {
+					historyMessages = append(historyMessages, HistoryMessage{Role: m.Role, Body: m.Body})
 				}
 			}
 		}
@@ -3768,6 +3770,7 @@ func (o *Orchestrator) drainQueuedTurns(sess *SessionContext) {
 		if runErr := o.runAgentResponse(
 			context.Background(),
 			sess,
+			next.MessageID,
 			next.Text,
 			next.ImageURLs,
 			next.AudioFilename,
