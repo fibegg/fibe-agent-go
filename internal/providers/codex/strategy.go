@@ -2030,6 +2030,16 @@ func (s *OpenaiCodexStrategy) runAppServerTurn(
 		params["outputSchema"] = runtimeOpts.ResponseFormat.Schema
 	}
 
+	// Registered before the turn starts, because Codex can exit right after it accepted the turn.
+	exited := make(chan error, 1)
+	unsubClose := appServer.OnClose(func(closeErr error) {
+		select {
+		case exited <- closeErr:
+		default:
+		}
+	})
+	defer unsubClose()
+
 	raw, err := appServer.Request(ctx, "turn/start", params)
 	if err != nil {
 		return err
@@ -2049,17 +2059,6 @@ func (s *OpenaiCodexStrategy) runAppServerTurn(
 		doneCh:                    make(chan error, 1),
 		assistantTextByItemID:     make(map[string]string),
 	}
-
-	unsubClose := appServer.OnClose(func(closeErr error) {
-		s.notifyMu.Lock()
-		defer s.notifyMu.Unlock()
-		if s.WasStreamInterrupted() {
-			state.finish(provider.ErrInterrupted)
-			return
-		}
-		state.finish(closeErr)
-	})
-	defer unsubClose()
 
 	// Hold notifyMu across attaching appServerTurn and replaying buffered notifications so
 	// concurrent RPC notifications wait until pending messages have been processed in FIFO order.
@@ -2082,6 +2081,17 @@ func (s *OpenaiCodexStrategy) runAppServerTurn(
 	select {
 	case turnErr := <-state.doneCh:
 		return turnErr
+	case closeErr := <-exited:
+		// Everything Codex sent before it exited has been handled, and may have ended the turn already.
+		select {
+		case turnErr := <-state.doneCh:
+			return turnErr
+		default:
+		}
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
+		}
+		return closeErr
 	case <-timer.C:
 		return errors.New("Timed out waiting for Codex app-server turn completion")
 	case <-ctx.Done():

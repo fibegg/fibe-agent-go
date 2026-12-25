@@ -1225,6 +1225,41 @@ func (f fakeRPCErrorClient) OnNotification(func(provider.JSONLineRPCMessage)) fu
 func (f fakeRPCErrorClient) OnClose(func(error)) func()                         { return func() {} }
 func (f fakeRPCErrorClient) Close(...syscall.Signal)                            {}
 
+// fakeExitingRPCClient accepts a turn and exits before it answers the request.
+type fakeExitingRPCClient struct {
+	fakeRPCErrorClient
+	exit func(error)
+}
+
+func (f *fakeExitingRPCClient) OnClose(fn func(error)) func() {
+	f.exit = fn
+	return func() {}
+}
+
+func (f *fakeExitingRPCClient) Request(context.Context, string, any, ...time.Duration) (json.RawMessage, error) {
+	if f.exit != nil {
+		f.exit(errors.New("app-server exited with code 0"))
+	}
+	return json.RawMessage(`{"turn":{"id":"turn-1"}}`), nil
+}
+
+func TestCodexTurnEndsWhenTheAppServerExitsRightAfterItsStart(t *testing.T) {
+	run := func(s *OpenaiCodexStrategy) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.runAppServerTurn(ctx, &fakeExitingRPCClient{}, "thread-1", "hi", "", func(string) {}, nil, nil)
+	}
+	require.EqualError(t, run(NewOpenaiCodexStrategy(false, nil)), "app-server exited with code 0")
+
+	// The turn was completed before the exit.
+	done := NewOpenaiCodexStrategy(false, nil)
+	done.pendingAppServerNotifications = []provider.JSONLineRPCMessage{{
+		Method: "turn/completed",
+		Params: json.RawMessage(`{"threadId":"thread-1","turn":{"id":"turn-1","status":"interrupted"}}`),
+	}}
+	require.True(t, provider.IsInterrupted(run(done)))
+}
+
 func TestCodexSteerReportUnknownDiscrimination(t *testing.T) {
 	ctx := context.Background()
 	s := NewOpenaiCodexStrategy(false, nil)
