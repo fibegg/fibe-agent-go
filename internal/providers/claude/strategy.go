@@ -755,7 +755,7 @@ func (s *ClaudeStrategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 		case <-flight.done:
 			return flight.result, nil
 		case <-ctx.Done():
-			return false, nil
+			return false, ctx.Err()
 		}
 	}
 	flight := &authCheckFlight{done: make(chan struct{})}
@@ -777,7 +777,7 @@ func (s *ClaudeStrategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 	case <-flight.done:
 		return flight.result, nil
 	case <-ctx.Done():
-		return false, nil
+		return false, ctx.Err()
 	}
 }
 

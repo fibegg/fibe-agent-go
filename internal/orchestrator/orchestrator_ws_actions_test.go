@@ -415,6 +415,30 @@ func TestWSActions_StopWhileTheTurnStarts(t *testing.T) {
 	assert.Equal(t, []string{"the reply"}, replies())
 }
 
+func TestUnfinishedSignInCheckKeepsTheKnownState(t *testing.T) {
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.checkAuthFn = func(ctx context.Context) (bool, error) { return false, ctx.Err() }
+	})
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	h.orch.setAllSessionsAuthenticated(true)
+	sub := sess.Subscribe(16)
+	defer sub.Unsubscribe()
+
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	h.orch.checkAndSendAuthStatus(gone, sess)
+	ev, _ := waitForEvent(t, sub, types.WSEventAuthStatus, 2*time.Second)
+	assert.Equal(t, types.AuthStatusAuthenticated, ev.Data["status"])
+	assert.True(t, h.orch.IsAuthenticated())
+	assert.True(t, sess.IsAuthenticated())
+
+	h.orch.checkAndSendAuthStatus(context.Background(), sess)
+	ev, _ = waitForEvent(t, sub, types.WSEventAuthStatus, 2*time.Second)
+	assert.Equal(t, types.AuthStatusUnauthenticated, ev.Data["status"])
+	assert.False(t, sess.IsAuthenticated())
+}
+
 func TestWSActions_LogoutStopsTheRunningTurn(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

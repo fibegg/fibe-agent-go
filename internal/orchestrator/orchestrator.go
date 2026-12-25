@@ -1154,12 +1154,15 @@ func (o *Orchestrator) checkAndSendAuthStatus(ctx context.Context, sess *Session
 	authenticated := false
 	if sess != nil && sess.Strategy != nil {
 		ok, err := sess.Strategy.CheckAuthStatus(ctx)
-		if err == nil && ok {
+		if err != nil {
+			// The client left before the provider answered, which says nothing about the account.
+			authenticated = o.IsAuthenticated()
+		} else if ok {
 			authenticated = true
+			if o.providerUsage != nil {
+				o.providerUsage.FinishCredentialChange()
+			}
 		}
-	}
-	if authenticated && o.providerUsage != nil {
-		o.providerUsage.FinishCredentialChange()
 	}
 	o.SetAuthenticated(authenticated)
 	sessions := o.sessions.All()

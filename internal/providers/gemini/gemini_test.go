@@ -299,6 +299,12 @@ func TestGeminiOAuthFlowAndCheckAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
+	// A caller that leaves before the answer gets an error, not "signed out".
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	_, err = s.CheckAuthStatus(gone)
+	require.ErrorIs(t, err, context.Canceled)
+
 	t.Setenv("GEMINI_FAKE_AUTH", "check-unauth")
 	ok, err = s.CheckAuthStatus(context.Background())
 	require.NoError(t, err)

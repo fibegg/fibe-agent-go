@@ -152,6 +152,7 @@ type Strategy interface {
 	CancelAuth()
 	ClearCredentials()
 	ExecuteLogout(conn LogoutConnection)
+	// CheckAuthStatus returns an error only when ctx ended before the provider answered.
 	CheckAuthStatus(ctx context.Context) (bool, error)
 
 	GetModelArgs(model string) []string

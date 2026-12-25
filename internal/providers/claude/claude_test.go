@@ -1312,6 +1312,12 @@ func TestClaudeStrategyAuthLogoutStatusAndRefreshUsage(t *testing.T) {
 	wg.Wait()
 	require.Equal(t, []bool{true, true, true, true}, results)
 
+	// A caller that leaves before the answer gets an error, not "signed out".
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	_, err = oauthStrat.CheckAuthStatus(gone)
+	require.ErrorIs(t, err, context.Canceled)
+
 	// RefreshProviderUsage: live OAuth header probe + auth status plan label merge!
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("anthropic-ratelimit-unified-5h-utilization", "0.42")

@@ -923,7 +923,7 @@ func (s *Strategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	if err := cmd.Start(); err != nil {
-		return false, nil
+		return false, ctx.Err()
 	}
 
 	var mu sync.Mutex
@@ -971,8 +971,11 @@ func (s *Strategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 	code42OK := isCode42Expected
 	mu.Unlock()
 
-	if wasAuthReq || checkCtx.Err() != nil {
+	if wasAuthReq {
 		return false, nil
+	}
+	if checkCtx.Err() != nil {
+		return false, ctx.Err()
 	}
 	if waitErr == nil {
 		return true, nil

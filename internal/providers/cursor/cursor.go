@@ -860,7 +860,7 @@ func (s *Strategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 	cmd.Stdin = nil
 	out, err := cmd.Output()
 	if err != nil {
-		return false, nil
+		return false, ctx.Err()
 	}
 	var status struct {
 		IsAuthenticated bool `json:"isAuthenticated"`

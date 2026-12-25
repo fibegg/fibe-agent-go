@@ -226,6 +226,12 @@ func TestCursorStrategyEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 
+	// A caller that leaves before the answer gets an error, not "signed out".
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	_, err = oauthStrategy.CheckAuthStatus(gone)
+	require.ErrorIs(t, err, context.Canceled)
+
 	// RefreshProviderUsage unauthenticated -> auth_required
 	snap, err := oauthStrategy.RefreshProviderUsage(context.Background(), nil, nil)
 	require.NoError(t, err)
