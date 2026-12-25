@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -128,6 +129,7 @@ func NewApp(opts Options) (*App, error) {
 	uploadsSvc := uploads.NewUploadsService(uploads.Options{
 		DefaultConversationDataDir: cfg.GetConversationDataDir,
 		ConversationDataDir:        convMgr.DataDirFor,
+		ConversationExists:         func(id string) bool { return convMgr.Get(id) != nil },
 		DataDir:                    cfg.GetDataDir,
 		OCRConversionMaxBytes: func() int64 {
 			return int64(cfg.GetOCRConversionMaxBytes())
@@ -174,11 +176,13 @@ func NewApp(opts Options) (*App, error) {
 	}
 	fibeSyncSvc := fibesync.NewService(fibeCfg, fibesync.Options{
 		SettingsStore: syncSettingsStore,
+		StateFile:     filepath.Join(cfg.GetDataDir(), "fibe-sync-unsent.json"),
 	})
 
 	trafficStore := proxy.NewProviderTrafficStore(proxy.StoreOptions{
 		DefaultDataDir:     cfg.GetConversationDataDir(),
 		DataDirFor:         convMgr.DataDirFor,
+		ConversationExists: func(id string) bool { return convMgr.Get(id) != nil },
 		EncryptionKey:      cfg.GetEncryptionKey(),
 		OnSyncRawProviders: fibeSyncSvc.SyncRawProviders,
 	})

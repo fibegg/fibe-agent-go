@@ -130,6 +130,18 @@ func getGeminiAuthProcessEnv() []string {
 	return envMapToSlice(getGeminiProcessEnvMap(nil, "NO_BROWSER"))
 }
 
+// withoutJSONLines drops stream events, leaving the text the CLI printed itself.
+func withoutJSONLines(output string) string {
+	lines := strings.Split(output, "\n")
+	text := lines[:0]
+	for _, line := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(line), "{") {
+			text = append(text, line)
+		}
+	}
+	return strings.Join(text, "\n")
+}
+
 func getGeminiConfigDir() string {
 	if sessionDir := os.Getenv("SESSION_DIR"); strings.TrimSpace(sessionDir) != "" {
 		return sessionDir
@@ -244,7 +256,12 @@ func (s *Strategy) writeStoredSession(sessionID string) {
 }
 
 func (s *Strategy) clearStoredSession() {
-	s.paths.ClearSessionMarker()
+	_ = s.paths.ClearSessionMarker()
+}
+
+func (s *Strategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return s.paths.ClearSessionMarker()
 }
 
 func (s *Strategy) getGeminiTmpDir() string {
@@ -918,7 +935,7 @@ func (s *Strategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	if err := cmd.Start(); err != nil {
-		return false, nil
+		return false, ctx.Err()
 	}
 
 	var mu sync.Mutex
@@ -966,8 +983,11 @@ func (s *Strategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 	code42OK := isCode42Expected
 	mu.Unlock()
 
-	if wasAuthReq || checkCtx.Err() != nil {
+	if wasAuthReq {
 		return false, nil
+	}
+	if checkCtx.Err() != nil {
+		return false, ctx.Err()
 	}
 	if waitErr == nil {
 		return true, nil
@@ -1029,7 +1049,9 @@ func (s *Strategy) ExecutePromptStreaming(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	s.ensureRuntimeSettings()
 	workspaceDir := s.GetWorkingDir()
 	s.PrepareWorkingDir()
@@ -1091,13 +1113,26 @@ func (s *Strategy) ExecutePromptStreaming(
 	var streamSessionID string
 	var terminalStatus string
 
+	// A reply or a tool result may quote a sign-in link. Only the CLI's own text
+	// is read for one, never with an API key, and a saved Google sign-in takes
+	// the CLI's full sign-in prompt to replace.
+	_, credsErr := os.Stat(filepath.Join(getGeminiConfigDir(), "oauth_creds.json"))
+	signedIn := credsErr == nil
 	detectAndEmitAuthURL := func(output string) bool {
+		if hasAPIKey {
+			return false
+		}
 		mu.Lock()
 		if authURLEmitted {
 			mu.Unlock()
 			return true
 		}
-		match := googleOAuthURLRe.FindString(output)
+		match := ""
+		if !signedIn {
+			match = googleOAuthURLRe.FindString(output)
+		} else if prompt := visitURLRe.FindStringSubmatch(output); prompt != nil {
+			match = googleOAuthURLRe.FindString(prompt[1])
+		}
 		if match == "" {
 			mu.Unlock()
 			return false
@@ -1289,7 +1324,7 @@ func (s *Strategy) ExecutePromptStreaming(
 				soFar := stdoutBuffer.String()
 				mu.Unlock()
 
-				if detectAndEmitAuthURL(soFar) {
+				if detectAndEmitAuthURL(withoutJSONLines(soFar)) {
 					return
 				}
 

@@ -305,14 +305,19 @@ func FinishAgentStream(
 		addOpts.Attachments = files
 	}
 
-	message, _ := deps.MessageStore.Add(addOpts)
-	if deps.FibeSync != nil {
-		msgStore := deps.MessageStore
-		deps.FibeSync.SyncMessages(func() string {
-			b, _ := marshalCompactNoEscape(msgStore.All())
-			return string(b)
-		}, deps.ConversationID)
+	currentID := ""
+	if deps.GetCurrentActivityID != nil {
+		currentID = deps.GetCurrentActivityID()
 	}
+	message, addErr := deps.MessageStore.Add(addOpts)
+	// Link the reply to its turn now: a queued turn can start before any client
+	// reports the story back.
+	if addErr == nil && currentID != "" && deps.ActivityStore != nil {
+		if entry, ok := deps.ActivityStore.GetByID(currentID); ok && entry != nil {
+			_ = deps.MessageStore.FinalizeLastAssistant(entry.Story, currentID)
+		}
+	}
+	syncMessages(deps.FibeSync, deps.MessageStore, deps.ConversationID)
 
 	stepData := map[string]any{
 		"id":        stepID,
@@ -336,12 +341,11 @@ func FinishAgentStream(
 		streamEndData["messageId"] = message.ID
 		streamEndData["body"] = finalText
 	}
+	if currentID != "" {
+		streamEndData["activityId"] = currentID
+	}
 	deps.Send(types.WSEventStreamEnd, streamEndData)
 
-	currentID := ""
-	if deps.GetCurrentActivityID != nil {
-		currentID = deps.GetCurrentActivityID()
-	}
 	if currentID != "" && usage != nil && deps.ActivityStore != nil {
 		deps.ActivityStore.SetUsage(currentID, *usage)
 		if entry, ok := deps.ActivityStore.GetByID(currentID); ok && entry != nil {
@@ -349,12 +353,8 @@ func FinishAgentStream(
 		}
 	}
 
-	if deps.FibeSync != nil && deps.ActivityStore != nil {
-		actStore := deps.ActivityStore
-		deps.FibeSync.SyncActivity(func() string {
-			b, _ := marshalCompactNoEscape(actStore.All())
-			return string(b)
-		}, deps.ConversationID)
+	if deps.ActivityStore != nil {
+		syncActivity(deps.FibeSync, deps.ActivityStore, deps.ConversationID)
 	}
 
 	if deps.ClearLastStreamUsage != nil {

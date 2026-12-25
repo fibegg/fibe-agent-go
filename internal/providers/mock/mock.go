@@ -109,6 +109,7 @@ func (s *Strategy) ListModels(_ context.Context) ([]string, error) {
 }
 
 func (s *Strategy) InterruptAgent() {
+	s.MarkStreamInterrupted()
 	s.mu.Lock()
 	cancel := s.streamCancel
 	s.mu.Unlock()
@@ -137,6 +138,11 @@ func (s *Strategy) ForkSession(_ context.Context, _ string) (string, error) {
 
 func (s *Strategy) AdoptSession(_ string) {
 	// Mock turns have no provider state.
+}
+
+func (s *Strategy) ClearSession() error {
+	// Mock turns have no provider state.
+	return nil
 }
 
 func (s *Strategy) CompactSession(_ context.Context, _ string) error {
@@ -300,6 +306,9 @@ func (s *Strategy) setStreamCancel(fn func()) {
 	s.mu.Lock()
 	s.streamCancel = fn
 	s.mu.Unlock()
+	if s.WasStreamInterrupted() {
+		fn()
+	}
 }
 
 func (s *Strategy) clearStreamCancel() {

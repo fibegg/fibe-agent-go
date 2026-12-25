@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -43,6 +44,7 @@ const (
 	opencodeSessionActionTimeout      = 180 * time.Second
 	opencodeAppServerStartupTimeout   = 20 * time.Second
 	opencodePostStepFinishIdleDelay   = 1500 * time.Millisecond
+	opencodeNoRequestTimeout          = time.Duration(math.MaxInt64)
 )
 
 const yoloConfigJSON = `{
@@ -843,7 +845,7 @@ type openCodeEventState struct {
 	emitMu sync.Mutex
 
 	questions           map[string]context.CancelFunc
-	questionCh          chan struct{}
+	runningTools        map[string]bool
 	progressCh          chan struct{}
 	structuredOutput    any
 	hasStructuredOutput bool
@@ -895,7 +897,7 @@ func newOpenCodeEventState(
 ) *openCodeEventState {
 	return &openCodeEventState{
 		questions:           make(map[string]context.CancelFunc),
-		questionCh:          make(chan struct{}, 1),
+		runningTools:        make(map[string]bool),
 		progressCh:          make(chan struct{}, 1),
 		usageByMessage:      make(map[string]*types.SessionUsageMetrics),
 		usageByStep:         make(map[string]stepUsageEntry),
@@ -928,11 +930,35 @@ func (st *openCodeEventState) signalProgress() {
 	}
 }
 
-func (st *openCodeEventState) signalQuestionChange() {
-	select {
-	case st.questionCh <- struct{}{}:
-	default:
+// isWaiting reports whether the turn waits for something that can be silent for long: an answer or a tool.
+func (st *openCodeEventState) isWaiting() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.questions) > 0 || len(st.runningTools) > 0
+}
+
+// silenceTimer fires when a turn sent nothing for timeout. It stands still while the turn waits.
+type silenceTimer struct {
+	state   *openCodeEventState
+	timeout time.Duration
+	timer   *time.Timer
+	C       <-chan time.Time
+}
+
+// restart must follow every signal on progressCh.
+func (t *silenceTimer) restart() {
+	t.stop()
+	if !t.state.isWaiting() {
+		t.timer = time.NewTimer(t.timeout)
+		t.C = t.timer.C
 	}
+}
+
+func (t *silenceTimer) stop() {
+	if t.timer != nil {
+		t.timer.Stop()
+	}
+	t.timer, t.C = nil, nil
 }
 
 func (st *openCodeEventState) resolveTurnLocked(signal string) {
@@ -1057,8 +1083,12 @@ func (s *OpencodeStrategy) PrepareWorkingDir() {
 	s.paths.PrepareWorkspace()
 }
 
+// HasNativeSessionSupport is false when the next turn starts a new session, so the history is added to the prompt.
 func (s *OpencodeStrategy) HasNativeSessionSupport() bool {
-	return true
+	if useAppServerTransport() {
+		return s.SessionReady()
+	}
+	return s.readStoredSession() != ""
 }
 
 func (s *OpencodeStrategy) SessionReady() bool {
@@ -1087,7 +1117,12 @@ func (s *OpencodeStrategy) writeStoredSession(sessionID string) error {
 }
 
 func (s *OpencodeStrategy) clearStoredSession() {
-	s.paths.ClearSessionMarker()
+	_ = s.paths.ClearSessionMarker()
+}
+
+func (s *OpencodeStrategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return s.paths.ClearSessionMarker()
 }
 
 func (s *OpencodeStrategy) ForkSession(ctx context.Context, model string) (string, error) {
@@ -1768,7 +1803,9 @@ func (s *OpencodeStrategy) executePromptStreamingRun(
 	callbacks *provider.StreamingCallbacks,
 	systemPrompt string,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	workspaceDir := s.GetWorkingDir()
 	s.PrepareWorkingDir()
 	s.ensureYoloConfig(workspaceDir)
@@ -2044,7 +2081,9 @@ func (s *OpencodeStrategy) executePromptStreamingAppServer(
 	systemPrompt string,
 	runtimeOpts *provider.RuntimeOptions,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	s.PrepareWorkingDir()
 	workspaceDir := s.GetWorkingDir()
 	s.ensureYoloConfig(workspaceDir)
@@ -2181,6 +2220,9 @@ func (s *OpencodeStrategy) executePromptStreamingAppServer(
 	}()
 
 	err := func() error {
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
+		}
 		if reusedServer != nil {
 			s.logAppServerPhase(state, "reused", "")
 		} else {
@@ -2534,10 +2576,15 @@ func (s *OpencodeStrategy) postAppServerMessage(
 			Query:   s.appServerQuery(),
 			Body:    body,
 			HasBody: true,
-			Timeout: timeout,
+			Timeout: opencodeNoRequestTimeout,
 		})
 		respCh <- msgResult{raw: raw, err: err}
 	}()
+
+	// This request stays open for the whole turn, so silence ends it and not its age.
+	silence := silenceTimer{state: state, timeout: timeout}
+	silence.restart()
+	defer silence.stop()
 
 	var graceCh <-chan time.Time
 	var graceTimer *time.Timer
@@ -2556,6 +2603,12 @@ func (s *OpencodeStrategy) postAppServerMessage(
 			}
 			return decodeOpenCodeMessageResponse(res.raw), nil
 
+		case <-state.progressCh:
+			silence.restart()
+
+		case <-silence.C:
+			return nil, s.classifyPostError(state, fmt.Errorf("request timed out after %dms", timeout.Milliseconds()), timeout)
+
 		case idleErr := <-idleCh:
 			// Re-publish idle result onto state.idleCh so waitForAppServerTurnEvents sees it if needed,
 			// or rely on state.idle / state.errorResult.
@@ -2564,6 +2617,7 @@ func (s *OpencodeStrategy) postAppServerMessage(
 				cancel()
 				return nil, s.classifyPostError(state, idleErr, timeout)
 			}
+			silence.stop()
 			graceTimer = time.NewTimer(150 * time.Millisecond)
 			graceCh = graceTimer.C
 
@@ -2836,6 +2890,8 @@ func (s *OpencodeStrategy) appServerProviderFailureMessage(state *openCodeEventS
 	}
 }
 
+// waitForAppServerTurnEvents waits for the end of the turn. A turn may take any time while it is busy; one that sends
+// nothing for timeout and waits for nothing fails.
 func (s *OpencodeStrategy) waitForAppServerTurnEvents(
 	ctx context.Context,
 	state *openCodeEventState,
@@ -2861,67 +2917,9 @@ func (s *OpencodeStrategy) waitForAppServerTurnEvents(
 		return provider.ErrInterrupted
 	}
 
-	allowActivityExtension := timeout >= 30*time.Second
-	hardDuration := timeout
-	if allowActivityExtension {
-		ext := timeout * 2
-		if ext > 110*time.Second {
-			ext = 110 * time.Second
-		}
-		if ext > hardDuration {
-			hardDuration = ext
-		}
-	}
-	hardDeadline := time.Now().Add(hardDuration)
-
-	var timer *time.Timer
-	var timerCh <-chan time.Time
-	var pausedAt time.Time
-
-	stopTimer := func() {
-		if timer != nil {
-			timer.Stop()
-			timer = nil
-			timerCh = nil
-		}
-	}
-	defer stopTimer()
-
-	arm := func() {
-		stopTimer()
-		rem := timeout
-		if allowActivityExtension {
-			untilHard := time.Until(hardDeadline)
-			if untilHard < time.Millisecond {
-				untilHard = time.Millisecond
-			}
-			if untilHard < rem {
-				rem = untilHard
-			}
-		}
-		timer = time.NewTimer(rem)
-		timerCh = timer.C
-	}
-
-	syncQuestionPause := func() {
-		state.mu.Lock()
-		hasQuestions := len(state.questions) > 0
-		state.mu.Unlock()
-		if hasQuestions {
-			stopTimer()
-			if pausedAt.IsZero() {
-				pausedAt = time.Now()
-			}
-		} else {
-			if !pausedAt.IsZero() {
-				hardDeadline = hardDeadline.Add(time.Since(pausedAt))
-				pausedAt = time.Time{}
-			}
-			arm()
-		}
-	}
-
-	syncQuestionPause()
+	silence := silenceTimer{state: state, timeout: timeout}
+	silence.restart()
+	defer silence.stop()
 
 	for {
 		var turnCh <-chan turnSignalResult
@@ -2937,18 +2935,9 @@ func (s *OpencodeStrategy) waitForAppServerTurnEvents(
 			return err
 		case res := <-turnCh:
 			return res.err
-		case <-state.questionCh:
-			syncQuestionPause()
 		case <-state.progressCh:
-			if allowActivityExtension {
-				state.mu.Lock()
-				hasQuestions := len(state.questions) > 0
-				state.mu.Unlock()
-				if !hasQuestions && time.Now().Before(hardDeadline) {
-					arm()
-				}
-			}
-		case <-timerCh:
+			silence.restart()
+		case <-silence.C:
 			s.mu.Lock()
 			pCancel := s.activePromptCancel
 			sseCancel := s.activeSSECancel
@@ -3045,6 +3034,11 @@ func (s *OpencodeStrategy) openAppServerEventStream(
 				s.Log.Warn("OpenCode event stream ended unexpectedly: " + err.Error())
 			}
 		}
+		// Without events nothing reports the end of a tool, so silence counts again.
+		state.mu.Lock()
+		clear(state.runningTools)
+		state.mu.Unlock()
+		state.signalProgress()
 	}()
 
 	return &sseStreamHandle{
@@ -3136,22 +3130,25 @@ func (s *OpencodeStrategy) handleOpenCodeEvent(state *openCodeEventState, data s
 			state.callbacks.OnPlan(props.Todos)
 			state.emitMu.Unlock()
 		}
+		if sameSession {
+			state.signalProgress()
+		}
 
 	case "message.updated":
-		state.signalProgress()
 		if info, ok := decodeOpenCodeMessage(props.Info); ok {
 			s.handleOpenCodeMessageInfo(state, info)
 		}
+		state.signalProgress()
 
 	case "message.part.updated":
-		state.signalProgress()
 		if part, ok := decodeOpenCodePart(props.Part); ok {
 			s.handleOpenCodePart(state, part)
 		}
+		state.signalProgress()
 
 	case "message.part.delta":
-		state.signalProgress()
 		s.handleOpenCodePartDelta(state, props)
+		state.signalProgress()
 
 	case "session.error":
 		state.mu.Lock()
@@ -3164,6 +3161,14 @@ func (s *OpencodeStrategy) handleOpenCodeEvent(state *openCodeEventState, data s
 
 	case "session.status":
 		if props.Status != nil {
+			if props.Status.Type != "idle" {
+				state.mu.Lock()
+				sameSession := props.SessionID == state.sessionID
+				state.mu.Unlock()
+				if sameSession {
+					state.signalProgress()
+				}
+			}
 			switch props.Status.Type {
 			case "idle":
 				s.handleOpenCodeSessionIdle(state, props.SessionID)
@@ -3208,7 +3213,7 @@ func (s *OpencodeStrategy) handleOpenCodeQuestionAsked(state *openCodeEventState
 	qCtx, qCancel := context.WithCancel(context.Background())
 	state.questions[id] = qCancel
 	state.mu.Unlock()
-	state.signalQuestionChange()
+	state.signalProgress()
 
 	questions := provider.FormQuestions(props.Questions)
 	go func() {
@@ -3217,7 +3222,7 @@ func (s *OpencodeStrategy) handleOpenCodeQuestionAsked(state *openCodeEventState
 			state.mu.Lock()
 			delete(state.questions, id)
 			state.mu.Unlock()
-			state.signalQuestionChange()
+			state.signalProgress()
 		}()
 
 		var answers [][]string
@@ -3441,6 +3446,12 @@ func (s *OpencodeStrategy) handleOpenCodePart(state *openCodeEventState, part *o
 		if state.postStepIdleTimer != nil {
 			state.postStepIdleTimer.Stop()
 			state.postStepIdleTimer = nil
+		}
+		// "pending" counts too: the model can write a long input without an event.
+		if part.State != nil && (part.State.Status == "running" || part.State.Status == "pending") {
+			state.runningTools[part.ID] = true
+		} else {
+			delete(state.runningTools, part.ID)
 		}
 		state.mu.Unlock()
 		s.emitToolPart(state, part)

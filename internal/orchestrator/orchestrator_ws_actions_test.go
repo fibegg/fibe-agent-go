@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/fibegg/fibe-agent-go/internal/config"
 	"github.com/fibegg/fibe-agent-go/internal/conversation"
+	"github.com/fibegg/fibe-agent-go/internal/fibesync"
 	"github.com/fibegg/fibe-agent-go/internal/mcp"
 	"github.com/fibegg/fibe-agent-go/internal/provider"
 	"github.com/fibegg/fibe-agent-go/internal/stores"
@@ -209,15 +214,35 @@ func TestWSActions_AuthModelEffortModeUsageResetAndPrompts(t *testing.T) {
 
 	// 13. reset_conversation (idle succeeds; busy refused).
 	_, _ = h.convMgr.Get(conversation.InboxConversationID).MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "to clear"})
+	h.strat.mu.Lock()
+	h.strat.clearSessionFn = func() error { return errors.New("read-only file system") }
+	h.strat.mu.Unlock()
+	require.Error(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionResetConversation}))
+	evNotReset, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	assert.Contains(t, evNotReset.Data["message"], "was not reset")
+	assert.NotEmpty(t, h.convMgr.Get(conversation.InboxConversationID).MessageStore.All())
+
+	h.strat.mu.Lock()
+	h.strat.clearSessionFn = nil
+	h.strat.mu.Unlock()
 	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionResetConversation}))
 	_, _ = waitForEvent(t, sub, types.WSEventConversationReset, 2*time.Second)
 	assert.Empty(t, h.convMgr.Get(conversation.InboxConversationID).MessageStore.All())
+	assert.False(t, sess.Strategy.HasNativeSessionSupport(), "a reset forgets the session of the provider")
 
 	sess.SetProcessing(true, nil)
 	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionResetConversation}))
 	evResetErr, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
 	assert.Contains(t, evResetErr.Data["message"], "processing")
 	sess.SetProcessing(false, nil)
+
+	// Between two turns the next message is still in the queue.
+	sess.PushQueuedTurn(&QueuedAgentTurn{ID: "q1", MessageID: "m1", Text: "next"})
+	_, err = h.orch.ResetConversation(context.Background(), conversation.InboxConversationID)
+	assert.ErrorIs(t, err, ErrResetWhileProcessing)
+	sess.ShiftQueuedTurn()
+	_, err = h.orch.ResetConversation(context.Background(), conversation.InboxConversationID)
+	assert.NoError(t, err)
 }
 
 func TestWSActions_ChatQueueSteerSubmitStoryAndInterrupt(t *testing.T) {
@@ -313,6 +338,310 @@ func TestWSActions_ChatQueueSteerSubmitStoryAndInterrupt(t *testing.T) {
 		defer mu.Unlock()
 		return turnCount == 2 && !h.orch.IsProcessing()
 	})
+}
+
+func TestQueuedTurnGetsTheReplyBeforeItAsHistory(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.hasNativeSession = false
+		s.executeFn = func(_ context.Context, prompt, _ string, onChunk func(string), _ *provider.StreamingCallbacks, _ string, _ *provider.RuntimeOptions) error {
+			if strings.HasSuffix(prompt, "first question") {
+				close(started)
+				<-release
+				onChunk("first answer")
+				return nil
+			}
+			onChunk("second answer")
+			return nil
+		}
+	})
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+
+	chatDone := make(chan error, 1)
+	go func() {
+		chatDone <- h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "first question"})
+	}()
+	<-started
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionQueueMessage, Text: "second question"}))
+	close(release)
+	require.NoError(t, <-chatDone)
+	waitForCondition(t, 5*time.Second, "queued turn finished", func() bool {
+		return len(h.strat.getExecuteCalls()) == 2 && !h.orch.IsProcessing()
+	})
+
+	calls := h.strat.getExecuteCalls()
+	assert.Contains(t, calls[1].Prompt, "[Conversation History: 2 prior messages]\nUser: first question\nAssistant: first answer\n")
+	assert.Equal(t, 1, strings.Count(calls[1].Prompt, "second question"))
+}
+
+func TestWSActions_StopWhileTheTurnStarts(t *testing.T) {
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			s.mu.Lock()
+			interrupted := s.interrupted
+			s.mu.Unlock()
+			if interrupted {
+				return provider.ErrInterrupted
+			}
+			onChunk("the reply")
+			return nil
+		}
+	})
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+	replies := func() []string {
+		var out []string
+		for _, m := range h.convMgr.Get(conversation.InboxConversationID).MessageStore.All() {
+			if m.Role == "assistant" {
+				out = append(out, m.Body)
+			}
+		}
+		return out
+	}
+
+	var once sync.Once
+	h.strat.mu.Lock()
+	h.strat.turnStartFn = func() {
+		once.Do(func() {
+			res := h.orch.InterruptFromAPI(conversation.InboxConversationID)
+			assert.True(t, res.Accepted)
+		})
+	}
+	h.strat.mu.Unlock()
+
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "stop this"}))
+	ev, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	assert.Contains(t, ev.Data["message"], "Interrupted")
+	assert.Empty(t, replies())
+
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "run this"}))
+	assert.Equal(t, []string{"the reply"}, replies())
+}
+
+func TestStopReachesTheProviderWhenTheFileCheckpointHasJustEnded(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetProcessing(true, nil)
+	cancelled := false
+	h.orch.setCheckpointCancel(sess, func() { cancelled = true })
+
+	require.True(t, h.orch.InterruptFromAPI(conversation.InboxConversationID).Accepted)
+	assert.True(t, cancelled)
+	h.strat.mu.Lock()
+	assert.Equal(t, 1, h.strat.interruptCount)
+	h.strat.mu.Unlock()
+}
+
+func TestUnfinishedSignInCheckKeepsTheKnownState(t *testing.T) {
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.checkAuthFn = func(ctx context.Context) (bool, error) { return false, ctx.Err() }
+	})
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	h.orch.setAllSessionsAuthenticated(true)
+	sub := sess.Subscribe(16)
+	defer sub.Unsubscribe()
+
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	h.orch.checkAndSendAuthStatus(gone, sess)
+	ev, _ := waitForEvent(t, sub, types.WSEventAuthStatus, 2*time.Second)
+	assert.Equal(t, types.AuthStatusAuthenticated, ev.Data["status"])
+	assert.True(t, h.orch.IsAuthenticated())
+	assert.True(t, sess.IsAuthenticated())
+
+	h.orch.checkAndSendAuthStatus(context.Background(), sess)
+	ev, _ = waitForEvent(t, sub, types.WSEventAuthStatus, 2*time.Second)
+	assert.Equal(t, types.AuthStatusUnauthenticated, ev.Data["status"])
+	assert.False(t, sess.IsAuthenticated())
+}
+
+func TestWSActions_LogoutStopsTheRunningTurn(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	turns, running, mostRunning := 0, 0, 0
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			mu.Lock()
+			turns++
+			turn := turns
+			running++
+			mostRunning = max(mostRunning, running)
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				running--
+				mu.Unlock()
+			}()
+			if turn == 1 {
+				close(started)
+				<-release
+				return provider.ErrInterrupted
+			}
+			onChunk("the second reply")
+			return nil
+		}
+	})
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+
+	chatDone := make(chan error, 1)
+	go func() {
+		chatDone <- h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "first"})
+	}()
+	<-started
+
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionLogout}))
+	h.strat.mu.Lock()
+	assert.Equal(t, 1, h.strat.interruptCount)
+	h.strat.mu.Unlock()
+	ev, _ := waitForEvent(t, sub, types.WSEventAuthStatus, 2*time.Second)
+	assert.Equal(t, types.AuthStatusUnauthenticated, ev.Data["status"])
+	assert.Equal(t, true, ev.Data["isProcessing"], "the turn is shown until its provider has stopped")
+	assert.True(t, h.orch.InterruptFromAPI(conversation.InboxConversationID).Accepted, "the turn can still be stopped")
+
+	h.orch.setAllSessionsAuthenticated(true)
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "second"}))
+	close(release)
+	require.NoError(t, <-chatDone)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 2, turns)
+	assert.Equal(t, 1, mostRunning, "the second turn waits for the end of the first")
+	assert.False(t, h.orch.IsProcessing())
+}
+
+func TestWSActions_NoTurnStartsBesideASessionAction(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+	send := func(text string) {
+		require.NoError(t, h.orch.handleChatMessage(context.Background(), sess, text, nil, "", "", nil, nil))
+	}
+
+	// The action begins after the message passed the first check.
+	require.True(t, h.orch.sessions.TryAddSessionAction(conversation.InboxConversationID))
+	send("too early")
+	ev, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	assert.Equal(t, types.ErrorCodeAgentBusy, ev.Data["message"])
+	assert.False(t, sess.IsProcessing())
+	assert.Nil(t, h.orch.getActiveRun(sess))
+	assert.Empty(t, h.strat.getExecuteCalls())
+
+	h.orch.sessions.DeleteSessionAction(conversation.InboxConversationID)
+	send("now")
+	assert.Len(t, h.strat.getExecuteCalls(), 1)
+}
+
+func TestQueuedTurnCannotBeEditedOnceItRuns(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	turn := &QueuedAgentTurn{ID: "q1", MessageID: "m1", Text: "wait"}
+	sess.PushQueuedTurn(turn)
+
+	require.True(t, h.orch.tryLockQueuedTurn(sess, turn))
+	require.False(t, h.orch.tryLockQueuedTurn(sess, turn), "one edit at a time")
+	h.orch.unlockQueueTurn(turn)
+
+	// The queue takes the entry after an edit or delete has looked it up.
+	require.Same(t, turn, sess.ShiftQueuedTurn())
+	require.False(t, h.orch.tryLockQueuedTurn(sess, turn))
+}
+
+func TestWSActions_EveryClientHearsHowATurnEnds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		message string
+	}{
+		"failed":  {errors.New("the provider is not available"), "the provider is not available"},
+		"stopped": {provider.ErrInterrupted, "Interrupted before producing output."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHarness(t, func(s *fakeStrategy) {
+				s.executeFn = func(_ context.Context, _, _ string, _ func(string), cb *provider.StreamingCallbacks, _ string, _ *provider.RuntimeOptions) error {
+					cb.OnReasoningStart()
+					cb.OnReasoningChunk("thinking")
+					return tc.err
+				}
+			})
+			sender, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+			require.NoError(t, err)
+			sender.SetAuthenticated(true)
+			other, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+			require.NoError(t, err)
+			sub := other.Subscribe(128)
+			defer sub.Unsubscribe()
+
+			require.NoError(t, h.orch.HandleClientMessage(sender, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "hello"}))
+
+			end, seen := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+			assert.Equal(t, tc.message, end.Data["message"])
+			assert.Equal(t, conversation.InboxConversationID, end.Data["conversationId"])
+			var stepStatus any
+			reasoningEnded := false
+			for _, ev := range seen {
+				switch ev.Type {
+				case types.WSEventThinkingStep:
+					stepStatus = ev.Data["status"]
+				case types.WSEventReasoningEnd:
+					reasoningEnded = true
+				}
+			}
+			assert.Equal(t, "complete", stepStatus)
+			assert.True(t, reasoningEnded)
+		})
+	}
+}
+
+func TestWSActions_FailedSaveIsReportedAndDoesNotBlockLaterMessages(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+	send := func(text string) error {
+		return h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: text})
+	}
+	require.NoError(t, send("first"))
+	require.Len(t, h.strat.getExecuteCalls(), 1)
+	_ = drainEvents(sub, 50*time.Millisecond)
+
+	// A directory in place of messages.json makes the save fail.
+	bundle := h.convMgr.Get(conversation.InboxConversationID)
+	require.NotNil(t, bundle)
+	require.NoError(t, bundle.MessageStore.Flush(true))
+	storePath := filepath.Join(h.convMgr.DataDirFor(conversation.InboxConversationID), "messages.json")
+	require.NoError(t, os.Remove(storePath))
+	require.NoError(t, os.MkdirAll(filepath.Join(storePath, "blocked"), 0o755))
+	before := bundle.MessageStore.All()
+	require.Error(t, send("lost"))
+	ev, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	assert.Equal(t, messageNotSaved, ev.Data["message"])
+	assert.Len(t, bundle.MessageStore.All(), len(before))
+	assert.False(t, h.orch.IsProcessing())
+
+	require.NoError(t, os.RemoveAll(storePath))
+	require.NoError(t, send("second"))
+	calls := h.strat.getExecuteCalls()
+	require.Len(t, calls, 2)
+	assert.Contains(t, calls[1].Prompt, "second")
 }
 
 func TestSessionActions_ForkAndCompact(t *testing.T) {
@@ -599,6 +928,90 @@ func TestBootRecovery_InterruptedTurnPendingRequestsAndAttachFileMCP(t *testing.
 	require.Len(t, reply1.Attachments, 1)
 	assert.Equal(t, "report.png", reply1.Attachments[0].OriginalFilename)
 	assert.Equal(t, "Generated report", reply1.Attachments[0].Caption)
+}
+
+func TestModelAndEffortAreSavedAfterTheDefaultConversationWasErased(t *testing.T) {
+	h := newTestHarness(t)
+	require.NoError(t, h.orch.handleSetModel("model-before"))
+	require.NoError(t, h.orch.handleSetEffort("low"))
+	require.Equal(t, "model-before", h.orch.EffectiveModel())
+
+	require.True(t, h.convMgr.EraseDefault(nil))
+	assert.NotEqual(t, "model-before", h.orch.EffectiveModel())
+
+	require.NoError(t, h.orch.handleSetModel("model-after"))
+	require.NoError(t, h.orch.handleSetEffort("high"))
+	assert.Equal(t, "model-after", h.orch.EffectiveModel())
+
+	// What a restarted Agent reads.
+	dir := h.convMgr.DataDirFor(conversation.DefaultConversationID)
+	assert.Equal(t, "model-after", stores.NewModelStore(stores.ModelStoreOptions{DataDir: dir}).Get())
+	assert.Equal(t, "high", stores.NewEffortStore(stores.EffortStoreOptions{DataDir: dir}).Get())
+}
+
+func TestInitCopiesToFibeWhatItDidNotGet(t *testing.T) {
+	h := newTestHarness(t)
+	idle, err := h.convMgr.Create("Idle")
+	require.NoError(t, err)
+	_, err = h.convMgr.Get(idle.ID).MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "not copied before the stop"})
+	require.NoError(t, err)
+	h.convMgr.Get(idle.ID).ActivityStore.CreateWithEntry(types.StoredStoryEntry{ID: "s1", Type: "step", Message: "worked", Timestamp: isoNow()})
+	copiedBefore, err := h.convMgr.Create("Copied before the stop")
+	require.NoError(t, err)
+	_, err = h.convMgr.Get(copiedBefore.ID).MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "copied before the stop"})
+	require.NoError(t, err)
+	stateFile := filepath.Join(t.TempDir(), "unsent.json")
+	require.NoError(t, os.WriteFile(stateFile, []byte(`["`+idle.ID+`","deleted-meanwhile"]`), 0o600))
+
+	var mu sync.Mutex
+	copied := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Content        string `json:"content"`
+			ConversationID string `json:"conversation_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		copied[r.URL.Path+" "+body.ConversationID] = body.Content
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	h.orch.fibeSync = fibesync.NewService(fibesync.StaticConfig{
+		SyncEnabled: true, APIURL: srv.URL, APIKey: "key", AgentID: "7",
+	}, fibesync.Options{StateFile: stateFile})
+	defer h.orch.fibeSync.Close()
+
+	require.NoError(t, h.orch.Init(context.Background()))
+	require.NoError(t, h.orch.fibeSync.Flush(context.Background()))
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Len(t, copied, 2)
+	assert.Contains(t, copied["/api/agents/7/messages "+idle.ID], "not copied before the stop")
+	assert.Contains(t, copied["/api/agents/7/activity "+idle.ID], "worked")
+}
+
+func TestNothingOfADeletedConversationIsCopiedToFibe(t *testing.T) {
+	h := newTestHarness(t)
+	conv, err := h.convMgr.Create("Deleted")
+	require.NoError(t, err)
+	bundle := h.convMgr.Get(conv.ID)
+	_, err = bundle.MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "private"})
+	require.NoError(t, err)
+
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent.Add(1) }))
+	defer srv.Close()
+	h.orch.fibeSync = fibesync.NewService(fibesync.StaticConfig{
+		SyncEnabled: true, APIURL: srv.URL, APIKey: "key", AgentID: "7",
+	})
+	defer h.orch.fibeSync.Close()
+
+	require.True(t, h.convMgr.Delete(conv.ID, func() { h.orch.fibeSync.Forget(conv.ID) }))
+	// A turn that ends in the same moment still asks for the copy.
+	h.orch.syncConversation(conv.ID, bundle.MessageStore, bundle.ActivityStore)
+	require.NoError(t, h.orch.fibeSync.Flush(context.Background()))
+	assert.Zero(t, sent.Load())
 }
 
 func TestRuntimeStatusLiveStateAndModelOptions(t *testing.T) {

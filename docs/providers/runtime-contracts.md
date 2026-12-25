@@ -41,8 +41,9 @@ Strategies live in `internal/providers/` (one sub-package per provider:
 `executePromptStreaming(prompt, model, onChunk, callbacks?, systemPrompt?, runtimeOptions?)`.
 Optional: `ensureSettings()` (write provider config before the first run),
 `getWorkingDir()`, `prepareWorkingDir()`, `getModelArgs(model)`, `listModels()`,
-`interruptAgent()`, `steerAgent(message)` (steer or queue while busy; see
-`MULTI.md`) and `hasNativeSessionSupport()`.
+`interruptAgent()` (a turn that is still starting ends before the provider gets
+its message), `steerAgent(message)` (steer or queue while busy; see `MULTI.md`)
+and `hasNativeSessionSupport()`.
 
 ## Authentication modes
 
@@ -251,6 +252,9 @@ The HTTP app-server remains the default transport. The optional `run` transport
 resumes the exact saved session with `--session`; a legacy marker retains its
 one-time latest-session migration. The example uses supported `--auto`, while
 permission settings and structured output remain owned by the runtime.
+A turn has no time limit while it sends output, runs a tool or waits for an
+answer. It fails after 60 seconds without any of these, adjustable with
+`OPENCODE_APP_SERVER_TURN_TIMEOUT_MS`.
 
 - [OpenCode CLI, authentication, models and run flags](https://opencode.ai/docs/cli/)
 - [OpenCode app-server contract](https://opencode.ai/docs/server/)

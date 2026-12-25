@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,8 @@ var (
 	ErrInvalidAgentMode            = errors.New("Invalid agent mode")
 )
 
+const messageNotSaved = "Your message was not saved, so the Agent did not receive it. Send it again. If this keeps happening, check the free disk space on the Host of the Agent."
+
 // Options configures Orchestrator dependencies.
 type Options struct {
 	Config              *config.ConfigService
@@ -52,8 +55,6 @@ type Options struct {
 	FibeMCPDaemon       *mcp.FibeMCPDaemonService
 	ProviderUsage       *usage.ProviderUsageService
 	Checkpoints         *checkpoints.FileCheckpointsService
-	ModelStore          *stores.ModelStore
-	EffortStore         *stores.EffortStore
 	AgentModeStore      *stores.AgentModeStore
 
 	// SkipWriteMCPConfig disables writing provider MCP config files during Init (for isolated tests).
@@ -158,6 +159,7 @@ type WSClientMessage struct {
 	ResponseFormat      json.RawMessage          `json:"responseFormat,omitempty"`
 	BusyPolicy          BusyPolicy               `json:"busyPolicy,omitempty"`
 	Story               []types.StoredStoryEntry `json:"story,omitempty"`
+	ActivityID          string                   `json:"activityId,omitempty"` // turn that Story belongs to
 	PromptID            string                   `json:"promptId,omitempty"`
 	QuestionID          string                   `json:"questionId,omitempty"`
 	Answer              *string                  `json:"answer,omitempty"`
@@ -257,8 +259,6 @@ type Orchestrator struct {
 	fibeMCPDaemon    *mcp.FibeMCPDaemonService
 	providerUsage    *usage.ProviderUsageService
 	checkpoints      *checkpoints.FileCheckpointsService
-	modelStore       *stores.ModelStore
-	effortStore      *stores.EffortStore
 	agentModeStore   *stores.AgentModeStore
 	skipWriteMCP     bool
 
@@ -305,14 +305,6 @@ func New(opts Options) *Orchestrator {
 	if sessions == nil {
 		sessions = NewSessionRegistry(opts.StrategyRegistry)
 	}
-	modelStore := opts.ModelStore
-	if modelStore == nil && opts.ConversationManager != nil {
-		modelStore = opts.ConversationManager.ModelStore()
-	}
-	effortStore := opts.EffortStore
-	if effortStore == nil && opts.ConversationManager != nil {
-		effortStore = opts.ConversationManager.EffortStore()
-	}
 	modeStore := opts.AgentModeStore
 	if modeStore == nil && opts.ConversationManager != nil {
 		modeStore = opts.ConversationManager.AgentModeStore()
@@ -331,8 +323,6 @@ func New(opts Options) *Orchestrator {
 		fibeMCPDaemon:     opts.FibeMCPDaemon,
 		providerUsage:     opts.ProviderUsage,
 		checkpoints:       opts.Checkpoints,
-		modelStore:        modelStore,
-		effortStore:       effortStore,
 		agentModeStore:    modeStore,
 		skipWriteMCP:      opts.SkipWriteMCPConfig,
 		acceptedRequests:  make(map[requestReceiptKey]struct{}),
@@ -484,15 +474,19 @@ func (o *Orchestrator) Init(ctx context.Context) error {
 	}
 
 	// 8. Recover interrupted turns from turn-in-progress.json markers.
-	interruptedTurns, _ := o.conversations.RecoverInterruptedTurns()
-	for _, convID := range interruptedTurns {
-		if b := o.conversations.Get(convID); b != nil && o.fibeSync != nil {
-			store := b.MessageStore
-			o.fibeSync.SyncMessages(func() string {
-				raw, _ := marshalCompactNoEscape(store.All())
-				return string(raw)
-			}, convID)
+	recovered, _ := o.conversations.RecoverInterruptedTurns()
+
+	// Copy to FIBE what it did not get before the stop.
+	resend := func(conversationID string) {
+		if b := o.conversations.Get(conversationID); b != nil {
+			o.syncConversation(conversationID, b.MessageStore, b.ActivityStore)
 		}
+	}
+	for _, conversationID := range recovered {
+		resend(conversationID)
+	}
+	if o.fibeSync != nil {
+		o.fibeSync.ResendUnsent(resend)
 	}
 
 	// 9. Recover running (mark outcome_unknown) and pending (re-admit in queue order) API requests.
@@ -687,10 +681,25 @@ func (o *Orchestrator) SetAgentMode(mode string) string {
 	return resolved
 }
 
+// modelStore and effortStore ask for the store on each use, because erasing the default conversation replaces it.
+func (o *Orchestrator) modelStore() *stores.ModelStore {
+	if o.conversations == nil {
+		return nil
+	}
+	return o.conversations.ModelStore()
+}
+
+func (o *Orchestrator) effortStore() *stores.EffortStore {
+	if o.conversations == nil {
+		return nil
+	}
+	return o.conversations.EffortStore()
+}
+
 // EffectiveModel returns the currently selected model or default model.
 func (o *Orchestrator) EffectiveModel() string {
-	if o.modelStore != nil {
-		return o.modelStore.Get()
+	if store := o.modelStore(); store != nil {
+		return store.Get()
 	}
 	if o.config != nil {
 		return o.config.GetDefaultModel()
@@ -700,8 +709,8 @@ func (o *Orchestrator) EffectiveModel() string {
 
 // EffectiveEffort returns the currently selected reasoning effort or default effort.
 func (o *Orchestrator) EffectiveEffort() string {
-	if o.effortStore != nil {
-		return o.effortStore.Get()
+	if store := o.effortStore(); store != nil {
+		return store.Get()
 	}
 	if o.config != nil {
 		return o.config.GetDefaultEffort()
@@ -1021,11 +1030,13 @@ func (o *Orchestrator) HandleWSMessage(ctx *SessionContext, raw []byte) error {
 
 // HandleClientMessage dispatches all 20 chat WebSocket actions with exact busy guards and error handling.
 func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMessage) error {
-	if ctx == nil || ctx.IsDestroyed() {
+	if ctx == nil {
 		return nil
 	}
 	convID := ctx.ConversationID()
-	if o.conversations != nil && o.conversations.IsRetiring(convID) {
+	// An erased conversation comes back empty and takes the message. The sessions of a deleted one are destroyed.
+	o.waitRetirement(convID)
+	if ctx.IsDestroyed() {
 		return nil
 	}
 
@@ -1033,7 +1044,7 @@ func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMess
 		msg.Action == types.WSActionQueueMessage ||
 		msg.Action == types.WSActionSteerMessage ||
 		msg.Action == types.WSActionResetConversation
-	if isMutatingAction && ((o.checkpoints != nil && o.checkpoints.IsRestoring()) || o.sessions.HasSessionAction(convID)) {
+	if isMutatingAction && o.hasSessionAction(convID) {
 		ctx.Send(types.WSEventError, map[string]any{"message": types.ErrorCodeAgentBusy})
 		return nil
 	}
@@ -1067,7 +1078,7 @@ func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMess
 			responseFormat: msg.ResponseFormat,
 		})
 	case types.WSActionSubmitStory:
-		err = o.handleSubmitStory(ctx, msg.Story)
+		err = o.handleSubmitStory(ctx, msg.ActivityID, msg.Story)
 	case types.WSActionGetModel:
 		ctx.Send(types.WSEventModelUpdated, map[string]any{"model": o.EffectiveModel()})
 	case types.WSActionSetModel:
@@ -1137,6 +1148,10 @@ func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMess
 			})
 			return nil
 		}
+		switch msg.Action {
+		case types.WSActionSendChatMessage, types.WSActionQueueMessage, types.WSActionSteerMessage:
+			ctx.Send(types.WSEventError, map[string]any{"message": messageNotSaved})
+		}
 		return err
 	}
 	return nil
@@ -1146,12 +1161,15 @@ func (o *Orchestrator) checkAndSendAuthStatus(ctx context.Context, sess *Session
 	authenticated := false
 	if sess != nil && sess.Strategy != nil {
 		ok, err := sess.Strategy.CheckAuthStatus(ctx)
-		if err == nil && ok {
+		if err != nil {
+			// The client left before the provider answered, which says nothing about the account.
+			authenticated = o.IsAuthenticated()
+		} else if ok {
 			authenticated = true
+			if o.providerUsage != nil {
+				o.providerUsage.FinishCredentialChange()
+			}
 		}
-	}
-	if authenticated && o.providerUsage != nil {
-		o.providerUsage.FinishCredentialChange()
 	}
 	o.SetAuthenticated(authenticated)
 	sessions := o.sessions.All()
@@ -1240,13 +1258,11 @@ func (o *Orchestrator) handleLogout(sess *SessionContext) {
 		o.providerUsage.BeginCredentialChange()
 	}
 	o.setAllSessionsAuthenticated(false)
-	for _, s := range o.sessions.All() {
-		s.SetProcessing(false, nil)
+	// Each turn frees its conversation when its provider has stopped, so no second turn starts beside it.
+	for _, s := range o.processingSessions() {
+		o.interruptSession(s)
 	}
-	o.sessions.Broadcast(types.WSEventAuthStatus, map[string]any{
-		"status":        types.AuthStatusUnauthenticated,
-		"anyProcessing": false,
-	})
+	o.sessions.BroadcastAuthStatus(types.AuthStatusUnauthenticated, nil)
 	if sess.Strategy != nil {
 		sess.Strategy.ExecuteLogout(o.createLogoutConnection(sess))
 	}
@@ -1529,6 +1545,8 @@ func (o *Orchestrator) SendMessageFromAPI(ctx context.Context, req SendMessageRe
 		}
 		return APISendResult{}, err
 	}
+
+	o.waitRetirement(strings.TrimSpace(req.ConversationID))
 
 	// 2. Unidentified send bypasses receipt & generation fences.
 	if req.RequestID == "" {
@@ -1920,10 +1938,11 @@ func (o *Orchestrator) sendApiMessage(
 	}
 
 	// Atomically reserve sess and register activeRun so immediate steer/interrupt sees it.
-	sess.SetProcessing(true, responseFormat)
-	run := &activeRun{}
-	o.setActiveRun(sess, run)
+	run := o.tryBeginTurnLocked(sess, responseFormat)
 	o.reserveMu.Unlock()
+	if run == nil {
+		return APISendResult{Accepted: false, Error: types.ErrorCodeAgentBusy}, nil
+	}
 
 	prepared, err := o.addUserMessageAndEmit(sess, text, images, "", "", attachmentFilenames, admission)
 	if err != nil {
@@ -1977,6 +1996,7 @@ func (o *Orchestrator) sendApiMessage(
 		if runErr := o.runAgentResponse(
 			context.Background(),
 			sess,
+			prepared.messageID,
 			prepared.text,
 			prepared.imageURLs,
 			prepared.audioFilename,
@@ -2061,8 +2081,8 @@ func (o *Orchestrator) interruptSession(ctx *SessionContext) {
 	o.runsMu.Unlock()
 	if cancelCheckpoint != nil {
 		cancelCheckpoint()
-		return
 	}
+	// Also with a checkpoint: it can end just now, and the provider is asked next.
 	if ctx.Strategy != nil {
 		ctx.Strategy.InterruptAgent()
 	}
@@ -2109,7 +2129,7 @@ func (o *Orchestrator) DeleteQueuedTurn(ctx context.Context, conversationID, tur
 	}
 
 	bundle, err := o.sessionBundle(sess)
-	if err != nil || !o.isCurrentStore(sess, bundle.MessageStore, false) || !o.tryLockQueueTurn(removed) {
+	if err != nil || !o.isCurrentStore(sess, bundle.MessageStore, false) || !o.tryLockQueuedTurn(sess, removed) {
 		qc := sess.QueuedTurnsCount()
 		return QueueDeleteResult{
 			Removed:        false,
@@ -2191,7 +2211,7 @@ func (o *Orchestrator) UpdateQueuedTurn(
 	}
 
 	bundle, err := o.sessionBundle(sess)
-	if err != nil || !o.isCurrentStore(sess, bundle.MessageStore, false) || !o.tryLockQueueTurn(turn) {
+	if err != nil || !o.isCurrentStore(sess, bundle.MessageStore, false) || !o.tryLockQueuedTurn(sess, turn) {
 		return QueueUpdateResult{Updated: false}, nil
 	}
 	defer func() {
@@ -2215,7 +2235,7 @@ func (o *Orchestrator) UpdateQueuedTurn(
 		requestedPolicy = turn.Policy
 	}
 	policy := requestedPolicy
-	if policy == BusyPolicySteer && delivery != nil &&
+	if policy == BusyPolicySteer &&
 		(len(bytes.TrimSpace(turn.ResponseFormat)) > 0 || sess.HasActiveResponseFormat()) {
 		policy = BusyPolicyQueue
 	}
@@ -2472,10 +2492,12 @@ func (o *Orchestrator) handleChatMessage(
 			responseFormat:      responseFormat,
 		})
 	}
-	sess.SetProcessing(true, responseFormat)
-	run := &activeRun{}
-	o.setActiveRun(sess, run)
+	run := o.tryBeginTurnLocked(sess, responseFormat)
 	o.reserveMu.Unlock()
+	if run == nil {
+		sess.Send(types.WSEventError, map[string]any{"message": types.ErrorCodeAgentBusy})
+		return nil
+	}
 
 	o.sessions.Broadcast(types.WSEventSessionsUpdated, map[string]any{
 		"count":         o.sessions.Size(),
@@ -2486,12 +2508,17 @@ func (o *Orchestrator) handleChatMessage(
 	if err != nil {
 		o.clearActiveRun(sess, run)
 		sess.SetProcessing(false, nil)
+		o.sessions.Broadcast(types.WSEventSessionsUpdated, map[string]any{
+			"count":         o.sessions.Size(),
+			"anyProcessing": o.IsProcessing(),
+		})
 		o.drainQueuedTurns(sess)
 		return err
 	}
 	_ = o.runAgentResponse(
 		ctx,
 		sess,
+		prepared.messageID,
 		prepared.text,
 		prepared.imageURLs,
 		prepared.audioFilename,
@@ -2960,18 +2987,14 @@ func (o *Orchestrator) addUserMessageAndEmit(
 		}
 	}
 	if flushErr != nil {
-		if admission != nil && admission.existing == nil {
+		// The sender is told that the message was not saved, so it must not show up later without an answer.
+		if admission == nil || admission.existing == nil {
 			_, _ = msgStore.RemoveByID(userMsg.ID, false)
 		}
 		return preparedUserMessage{}, flushErr
 	}
 
-	if o.fibeSync != nil {
-		o.fibeSync.SyncMessages(func() string {
-			b, _ := marshalCompactNoEscape(msgStore.All())
-			return string(b)
-		}, convID)
-	}
+	syncMessages(o.fibeSync, msgStore, convID)
 
 	pubMsg := types.ToPublicMessage(userMsg)
 	o.sessions.BroadcastToConversation(convID, types.WSEventMessage, publicMessageToMap(pubMsg))
@@ -2992,6 +3015,7 @@ func (o *Orchestrator) addUserMessageAndEmit(
 func (o *Orchestrator) runAgentResponse(
 	turnCtx context.Context,
 	sess *SessionContext,
+	messageID string,
 	text string,
 	imageURLs []string,
 	audioFilename string,
@@ -3108,12 +3132,9 @@ func (o *Orchestrator) runAgentResponse(
 	}
 
 	hasResponseFormat := len(bytes.TrimSpace(responseFormat)) > 0
+	// Every client of the conversation saw the turn start, so all of them hear how it ended.
 	sendRunError := func(data map[string]any) {
-		if hasResponseFormat {
-			o.sessions.BroadcastToConversation(convID, types.WSEventError, data)
-		} else {
-			sess.Send(types.WSEventError, data)
-		}
+		o.sessions.BroadcastToConversation(convID, types.WSEventError, data)
 	}
 
 	var usageGen int64
@@ -3288,11 +3309,10 @@ func (o *Orchestrator) runAgentResponse(
 
 		var historyMessages []HistoryMessage
 		if sess.Strategy == nil || !sess.Strategy.HasNativeSessionSupport() {
-			allMsgs := requestStore.All()
-			if len(allMsgs) > 1 {
-				historyMessages = make([]HistoryMessage, len(allMsgs)-1)
-				for i, m := range allMsgs[:len(allMsgs)-1] {
-					historyMessages[i] = HistoryMessage{Role: m.Role, Body: m.Body}
+			// A queued message was saved before the reply to the turn it waited for, so it is not always the last one.
+			for _, m := range requestStore.All() {
+				if m.ID != messageID {
+					historyMessages = append(historyMessages, HistoryMessage{Role: m.Role, Body: m.Body})
 				}
 			}
 		}
@@ -3552,7 +3572,7 @@ func (o *Orchestrator) runAgentResponse(
 				)
 				replyMessage = &savedMsg
 			} else if sess.PendingSteerRestart() {
-				sess.Send(types.WSEventThinkingStep, map[string]any{
+				o.sessions.BroadcastToConversation(convID, types.WSEventThinkingStep, map[string]any{
 					"id":        syntheticStep.ID,
 					"title":     syntheticStep.Title,
 					"status":    "complete",
@@ -3560,14 +3580,14 @@ func (o *Orchestrator) runAgentResponse(
 					"timestamp": isoNow(),
 				})
 				if sess.ReasoningTextAccumulated() != "" {
-					sess.Send(types.WSEventReasoningEnd, map[string]any{})
+					o.sessions.BroadcastToConversation(convID, types.WSEventReasoningEnd, map[string]any{})
 					sess.ClearReasoningText()
 				}
 				sess.SetCurrentActivityID("")
 				sess.SetLastStreamUsage(nil)
 				sess.SetPendingSteerRestart(false)
 			} else {
-				sess.Send(types.WSEventThinkingStep, map[string]any{
+				o.sessions.BroadcastToConversation(convID, types.WSEventThinkingStep, map[string]any{
 					"id":        syntheticStep.ID,
 					"title":     syntheticStep.Title,
 					"status":    "complete",
@@ -3575,7 +3595,7 @@ func (o *Orchestrator) runAgentResponse(
 					"timestamp": isoNow(),
 				})
 				if sess.ReasoningTextAccumulated() != "" {
-					sess.Send(types.WSEventReasoningEnd, map[string]any{})
+					o.sessions.BroadcastToConversation(convID, types.WSEventReasoningEnd, map[string]any{})
 					sess.ClearReasoningText()
 				}
 				sess.SetCurrentActivityID("")
@@ -3597,7 +3617,7 @@ func (o *Orchestrator) runAgentResponse(
 			if types.IsProviderAuthFailureMessage(message) {
 				o.SetAuthenticated(false)
 			}
-			sess.Send(types.WSEventThinkingStep, map[string]any{
+			o.sessions.BroadcastToConversation(convID, types.WSEventThinkingStep, map[string]any{
 				"id":        syntheticStep.ID,
 				"title":     syntheticStep.Title,
 				"status":    "complete",
@@ -3606,7 +3626,7 @@ func (o *Orchestrator) runAgentResponse(
 			})
 			o.persistAgentErrorActivity(sess, message)
 			if sess.ReasoningTextAccumulated() != "" {
-				sess.Send(types.WSEventReasoningEnd, map[string]any{})
+				o.sessions.BroadcastToConversation(convID, types.WSEventReasoningEnd, map[string]any{})
 				sess.ClearReasoningText()
 			}
 			sess.SetCurrentActivityID("")
@@ -3646,13 +3666,7 @@ func (o *Orchestrator) persistAgentErrorActivity(sess *SessionContext, message s
 			"entry": *entry,
 		})
 	}
-	if o.fibeSync != nil {
-		actStore := bundle.ActivityStore
-		o.fibeSync.SyncActivity(func() string {
-			b, _ := marshalCompactNoEscape(actStore.All())
-			return string(b)
-		}, sess.ConversationID())
-	}
+	syncActivity(o.fibeSync, bundle.ActivityStore, sess.ConversationID())
 }
 
 func (o *Orchestrator) emitQueueUpdate(sess *SessionContext, removedMessageID string) {
@@ -3719,18 +3733,19 @@ func (o *Orchestrator) drainQueuedTurns(sess *SessionContext) {
 		if next.Identified || hasReq {
 			reply = o.popQueuedReply(next)
 		}
+		// Before the entry leaves the queue, so the conversation is never free in between.
+		run := o.beginTurnLocked(sess, next.ResponseFormat)
 		sess.ShiftQueuedTurn()
 
 		if (next.Identified || hasReq) &&
 			(reply == nil || !hasReq || reqReceipt.State != "pending" || !o.matchesReplyDelivery(sess, reply.owner)) {
+			o.clearActiveRun(sess, run)
+			sess.SetProcessing(false, nil)
 			o.reserveMu.Unlock()
 			o.emitQueueUpdate(sess, "")
 			continue
 		}
 
-		sess.SetProcessing(true, next.ResponseFormat)
-		run := &activeRun{}
-		o.setActiveRun(sess, run)
 		o.reserveMu.Unlock()
 
 		o.emitQueueUpdate(sess, "")
@@ -3753,6 +3768,7 @@ func (o *Orchestrator) drainQueuedTurns(sess *SessionContext) {
 		if runErr := o.runAgentResponse(
 			context.Background(),
 			sess,
+			next.MessageID,
 			next.Text,
 			next.ImageURLs,
 			next.AudioFilename,
@@ -3771,7 +3787,7 @@ func (o *Orchestrator) drainQueuedTurns(sess *SessionContext) {
 
 // --- Story, Model, Effort, Reset ---
 
-func (o *Orchestrator) handleSubmitStory(sess *SessionContext, story []types.StoredStoryEntry) error {
+func (o *Orchestrator) handleSubmitStory(sess *SessionContext, activityID string, story []types.StoredStoryEntry) error {
 	bundle, err := o.sessionBundle(sess)
 	if err != nil {
 		return err
@@ -3780,7 +3796,14 @@ func (o *Orchestrator) handleSubmitStory(sess *SessionContext, story []types.Sto
 	actStore := bundle.ActivityStore
 	convID := sess.ConversationID()
 
-	if actID := sess.CurrentActivityID(); actID != "" {
+	actID := sess.CurrentActivityID()
+	if activityID != "" && actID != "" && activityID != actID {
+		// A later turn is already running; its activity is not this story's.
+		o.log.Debug("Ignoring submit_story for an earlier turn.")
+		return nil
+	}
+
+	if actID != "" {
 		entry, ok := actStore.GetByID(actID)
 		var backendStory []types.StoredStoryEntry
 		if ok && entry != nil {
@@ -3802,13 +3825,14 @@ func (o *Orchestrator) handleSubmitStory(sess *SessionContext, story []types.Sto
 				"entry": *finalEntry,
 			})
 		}
-		sess.SetCurrentActivityID("")
+		sess.ClearCurrentActivityID(actID)
 	} else {
 		o.log.Debug("Received submit_story but currentActivityId is null (possible duplicate from another tab).")
 		allMsgs := msgStore.All()
 		if len(allMsgs) > 0 {
 			lastMsg := allMsgs[len(allMsgs)-1]
-			if lastMsg.Role == "assistant" && len(story) > len(lastMsg.Story) {
+			if lastMsg.Role == "assistant" && len(story) > len(lastMsg.Story) &&
+				(activityID == "" || activityID == lastMsg.ActivityID) {
 				if err := msgStore.FinalizeLastAssistant(story, lastMsg.ActivityID); err != nil {
 					return err
 				}
@@ -3819,26 +3843,51 @@ func (o *Orchestrator) handleSubmitStory(sess *SessionContext, story []types.Sto
 		}
 	}
 
-	if o.fibeSync != nil {
-		o.fibeSync.SyncMessages(func() string {
-			b, _ := marshalCompactNoEscape(msgStore.All())
-			return string(b)
-		}, convID)
-		o.fibeSync.SyncActivity(func() string {
-			b, _ := marshalCompactNoEscape(actStore.All())
-			return string(b)
-		}, convID)
-	}
+	o.syncConversation(convID, msgStore, actStore)
 	_ = msgStore.Flush(false)
 	_ = actStore.Flush()
 	return nil
 }
 
+func (o *Orchestrator) syncConversation(conversationID string, messages *stores.MessageStore, activities *stores.ActivityStore) {
+	syncMessages(o.fibeSync, messages, conversationID)
+	syncActivity(o.fibeSync, activities, conversationID)
+}
+
+// syncMessages copies the messages of a conversation to FIBE. A retired store gives nothing: FIBE would create the
+// deleted conversation again.
+func syncMessages(target *fibesync.FibeSyncService, store *stores.MessageStore, conversationID string) {
+	if target == nil {
+		return
+	}
+	target.SyncMessages(func() string {
+		b, _ := marshalCompactNoEscape(store.All())
+		if store.Retired() {
+			return ""
+		}
+		return string(b)
+	}, conversationID)
+}
+
+// syncActivity is syncMessages for the activity log.
+func syncActivity(target *fibesync.FibeSyncService, store *stores.ActivityStore, conversationID string) {
+	if target == nil {
+		return
+	}
+	target.SyncActivity(func() string {
+		b, _ := marshalCompactNoEscape(store.All())
+		if store.Retired() {
+			return ""
+		}
+		return string(b)
+	}, conversationID)
+}
+
 func (o *Orchestrator) handleSetModel(model string) error {
 	value := strings.TrimSpace(model)
-	if o.modelStore != nil {
-		value = o.modelStore.Set(model)
-		_ = o.modelStore.Flush()
+	if store := o.modelStore(); store != nil {
+		value = store.Set(model)
+		_ = store.Flush()
 	}
 	o.sessions.Broadcast(types.WSEventModelUpdated, map[string]any{"model": value})
 	return nil
@@ -3846,9 +3895,9 @@ func (o *Orchestrator) handleSetModel(model string) error {
 
 func (o *Orchestrator) handleSetEffort(effort string) error {
 	value := types.ResolveEffort(effort)
-	if o.effortStore != nil {
-		value = o.effortStore.Set(effort)
-		_ = o.effortStore.Flush()
+	if store := o.effortStore(); store != nil {
+		value = store.Set(effort)
+		_ = store.Flush()
 	}
 	o.sessions.Broadcast(types.WSEventEffortUpdated, map[string]any{"effort": value})
 	return nil
@@ -3862,19 +3911,28 @@ func (o *Orchestrator) handleResetConversationWS(sess *SessionContext) error {
 		})
 		return nil
 	}
+	if err != nil {
+		sess.Send(types.WSEventError, map[string]any{
+			"message": "The conversation was not reset. Try again.",
+		})
+	}
 	return err
 }
 
-// ResetConversation stops the conversation runtime, clears checkpoints, archives and resets
-// message & activity stores, flushes stores, and broadcasts conversation_reset.
-// Refuses while any session is processing or this conversation has queue preparations / identified queued turns.
+// ResetConversation stops the conversation runtime, forgets the provider's session, clears checkpoints, archives and
+// resets message & activity stores, flushes stores, and broadcasts conversation_reset.
+// Refuses while any session is processing or this conversation has messages in or on the way to its queue.
 func (o *Orchestrator) ResetConversation(_ context.Context, conversationID string) (string, error) {
 	if conversationID == "" {
 		conversationID = conversation.DefaultConversationID
 	}
+	if !o.sessions.TryAddSessionAction(conversationID) {
+		return "", ErrResetWhileProcessing
+	}
+	defer o.sessions.DeleteSessionAction(conversationID)
 	for _, s := range o.sessions.All() {
-		if s.IsProcessing() ||
-			(s.ConversationID() == conversationID && (s.QueuePreparations() > 0 || s.HasIdentifiedQueuedTurns())) {
+		// Between two turns only the queue shows that the next one is about to start.
+		if s.IsProcessing() || (s.ConversationID() == conversationID && s.IsReserved()) {
 			return "", ErrResetWhileProcessing
 		}
 	}
@@ -3885,6 +3943,9 @@ func (o *Orchestrator) ResetConversation(_ context.Context, conversationID strin
 	}
 
 	o.sessions.StopConversationRuntime(conversationID)
+	if err := o.clearProviderSession(conversationID); err != nil {
+		return "", fmt.Errorf("clear the provider session: %w", err)
+	}
 	resetAt := isoNow()
 	if o.checkpoints != nil {
 		o.checkpoints.Clear(conversationID)
@@ -3900,6 +3961,27 @@ func (o *Orchestrator) ResetConversation(_ context.Context, conversationID strin
 		"resetAt": resetAt,
 	})
 	return resetAt, nil
+}
+
+// clearProviderSession covers every open session, because each one keeps its own unsent steer text.
+func (o *Orchestrator) clearProviderSession(conversationID string) error {
+	open := o.sessions.SessionsForConversation(conversationID)
+	if len(open) == 0 {
+		strategy, err := o.sessions.StrategyFor(conversationID)
+		if err != nil {
+			return err
+		}
+		return strategy.ClearSession()
+	}
+	for _, s := range open {
+		if s.Strategy == nil {
+			continue
+		}
+		if err := s.Strategy.ClearSession(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- Helpers & Concurrency Primitives ---
@@ -3973,7 +4055,7 @@ func (o *Orchestrator) finishStreamDeps(
 	}
 	return FinishAgentStreamDeps{
 		MessageStore:  bundle.MessageStore,
-		ModelStore:    o.modelStore,
+		ModelStore:    o.modelStore(),
 		ActivityStore: bundle.ActivityStore,
 		FibeSync:      o.fibeSync,
 		Send: func(eventType string, data map[string]any) {
@@ -4015,18 +4097,18 @@ func (o *Orchestrator) flushBundleStores(bundle *conversation.ConversationBundle
 		defer wg.Done()
 		_ = bundle.ActivityStore.Flush()
 	}()
-	if o.modelStore != nil {
+	if store := o.modelStore(); store != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = o.modelStore.Flush()
+			_ = store.Flush()
 		}()
 	}
-	if o.effortStore != nil {
+	if store := o.effortStore(); store != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = o.effortStore.Flush()
+			_ = store.Flush()
 		}()
 	}
 	wg.Wait()
@@ -4171,6 +4253,34 @@ func (o *Orchestrator) setActiveRun(sess *SessionContext, run *activeRun) {
 	o.runsMu.Unlock()
 }
 
+// beginTurnLocked reserves sess for a turn. The caller holds reserveMu.
+func (o *Orchestrator) beginTurnLocked(sess *SessionContext, responseFormat json.RawMessage) *activeRun {
+	// Before the session shows as processing: a stop from then on is meant for this turn.
+	if sess.Strategy != nil {
+		sess.Strategy.ResetStreamInterrupted()
+	}
+	sess.SetProcessing(true, responseFormat)
+	run := &activeRun{}
+	o.setActiveRun(sess, run)
+	return run
+}
+
+// tryBeginTurnLocked is beginTurnLocked for a new message. It returns nil while a fork, compaction, checkpoint restore
+// or reset runs. Those are registered before they look for a running turn, so one of the two always sees the other.
+func (o *Orchestrator) tryBeginTurnLocked(sess *SessionContext, responseFormat json.RawMessage) *activeRun {
+	run := o.beginTurnLocked(sess, responseFormat)
+	if o.hasSessionAction(sess.ConversationID()) {
+		o.clearActiveRun(sess, run)
+		sess.SetProcessing(false, nil)
+		return nil
+	}
+	return run
+}
+
+func (o *Orchestrator) hasSessionAction(conversationID string) bool {
+	return (o.checkpoints != nil && o.checkpoints.IsRestoring()) || o.sessions.HasSessionAction(conversationID)
+}
+
 func (o *Orchestrator) getActiveRun(sess *SessionContext) *activeRun {
 	o.runsMu.Lock()
 	defer o.runsMu.Unlock()
@@ -4209,14 +4319,11 @@ func (o *Orchestrator) clearCheckpointCancel(sess *SessionContext) {
 	o.runsMu.Unlock()
 }
 
-func (o *Orchestrator) tryLockQueueTurn(turn *QueuedAgentTurn) bool {
-	o.runsMu.Lock()
-	defer o.runsMu.Unlock()
-	if _, busy := o.queueOperations[turn]; busy {
-		return false
-	}
-	o.queueOperations[turn] = struct{}{}
-	return true
+// tryLockQueuedTurn locks an entry that still waits. It fails for one that began to run since it was looked up.
+func (o *Orchestrator) tryLockQueuedTurn(sess *SessionContext, turn *QueuedAgentTurn) bool {
+	o.reserveMu.Lock()
+	defer o.reserveMu.Unlock()
+	return slices.Contains(sess.QueuedTurnsSnapshot(), turn) && o.tryLockQueueTurns([]*QueuedAgentTurn{turn})
 }
 
 func (o *Orchestrator) unlockQueueTurn(turn *QueuedAgentTurn) {

@@ -532,6 +532,19 @@ func TestBusyPolicy_RejectQueueSteerAndFallbacks(t *testing.T) {
 	liveBefore, err := h.orch.GetLiveState(conversation.InboxConversationID)
 	require.NoError(t, err)
 	require.Equal(t, 1, liveBefore.QueuedTurns)
+
+	// Neither does it join the running turn when the user asks for that later.
+	steersBefore := len(h.strat.getSteerCalls())
+	_, err = h.orch.UpdateQueuedTurn(context.Background(), conversation.InboxConversationID, liveBefore.Queue[0].ID, QueueUpdateRequest{
+		Policy: BusyPolicySteer,
+	})
+	require.NoError(t, err)
+	assert.Len(t, h.strat.getSteerCalls(), steersBefore)
+	liveBefore, err = h.orch.GetLiveState(conversation.InboxConversationID)
+	require.NoError(t, err)
+	require.Equal(t, 1, liveBefore.QueuedTurns)
+	assert.Equal(t, "queue", liveBefore.Queue[0].Policy)
+
 	delRes, err := h.orch.DeleteQueuedTurn(context.Background(), conversation.InboxConversationID, liveBefore.Queue[0].ID)
 	require.NoError(t, err)
 	assert.True(t, delRes.Removed)

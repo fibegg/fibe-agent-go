@@ -725,7 +725,12 @@ func (s *OpenaiCodexStrategy) writeSessionID(sessionID string) error {
 }
 
 func (s *OpenaiCodexStrategy) clearSessionID() {
-	s.paths.ClearSessionMarker()
+	_ = s.paths.ClearSessionMarker()
+}
+
+func (s *OpenaiCodexStrategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return s.paths.ClearSessionMarker()
 }
 
 func (s *OpenaiCodexStrategy) GetWorkingDir() string {
@@ -1088,7 +1093,10 @@ func (s *OpenaiCodexStrategy) ExecuteAuth(conn provider.AuthConnection) {
 		parseMu.Unlock()
 
 		s.mu.Lock()
-		c := s.currentConnection
+		var c provider.AuthConnection
+		if s.authStdin == stdin {
+			c = s.currentConnection
+		}
 		s.mu.Unlock()
 		if c != nil {
 			if emitURL != "" {
@@ -1121,14 +1129,17 @@ func (s *OpenaiCodexStrategy) ExecuteAuth(conn provider.AuthConnection) {
 	go func() {
 		ioWg.Wait()
 		waitErr := cmd.Wait()
+		_ = stdin.Close()
 		s.mu.Lock()
+		if s.authStdin != stdin {
+			// Cancelled or started again: the connection belongs to the new sign-in.
+			s.mu.Unlock()
+			return
+		}
 		c := s.currentConnection
 		s.currentConnection = nil
-		if s.authStdin == stdin {
-			s.authStdin = nil
-		}
+		s.authStdin = nil
 		s.mu.Unlock()
-		_ = stdin.Close()
 		s.SetAuthCancel(nil)
 
 		if c != nil {
@@ -1403,7 +1414,8 @@ func (s *OpenaiCodexStrategy) CompactSession(ctx context.Context, model string) 
 }
 
 func (s *OpenaiCodexStrategy) InterruptAgent() {
-	s.MarkStreamInterrupted()
+	// Marked first and only once: the next queued turn can start while the app server is still being closed.
+	s.BaseCLI.InterruptAgent()
 	s.mu.Lock()
 	srv := s.appServer
 	turn := s.appServerTurn
@@ -1434,7 +1446,6 @@ func (s *OpenaiCodexStrategy) InterruptAgent() {
 	if turn != nil {
 		turn.finish(provider.ErrInterrupted)
 	}
-	s.BaseCLI.InterruptAgent()
 }
 
 func (s *OpenaiCodexStrategy) SteerAgent(
@@ -1547,7 +1558,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingExec(
 	callbacks *provider.StreamingCallbacks,
 	systemPrompt string,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	if s.UseAPITokenMode {
 		s.EnsureSettings()
 	}
@@ -1735,7 +1748,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 	systemPrompt string,
 	runtimeOpts *provider.RuntimeOptions,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	if s.UseAPITokenMode {
 		s.EnsureSettings()
 	}
@@ -1769,8 +1784,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 		s.pendingAppServerNotifications = nil
 		s.activeAppServerThreadID = ""
 		s.activeAppServerTurnID = ""
-		srv := s.appServer
-		s.appServer = nil
+		if s.appServer == codexRPCClient(appServer) {
+			s.appServer = nil
+		}
 		s.mu.Unlock()
 
 		var tokens *codexProviderTokens
@@ -1791,12 +1807,13 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 			}
 			s.emitProviderUsage(callbacks.OnProviderUsage, capturedThreadID, usageStartedAt, lastTok, prevBase, totalTok)
 		}
-		if srv != nil {
-			srv.Close()
-		}
+		appServer.Close()
 	}()
 
 	err := func() error {
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
+		}
 		if err := s.initializeAppServer(ctx, appServer, 0); err != nil {
 			return err
 		}
@@ -1835,6 +1852,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 		}
 		if existingSessionID == "" && capturedThreadID != "" {
 			s.clearSessionID()
+		}
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
 		}
 		return err
 	}
@@ -2011,6 +2031,16 @@ func (s *OpenaiCodexStrategy) runAppServerTurn(
 		params["outputSchema"] = runtimeOpts.ResponseFormat.Schema
 	}
 
+	// Registered before the turn starts, because Codex can exit right after it accepted the turn.
+	exited := make(chan error, 1)
+	unsubClose := appServer.OnClose(func(closeErr error) {
+		select {
+		case exited <- closeErr:
+		default:
+		}
+	})
+	defer unsubClose()
+
 	raw, err := appServer.Request(ctx, "turn/start", params)
 	if err != nil {
 		return err
@@ -2030,17 +2060,6 @@ func (s *OpenaiCodexStrategy) runAppServerTurn(
 		doneCh:                    make(chan error, 1),
 		assistantTextByItemID:     make(map[string]string),
 	}
-
-	unsubClose := appServer.OnClose(func(closeErr error) {
-		s.notifyMu.Lock()
-		defer s.notifyMu.Unlock()
-		if s.WasStreamInterrupted() {
-			state.finish(provider.ErrInterrupted)
-			return
-		}
-		state.finish(closeErr)
-	})
-	defer unsubClose()
 
 	// Hold notifyMu across attaching appServerTurn and replaying buffered notifications so
 	// concurrent RPC notifications wait until pending messages have been processed in FIFO order.
@@ -2063,6 +2082,17 @@ func (s *OpenaiCodexStrategy) runAppServerTurn(
 	select {
 	case turnErr := <-state.doneCh:
 		return turnErr
+	case closeErr := <-exited:
+		// Everything Codex sent before it exited has been handled, and may have ended the turn already.
+		select {
+		case turnErr := <-state.doneCh:
+			return turnErr
+		default:
+		}
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
+		}
+		return closeErr
 	case <-timer.C:
 		return errors.New("Timed out waiting for Codex app-server turn completion")
 	case <-ctx.Done():

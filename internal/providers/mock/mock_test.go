@@ -132,8 +132,10 @@ func TestMockInterruptAgent(t *testing.T) {
 	s := New(nil)
 	s.authDelay = 5 * time.Second
 
-	// Safe when no stream is running.
+	// A stop before the stream starts ends the turn that was already admitted.
 	s.InterruptAgent()
+	require.True(t, provider.IsInterrupted(s.ExecutePromptStreaming(context.Background(), "prompt", "model", func(string) {}, nil, "", nil)))
+	s.ResetStreamInterrupted()
 
 	errCh := make(chan error, 1)
 	go func() {

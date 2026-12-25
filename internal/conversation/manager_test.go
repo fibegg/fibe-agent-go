@@ -440,6 +440,72 @@ func TestEraseDefaultAndMountTable(t *testing.T) {
 		require.NotEqual(t, gen, newGen)
 	})
 
+	t.Run("the history is gone before anything else, so a crash cannot bring it back", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "default")
+		m := newTestManager(t, Options{DataDir: dir, DefaultConvDir: root})
+		bundle := m.Get(DefaultConversationID)
+		bundle.MessageStore.AddSimple("user", "private note")
+		require.NoError(t, bundle.MessageStore.Flush(true))
+		bundle.ActivityStore.CreateWithEntry(types.StoredStoryEntry{ID: "s1", Type: "step", Message: "private step"})
+		require.NoError(t, bundle.ActivityStore.Flush())
+		require.NoError(t, os.WriteFile(filepath.Join(root, "messages.previous.json"), []byte(`[]`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "a-large-file.bin"), []byte("x"), 0o600))
+
+		origUnlink := m.fs.unlink
+		var left []string
+		m.fs.unlink = func(p string) error {
+			if filepath.Base(p) == "a-large-file.bin" {
+				for _, name := range historyFiles {
+					if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+						left = append(left, name)
+					}
+				}
+			}
+			return origUnlink(p)
+		}
+		require.True(t, m.EraseDefault(nil))
+		require.Empty(t, left)
+		require.NoFileExists(t, filepath.Join(root, "a-large-file.bin"))
+	})
+
+	t.Run("a reader during the erase waits and sees the empty conversation", func(t *testing.T) {
+		dir := t.TempDir()
+		m := newTestManager(t, Options{DataDir: dir, DefaultConvDir: filepath.Join(dir, "default")})
+		old := m.Get(DefaultConversationID).MessageStore
+		old.AddSimple("user", "private note")
+		require.NoError(t, old.Flush(true))
+
+		unlinking := make(chan struct{})
+		release := make(chan struct{})
+		origUnlink := m.fs.unlink
+		m.fs.unlink = func(p string) error {
+			if filepath.Base(p) == "messages.json" {
+				close(unlinking)
+				<-release
+			}
+			return origUnlink(p)
+		}
+		erased := make(chan bool, 1)
+		go func() { erased <- m.EraseDefault(nil) }()
+		<-unlinking
+
+		read := make(chan []types.StoredMessage, 1)
+		go func() {
+			msgs, _ := m.Messages(DefaultConversationID)
+			read <- msgs
+		}()
+		select {
+		case msgs := <-read:
+			t.Fatalf("read %d messages while the conversation was erased", len(msgs))
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(release)
+		require.True(t, <-erased)
+		require.Empty(t, <-read)
+		require.Empty(t, m.Get(DefaultConversationID).MessageStore.All())
+	})
+
 	t.Run("ignores EBUSY errors and propagates non-EBUSY removal failures", func(t *testing.T) {
 		dir := t.TempDir()
 		root := filepath.Join(dir, "default")

@@ -316,12 +316,22 @@ func (a *App) handleDataPrivacyExport(w http.ResponseWriter, _ *http.Request) {
 
 func (a *App) handleDataPrivacyDelete(w http.ResponseWriter, _ *http.Request) {
 	erased := a.conversations.EraseDefault(func() {
+		if a.checkpoints != nil {
+			a.checkpoints.Clear(conversation.DefaultConversationID)
+		}
 		a.sessions.DestroyConversation(conversation.DefaultConversationID)
+		a.fibeSync.Forget(conversation.DefaultConversationID)
+		a.trafficStore.Forget(conversation.DefaultConversationID)
 	})
+	// Again after removal: a read in between would have reloaded the old file.
+	a.trafficStore.Forget(conversation.DefaultConversationID)
 	if !erased {
 		security.WriteHTTPError(w, http.StatusInternalServerError, "Failed to delete conversation data")
 		return
 	}
+	// The model and effort of the Agent are kept with the default conversation, so they are back at their defaults.
+	a.sessions.Broadcast(types.WSEventModelUpdated, map[string]any{"model": a.orch.EffectiveModel()})
+	a.sessions.Broadcast(types.WSEventEffortUpdated, map[string]any{"effort": a.orch.EffectiveEffort()})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"message": "Data deleted successfully",
@@ -877,7 +887,12 @@ func (a *App) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 			a.checkpoints.Clear(id)
 		}
 		a.sessions.DestroyConversation(id)
+		a.fibeSync.Forget(id)
+		a.trafficStore.Forget(id)
 	})
+	if ok {
+		a.trafficStore.Forget(id)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": ok})
 }
 

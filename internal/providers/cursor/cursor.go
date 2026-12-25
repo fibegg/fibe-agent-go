@@ -572,7 +572,12 @@ func (s *Strategy) writeSessionID(sessionID string) {
 }
 
 func (s *Strategy) clearSessionID() {
-	_ = os.Remove(s.getSessionMarkerPath())
+	_ = provider.RemoveIfExists(s.getSessionMarkerPath())
+}
+
+func (s *Strategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return provider.RemoveIfExists(s.getSessionMarkerPath())
 }
 
 func (s *Strategy) GetModelArgs(model string) []string {
@@ -720,20 +725,17 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		stateMu.Unlock()
 
 		s.mu.Lock()
-		isSameCmd := s.activeAuthCmd == cmd
-		if isSameCmd {
-			s.activeAuthCmd = nil
+		if s.activeAuthCmd != cmd {
+			// Cancelled or started again: the connection belongs to the new sign-in.
+			s.mu.Unlock()
+			return
 		}
-		sameConn := s.currentConn == conn
-		if sameConn {
-			s.currentConn = nil
-		}
+		s.activeAuthCmd = nil
+		s.currentConn = nil
 		s.mu.Unlock()
-		if isSameCmd {
-			s.SetAuthCancel(nil)
-		}
+		s.SetAuthCancel(nil)
 
-		if !sameConn || wasTimedOut || conn == nil {
+		if wasTimedOut || conn == nil {
 			return
 		}
 		if waitErr == nil {
@@ -859,7 +861,7 @@ func (s *Strategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 	cmd.Stdin = nil
 	out, err := cmd.Output()
 	if err != nil {
-		return false, nil
+		return false, ctx.Err()
 	}
 	var status struct {
 		IsAuthenticated bool `json:"isAuthenticated"`
@@ -910,7 +912,9 @@ func (s *Strategy) ExecutePromptStreaming(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	s.EnsureSettings()
 
 	playgroundDir := s.GetWorkingDir()

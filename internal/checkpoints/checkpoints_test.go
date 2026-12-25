@@ -596,6 +596,61 @@ func TestRestoreTransactionalRollbackOnPartialFailure(t *testing.T) {
 	}
 }
 
+func TestFailedRestoreThatChangedNothingAddsNoCheckpoint(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores folder permissions")
+	}
+	env := newTestEnv(t)
+	ctx := context.Background()
+	require.NoError(t, os.MkdirAll(env.path("locked"), 0o755))
+	env.put("locked/file", "before")
+	end := env.svc.BeforeTurn(ctx, "default")
+	require.NotNil(t, end)
+	env.put("locked/file", "after")
+	end(ctx)
+
+	entries, err := env.svc.List(ctx, "default", "app")
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	prev, err := env.svc.Preview(ctx, "default", "app", entries[0].ID)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Chmod(env.path("locked"), 0o555))
+	t.Cleanup(func() { _ = os.Chmod(env.path("locked"), 0o755) })
+	_, err = env.svc.RestoreFiles(ctx, "default", "app", entries[0].ID, prev.Revision, []string{"locked/file"}, true)
+	requireHTTPError(t, err, http.StatusConflict, "Check files and refresh the preview")
+	require.Equal(t, "after", env.read("locked/file"))
+
+	remaining, err := env.svc.List(ctx, "default", "app")
+	require.NoError(t, err)
+	require.Equal(t, entries, remaining)
+}
+
+func TestRestoreReportsFilesItCouldNotPutBack(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	env.put("a.txt", "before-a")
+	env.put("b.txt", "before-b")
+	before, err := ScanWorktree(ctx, env.root)
+	require.NoError(t, err)
+	env.put("a.txt", "after-a")
+	env.put("b.txt", "after-b")
+	after, err := ScanWorktree(ctx, env.root)
+	require.NoError(t, err)
+
+	failed := errors.New("stopped")
+	err = restoreWorktreeWithHook(ctx, env.root, after.Identity, ChangesBetween(before, after), func(index int, _ string) error {
+		if index == 0 {
+			return nil
+		}
+		env.put("a.txt", "edited meanwhile")
+		return failed
+	})
+	require.ErrorIs(t, err, failed)
+	require.ErrorIs(t, err, errRestoreIncomplete)
+	require.Equal(t, "edited meanwhile", env.read("a.txt"))
+}
+
 func TestIgnoredPrefixGitignoreChangeAndEmptyFilesAndUnbornHead(t *testing.T) {
 	// Test 1: .gitignore change must not make previously ignored files look like creations.
 	env := newTestEnv(t)

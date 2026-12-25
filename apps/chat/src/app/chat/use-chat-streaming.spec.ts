@@ -294,4 +294,18 @@ describe('useChatStreaming', () => {
     expect(result.current.streamingText).toBe('');
     rafSpy.mockRestore();
   });
+
+  it('replaceStreamText swaps in the server copy of the reply', () => {
+    const onStreamEndCallback = vi.fn();
+    const { result } = renderHook(() =>
+      useChatStreaming({ onStreamEndCallback, resetForNewStream: vi.fn() })
+    );
+    act(() => {
+      result.current.handleStreamChunk('partial');
+      result.current.replaceStreamText('the whole reply');
+    });
+    expect(result.current.streamingText).toBe('the whole reply');
+    act(() => result.current.handleStreamEnd());
+    expect(onStreamEndCallback.mock.calls[0][0]).toBe('the whole reply');
+  });
 });

@@ -108,6 +108,11 @@ if [ "${GEMINI_FAKE_MODE:-}" = "model-not-found" ]; then
   echo "ModelNotFoundError: requested entity was not found" >&2
   exit 1
 fi
+if [ "${GEMINI_FAKE_MODE:-}" = "quoted-auth-url" ]; then
+  echo '{"type":"message","role":"assistant","content":"Open https://accounts.google.com/o/oauth2/v2/auth?x=quoted"}'
+  echo '{"type":"result","status":"success"}'
+  exit 0
+fi
 if [ "${GEMINI_FAKE_MODE:-}" = "auth-url" ]; then
   echo "Please visit https://accounts.google.com/o/oauth2/v2/auth?x=1" >&2
   exec sleep 5
@@ -299,6 +304,12 @@ func TestGeminiOAuthFlowAndCheckAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
+	// A caller that leaves before the answer gets an error, not "signed out".
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	_, err = s.CheckAuthStatus(gone)
+	require.ErrorIs(t, err, context.Canceled)
+
 	t.Setenv("GEMINI_FAKE_AUTH", "check-unauth")
 	ok, err = s.CheckAuthStatus(context.Background())
 	require.NoError(t, err)
@@ -408,7 +419,14 @@ func TestGeminiStreamingSessionsToolsAndRecovery(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "successful result")
 
-	// 7. Auth URL during streaming emits OnAuthRequired
+	// 7. With an API key a sign-in link in the output leaves the turn running.
+	t.Setenv("GEMINI_FAKE_MODE", "quoted-auth-url")
+	require.NoError(t, s.ExecutePromptStreaming(context.Background(), "hi", "pro", func(string) {}, nil, "", nil))
+
+	// Without one, the CLI printing the link asks for sign-in.
+	t.Setenv("GEMINI_API_KEY", "")
+	s.UseAPITokenMode = false
+	require.NoError(t, s.ExecutePromptStreaming(context.Background(), "hi", "pro", func(string) {}, nil, "", nil))
 	t.Setenv("GEMINI_FAKE_MODE", "auth-url")
 	var authRequiredURL string
 	err = s.ExecutePromptStreaming(context.Background(), "hi", "pro", func(string) {}, &provider.StreamingCallbacks{
@@ -417,6 +435,8 @@ func TestGeminiStreamingSessionsToolsAndRecovery(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Authentication required")
 	require.Equal(t, "https://accounts.google.com/o/oauth2/v2/auth?x=1", authRequiredURL)
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	s.UseAPITokenMode = true
 
 	// 8. InterruptAgent returns ErrInterrupted
 	t.Setenv("GEMINI_FAKE_MODE", "hang")

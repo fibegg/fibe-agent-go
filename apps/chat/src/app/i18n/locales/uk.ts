@@ -492,6 +492,7 @@ export const uk: Record<TranslationKey, string> = {
   'fileEditor.failedLoadFile': 'Не вдалося завантажити файл',
   'fileEditor.failedLoad': 'Не вдалося завантажити',
   'fileEditor.saveFailed': 'Не вдалося зберегти файл',
+  'fileEditor.changedSinceOpened': 'Файл змінився після того, як ви його відкрили. Скопіюйте свої зміни та відкрийте файл знову.',
   'fileEditor.fileSaved': 'Файл збережено',
   'fileEditor.saveTitle': 'Зберегти (Cmd+S)',
   'fileEditor.save': 'Зберегти',

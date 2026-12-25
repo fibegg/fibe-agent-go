@@ -517,7 +517,11 @@ func (s *stdioServer) handleMessage(ctx context.Context, msg jsonRPCRequest, mod
 }
 
 func (s *stdioServer) callLocalAPI(ctx context.Context, tool string, args map[string]any) (any, error) {
-	convID := resolveToolConversationID(tool, args, s.cfg.ChatConversationID, s.cfg.ConversationID)
+	// The conversation whose turn started this server. CONVERSATION_ID is one value for the whole Agent.
+	convID := s.cfg.ChatConversationID
+	if convID == "" {
+		convID = s.cfg.ConversationID
+	}
 	payload := LocalToolCallRequest{
 		RequestID:      uuid.NewString(),
 		Tool:           tool,
@@ -564,33 +568,6 @@ func (s *stdioServer) callLocalAPI(ctx context.Context, tool string, args map[st
 		return nil, fmt.Errorf("Unknown error from local tool handler")
 	}
 	return toolResp.Result, nil
-}
-
-func resolveToolConversationID(tool string, args map[string]any, chatConvID, convID string) string {
-	if (tool == ToolAttachFile || (tool == ToolAskUser && isTruthyArg(args["questions"]))) && chatConvID != "" {
-		return chatConvID
-	}
-	if convID != "" {
-		return convID
-	}
-	return ""
-}
-
-func isTruthyArg(v any) bool {
-	switch val := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return val
-	case string:
-		return val != ""
-	case float64:
-		return val != 0
-	case int:
-		return val != 0
-	default:
-		return true
-	}
 }
 
 func (s *stdioServer) writeResult(id json.RawMessage, result any, mode framingMode) {

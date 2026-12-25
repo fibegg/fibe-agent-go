@@ -50,7 +50,7 @@ One active turn per conversation; different conversations run in parallel, each 
 | Antigravity | headless `agy` / `--conversation` | best effort | no, queued | yes |
 | Cursor | CLI resume | partial | no | no |
 
-**Claude Code** (`internal/providers/claude`): each user turn starts a fresh `claude` CLI control session over stdio `stream-json` that resumes the marker's session; the process lives only while the turn runs. With no marker and a UUID conversation, the Fibe UUID is passed as `sessionId`; a session id reported later is persisted. Native session support is reported, so Fibe history is not replayed. Inline stdio MCP servers, including `fibe-local`, are recreated with each turn: keep needed state in files, Fibe APIs or the provider session.
+**Claude Code** (`internal/providers/claude`): each user turn starts a fresh `claude` CLI control session over stdio `stream-json` that resumes the marker's session; the process lives only while the turn runs. With no marker and a UUID conversation, the Fibe UUID is passed as `sessionId`; if Claude already has a session with that id, it chooses a new one. The marker is saved as soon as Claude reports the session id, so the next message continues the session also after a failed turn. Native session support is reported only when a marker exists; otherwise Fibe history is injected. Inline stdio MCP servers, including `fibe-local`, are recreated with each turn: keep needed state in files, Fibe APIs or the provider session.
 
 **Codex** (`internal/providers/codex`): `codex app-server --listen stdio://` JSON-RPC; starts or resumes the conversation's thread and stores its id (Codex owns thread ids, Fibe UUIDs are not used). Steer calls `turn/steer` with `threadId`, `expectedTurnId` and text; on failure the text is queued for the next turn. Interrupt calls `turn/interrupt`. Native session support is reported only when a marker exists; otherwise Fibe history is injected. Transport overrides: `CODEX_AGENT_TRANSPORT=app-server|appserver|exec|cli`, `CODEX_USE_APP_SERVER=0|false|no`; `exec` cannot steer.
 
@@ -60,7 +60,7 @@ its JSONL file. Pi writes the user message before the first reply. A session
 can therefore survive an incomplete turn. Fibe owns the queue and request
 receipts. Fork clones the current leaf into an independent session.
 
-**OpenCode** (`internal/providers/opencode`): HTTP + SSE against `opencode serve` (`POST /session`, `GET /session/:id`, `POST /session/:id/message`, `GET /event`, `POST /session/:id/abort`, `GET /global/health`). Text deltas become chat chunks, reasoning deltas activity reasoning, tool events Fibe tool activity, `session.error` a provider error, `session.idle` the end of the turn. Interrupt aborts SSE/prompt controllers and the active session. `opencode.json` in the workspace avoids permission prompts. Overrides: `OPENCODE_AGENT_TRANSPORT=app-server|appserver|run|cli`, `OPENCODE_USE_APP_SERVER=0|false|no`.
+**OpenCode** (`internal/providers/opencode`): HTTP + SSE against `opencode serve` (`POST /session`, `GET /session/:id`, `POST /session/:id/message`, `GET /event`, `POST /session/:id/abort`, `GET /global/health`). Text deltas become chat chunks, reasoning deltas activity reasoning, tool events Fibe tool activity, `session.error` a provider error, `session.idle` the end of the turn. A busy turn has no time limit; a silent one ends ([details](docs/providers/runtime-contracts.md#opencode)). Native session support is reported only when a marker exists; otherwise Fibe history is injected. Interrupt aborts SSE/prompt controllers and the active session. `opencode.json` in the workspace avoids permission prompts. Overrides: `OPENCODE_AGENT_TRANSPORT=app-server|appserver|run|cli`, `OPENCODE_USE_APP_SERVER=0|false|no`.
 
 **Gemini** (`internal/providers/gemini`): first turn runs without `--resume`, then finds the newest `GEMINI_CONFIG_DIR/tmp/<project>/chats/session-*.json` whose normalized `.project_root` equals the shared workspace and stores its `sessionId`; later turns run `gemini --resume <uuid> -p=<prompt>`. Only `default` may translate an old empty marker to `--resume latest`. A successful run with no visible output clears the marker and fails the turn; a missing-session error clears only that conversation's marker; if no UUID is captured, Fibe history is injected until one exists. ACP (`--acp`) is not used: it would require Fibe to act as an ACP client with filesystem services.
 
@@ -74,13 +74,14 @@ Raw provider traffic: the CONNECT proxy embeds the conversation id so captures l
 
 ## Fibe sync contract
 
-Sync sends an explicit `conversation_id`; missing legacy sync means `default`, and old Fibe records are backfilled to `default`, not `inbox`. Mirror records: `agent_conversations` unique on `[agent_id, client_id]`; `agent_messages`, `agent_activities` and `agent_raw_providers` carry `agent_conversation_id`; upserts are scoped by `[agent_id, agent_conversation_id, client_id]`. Fibe is observability/history; `fibe-agent` owns thread creation, switching, provider context and live UI behaviour.
+Sync sends an explicit `conversation_id`; missing legacy sync means `default`, and old Fibe records are backfilled to `default`, not `inbox`. Mirror records: `agent_conversations` unique on `[agent_id, client_id]`; `agent_messages`, `agent_activities` and `agent_raw_providers` carry `agent_conversation_id`; upserts are scoped by `[agent_id, agent_conversation_id, client_id]`. `fibe-sync-unsent.json` in the data directory lists the conversations with messages or activity that Fibe has not received yet, and only those are copied again after a start. A copy that Fibe refuses with 401 or 403 is tried again later. Deleting a conversation drops its waiting copies, waits a second for one that is being sent and then breaks it off, so the conversation does not come back in Fibe. Fibe is observability/history; `fibe-agent` owns thread creation, switching, provider context and live UI behaviour.
 
 ## Isolation and known limits
 
 - Provider context is isolated by distinct native sessions once a marker exists; without one, only that conversation's Fibe history is injected. The marker file remains the durable mapping because Codex, OpenCode and Gemini own their ids.
 - Shared on purpose: workspace files, instruction files, MCP config, provider auth, model/effort, external tools and global CLI caches. Parallel conversations can edit the same files at the same time.
-- Strategies reject a successful zero-output run without saving a marker, and clear a stale marker on provider-specific missing-session errors.
+- Reset clears the marker (Pi: the transcript) and unsent steer text, so the next message starts a new provider session.
+- Strategies reject a successful zero-output run, all but Claude without saving a marker, and clear a stale marker on provider-specific missing-session errors.
 
 ## Debugging
 

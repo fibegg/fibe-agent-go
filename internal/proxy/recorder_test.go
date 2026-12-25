@@ -56,7 +56,7 @@ func TestTrafficRecorderSimpleCaptureAndRedaction(t *testing.T) {
 			"Authorization: Bearer sk-secret\r\n" +
 			"X-Api-Key: secret-key\r\n" +
 			"Cookie: session=topsecret\r\n" +
-			"Content-Length: 34\r\n\r\n" +
+			"Content-Length: 36\r\n\r\n" +
 			`{"model":"claude-sonnet-4-20250514"}`,
 	))
 	rec.FeedResponse([]byte(
@@ -218,4 +218,59 @@ func TestSanitizeHeadersPreservesCasing(t *testing.T) {
 	require.Equal(t, "[REDACTED]", out["x-goog-api-key"])
 	require.Equal(t, "[REDACTED]", out["Cookie"])
 	require.Equal(t, "req-1", out["X-Request-Id"])
+}
+
+func TestTrafficRecorderRedactsEveryRequestOfAReusedConnection(t *testing.T) {
+	var records []CapturedProviderRequest
+	rec := NewTrafficRecorder("api.anthropic.com", 443, func(r CapturedProviderRequest) {
+		records = append(records, r)
+	})
+	request := func(path, key string) []byte {
+		return []byte("POST " + path + " HTTP/1.1\r\nAuthorization: Bearer " + key + "\r\nContent-Length: 2\r\n\r\n{}")
+	}
+	response := []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+	rec.FeedRequest(request("/first", "sk-first"))
+	rec.FeedResponse(response)
+	rec.FeedRequest(request("/second", "sk-second"))
+	rec.FeedResponse(response)
+	rec.End("")
+
+	require.Len(t, records, 2)
+	for i, path := range []string{"/first", "/second"} {
+		require.Equal(t, "https://api.anthropic.com"+path, records[i].Request.URL)
+		require.Equal(t, "[REDACTED]", records[i].Request.Headers["authorization"])
+		require.Equal(t, "{}", *records[i].Request.Body)
+		require.Equal(t, "ok", *records[i].Response.Body)
+	}
+	require.NotEqual(t, records[0].ID, records[1].ID)
+
+	// Pipelined requests are dropped, never stored as body text, wherever the reads split them.
+	pipelined := string(request("/first", "sk-first")) + string(request("/second", "sk-second"))
+	for split := 1; split < len(pipelined); split++ {
+		records = nil
+		rec = NewTrafficRecorder("api.anthropic.com", 443, func(r CapturedProviderRequest) {
+			records = append(records, r)
+		})
+		rec.FeedRequest([]byte(pipelined[:split]))
+		rec.FeedRequest([]byte(pipelined[split:]))
+		rec.FeedRequest(request("/third", "sk-third"))
+		rec.End("")
+		require.Len(t, records, 1)
+		require.Equal(t, "https://api.anthropic.com/first", records[0].Request.URL)
+		require.Equal(t, "{}", *records[0].Request.Body)
+	}
+
+	// Frames after a protocol switch stay with the request that opened it.
+	records = nil
+	rec = NewTrafficRecorder("api.openai.com", 443, func(r CapturedProviderRequest) {
+		records = append(records, r)
+	})
+	rec.FeedRequest([]byte("GET /v1/realtime HTTP/1.1\r\nUpgrade: websocket\r\n\r\n"))
+	rec.FeedResponse([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"))
+	rec.FeedRequest([]byte("frame one "))
+	rec.FeedRequest([]byte("frame two"))
+	rec.End("")
+	require.Len(t, records, 1)
+	require.Equal(t, "frame one frame two", *records[0].Request.Body)
 }

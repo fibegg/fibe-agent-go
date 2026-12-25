@@ -37,6 +37,8 @@ const (
 	ErrorLimit         = 1024
 	DefaultTimeoutMs   = 600_000
 	DefaultKillGraceMs = 500
+	// outputDrainGrace is how long a finished script's output is waited for.
+	outputDrainGrace = time.Second
 )
 
 var (
@@ -725,16 +727,27 @@ func startRun(dataDir, script, cwd string, opts PostInitOptions, retry bool) (<-
 		cmd.Stdin = nil
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-		stdoutPipe, errOut := cmd.StdoutPipe()
-		stderrPipe, errErr := cmd.StderrPipe()
-		if errOut != nil || errErr != nil {
-			writeTerminalState(StateFailed, "Setup process could not be started")
-			releaseLock(dataDir, runID)
-			close(done)
-			return
+		// Own pipes: with Cmd's, Wait closes the read end, and a service the script
+		// left running would be stopped by its next write.
+		stdoutPipe, stdoutWrite, errOut := os.Pipe()
+		stderrPipe, stderrWrite, errErr := os.Pipe()
+		cmd.Stdout, cmd.Stderr = stdoutWrite, stderrWrite
+		startErr := errors.Join(errOut, errErr)
+		if startErr == nil {
+			startErr = cmd.Start()
 		}
-
-		if err := cmd.Start(); err != nil {
+		// The script holds its own copies of the write ends.
+		for _, f := range []*os.File{stdoutWrite, stderrWrite} {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
+		if startErr != nil {
+			for _, f := range []*os.File{stdoutPipe, stderrPipe} {
+				if f != nil {
+					_ = f.Close()
+				}
+			}
 			writeTerminalState(StateFailed, "Setup process could not be started")
 			releaseLock(dataDir, runID)
 			close(done)
@@ -745,8 +758,9 @@ func startRun(dataDir, script, cwd string, opts PostInitOptions, retry bool) (<-
 		reaped := make(chan struct{})
 
 		var readWG sync.WaitGroup
-		readPipe := func(r io.Reader, cap *OutputCapture) {
+		readPipe := func(r io.ReadCloser, cap *OutputCapture) {
 			defer readWG.Done()
+			defer r.Close()
 			buf := make([]byte, 4096)
 			for {
 				n, rErr := r.Read(buf)
@@ -779,9 +793,21 @@ func startRun(dataDir, script, cwd string, opts PostInitOptions, retry bool) (<-
 			close(done)
 		})
 
-		readWG.Wait()
+		// The script's own exit decides the outcome. A service it started may keep
+		// the output open, so that is only waited for briefly and then drained.
 		waitErr := cmd.Wait()
 		close(reaped)
+		// The deadline is for the script, not for the wait on its output.
+		timer.Stop()
+		drained := make(chan struct{})
+		go func() {
+			readWG.Wait()
+			close(drained)
+		}()
+		select {
+		case <-drained:
+		case <-time.After(outputDrainGrace):
+		}
 
 		var state, errMsg string
 		if cmd.ProcessState != nil {
@@ -817,7 +843,6 @@ func startRun(dataDir, script, cwd string, opts PostInitOptions, retry bool) (<-
 		}
 
 		if writeTerminalState(state, errMsg) {
-			timer.Stop()
 			releaseLock(dataDir, runID)
 			close(done)
 		}

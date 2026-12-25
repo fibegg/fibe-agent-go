@@ -239,11 +239,9 @@ func TestStdioServer_ToolsCallForwardingAndConversationRouting(t *testing.T) {
 
 	// Send one request at a time in separate sessions or check by id so async tools/call ordering is deterministic.
 	messages := []string{
-		// attach_file prefers FIBE_CHAT_CONVERSATION_ID
+		// every tool prefers FIBE_CHAT_CONVERSATION_ID
 		`{"jsonrpc":"2.0","id":"attach","method":"tools/call","params":{"name":"attach_file","arguments":{"path":"chart.png"}}}`,
-		// ask_user with questions prefers FIBE_CHAT_CONVERSATION_ID
 		`{"jsonrpc":"2.0","id":"form","method":"tools/call","params":{"name":"ask_user","arguments":{"question":"Pick","questions":[{"prompt":"Color?"}]}}}`,
-		// plain ask_user uses CONVERSATION_ID
 		`{"jsonrpc":"2.0","id":"plain","method":"tools/call","params":{"name":"ask_user","arguments":{"question":"Name?"}}}`,
 		// ok=false maps to isError=true
 		`{"jsonrpc":"2.0","id":"err_ok","method":"tools/call","params":{"name":"notify","arguments":{"message":"hi"}}}`,
@@ -270,19 +268,16 @@ func TestStdioServer_ToolsCallForwardingAndConversationRouting(t *testing.T) {
 		byID[r["id"].(string)] = r["result"].(map[string]any)
 	}
 
-	// Verify attach_file used FIBE_CHAT_CONVERSATION_ID.
 	require.Equal(t, false, byID["attach"]["isError"])
 	require.JSONEq(t, `{"conversationId":"tab-conv-42","tool":"attach_file"}`,
 		byID["attach"]["content"].([]any)[0].(map[string]any)["text"].(string))
 
-	// Verify structured ask_user used FIBE_CHAT_CONVERSATION_ID.
 	require.Equal(t, false, byID["form"]["isError"])
 	require.JSONEq(t, `{"conversationId":"tab-conv-42","tool":"ask_user"}`,
 		byID["form"]["content"].([]any)[0].(map[string]any)["text"].(string))
 
-	// Verify plain ask_user used CONVERSATION_ID.
 	require.Equal(t, false, byID["plain"]["isError"])
-	require.JSONEq(t, `{"conversationId":"container-conv","tool":"ask_user"}`,
+	require.JSONEq(t, `{"conversationId":"tab-conv-42","tool":"ask_user"}`,
 		byID["plain"]["content"].([]any)[0].(map[string]any)["text"].(string))
 
 	// Verify ok=false -> isError=true.
@@ -295,6 +290,9 @@ func TestStdioServer_ToolsCallForwardingAndConversationRouting(t *testing.T) {
 		byID["err_http"]["content"].([]any)[0].(map[string]any)["text"])
 
 	mu.Lock()
+	for _, call := range calls {
+		require.Equal(t, "tab-conv-42", call.ConversationID, call.Tool)
+	}
 	for _, h := range authHeaders {
 		require.Equal(t, "Bearer pw-123", h)
 	}

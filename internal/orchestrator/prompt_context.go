@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/fibegg/fibe-agent-go/internal/logger"
@@ -78,7 +79,7 @@ func BuildSystemPrompt(baseSystemPrompt string) string {
 }
 
 // BuildHistoryContext formats up to 50 prior messages (each body truncated at 2000 runes with "…",
-// total capped at 30,000 runes) for providers without native session continuity.
+// total capped at 30,000 runes, the newest ones first) for providers without native session continuity.
 func (c *ChatPromptContext) BuildHistoryContext(messages []HistoryMessage) string {
 	if len(messages) == 0 {
 		return ""
@@ -90,7 +91,7 @@ func (c *ChatPromptContext) BuildHistoryContext(messages []HistoryMessage) strin
 
 	lines := make([]string, 0, len(recent))
 	totalChars := 0
-	for _, msg := range recent {
+	for _, msg := range slices.Backward(recent) {
 		role := "Assistant"
 		if msg.Role == "user" {
 			role = "User"
@@ -111,6 +112,7 @@ func (c *ChatPromptContext) BuildHistoryContext(messages []HistoryMessage) strin
 	if len(lines) == 0 {
 		return ""
 	}
+	slices.Reverse(lines)
 	return fmt.Sprintf(
 		"\n\n[Conversation History: %d prior messages]\n%s\n[End of Conversation History]\n\n",
 		len(lines),

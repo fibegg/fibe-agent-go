@@ -32,6 +32,8 @@ type Options struct {
 	// When nil, all conversations resolve to DefaultConversationDataDir unless
 	// DataDir is provided (in which case non-"default" IDs resolve to <DataDir>/conversations/<id>).
 	ConversationDataDir func(conversationID string) string
+	// ConversationExists reports whether a conversation ID is registered (optional).
+	ConversationExists func(conversationID string) bool
 	// DataDir is the root DATA_DIR (used only when ConversationDataDir is nil and conversationID != "default").
 	DataDir func() string
 
@@ -124,7 +126,21 @@ func (s *UploadsService) GetUploadsDir(conversationID string) string {
 	return filepath.Join(s.conversationDataDir(conversationID), "uploads")
 }
 
+// safeConversationID reports whether id names one directory and nothing else.
+func safeConversationID(id string) bool {
+	return id != "." && id != ".." && !strings.ContainsAny(id, `/\`)
+}
+
 func (s *UploadsService) ensureUploadsDir(conversationID string) (string, error) {
+	id := strings.TrimSpace(conversationID)
+	if id != "" && id != DefaultConversationID &&
+		(!safeConversationID(id) || (s.opts.ConversationExists != nil && !s.opts.ConversationExists(id))) {
+		return "", &UploadError{
+			StatusCode: http.StatusNotFound,
+			Message:    "Conversation not found. Reload and try again.",
+			ErrorName:  "Not Found",
+		}
+	}
 	dir := s.GetUploadsDir(conversationID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -134,7 +150,7 @@ func (s *UploadsService) ensureUploadsDir(conversationID string) (string, error)
 
 // GetPath returns the full path to filename if it is safe and exists as a regular file, else "".
 func (s *UploadsService) GetPath(filename, conversationID string) string {
-	if !IsSafeFilename(filename) {
+	if !IsSafeFilename(filename) || !safeConversationID(strings.TrimSpace(conversationID)) {
 		return ""
 	}
 	p := filepath.Join(s.GetUploadsDir(conversationID), filename)

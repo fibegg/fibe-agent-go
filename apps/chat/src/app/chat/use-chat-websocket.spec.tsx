@@ -4,7 +4,7 @@ import { renderHook, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { useChatWebSocket } from './use-chat-websocket';
 import { apiRequest } from '../api-url';
-import { CHAT_STATES, WS_CLOSE } from './chat-state';
+import { CHAT_STATES, RESPONSE_TIMEOUT_MS, WS_CLOSE } from './chat-state';
 
 vi.mock('../api-url', () => ({
   isAuthenticated: vi.fn(() => true),
@@ -688,12 +688,69 @@ describe('useChatWebSocket message handlers', () => {
     });
     expect(result.current.state).toBe(CHAT_STATES.AWAITING_RESPONSE);
 
-    act(() => {
-      vi.runAllTimers();
+    await act(async () => {
+      await vi.runAllTimersAsync();
     });
 
     expect(result.current.state).toBe(CHAT_STATES.ERROR);
     expect(result.current.errorMessage).toContain('timed out');
+  });
+
+  it('keeps waiting while the server still runs a long turn', async () => {
+    vi.useFakeTimers();
+    vi.mocked(apiRequest).mockImplementation(async () => Response.json({ isProcessing: true }));
+    const { result } = renderHook(() => useChatWebSocket(), { wrapper });
+
+    act(() => {
+      messageHandler?.({
+        data: JSON.stringify({ type: 'stream_start' }),
+      } as MessageEvent);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RESPONSE_TIMEOUT_MS * 2);
+    });
+
+    expect(result.current.state).toBe(CHAT_STATES.AWAITING_RESPONSE);
+    expect(result.current.errorMessage).toBeNull();
+    vi.mocked(apiRequest).mockResolvedValue({ ok: true, json: async () => ({ pendingPrompts: [] }) } as Response);
+  });
+
+  it('names the finished turn and reloads what a reopened tab missed', async () => {
+    vi.useFakeTimers();
+    vi.mocked(apiRequest).mockImplementation(async () =>
+      Response.json({ isProcessing: true, streamText: 'Hello wor', streamId: 's', revision: 4 }),
+    );
+    const resume = { onHistoryStale: vi.fn(), onStreamText: vi.fn() };
+    const onStreamEnd = vi.fn();
+    const { result } = renderHook(
+      () => useChatWebSocket(undefined, undefined, undefined, onStreamEnd, undefined, undefined,
+        undefined, undefined, 'default', undefined, undefined, undefined, resume),
+      { wrapper },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(resume.onStreamText).toHaveBeenLastCalledWith('Hello wor');
+    expect(resume.onHistoryStale).not.toHaveBeenCalled();
+
+    await act(async () => {
+      result.current.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(resume.onHistoryStale).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      messageHandler?.({
+        data: JSON.stringify({ type: 'stream_end', activityId: 'turn-1' }),
+      } as MessageEvent);
+    });
+    expect(resume.onHistoryStale).toHaveBeenCalledTimes(2);
+    expect(onStreamEnd).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      expect.objectContaining({ activityId: 'turn-1', resumed: true }),
+    );
+    vi.mocked(apiRequest).mockResolvedValue({ ok: true, json: async () => ({ pendingPrompts: [] }) } as Response);
   });
 
   it('handles auth_status unauthenticated', async () => {

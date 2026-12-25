@@ -780,6 +780,28 @@ func TestCodexSettingsAndAuth(t *testing.T) {
 	require.Equal(t, 1, oauthConn.success)
 	oauthConn.mu.Unlock()
 
+	// A sign-in that is started again reports its own result, also over the same browser connection.
+	againConn := newMockAuthConn()
+	waitForAgain := func(what string) {
+		t.Helper()
+		select {
+		case <-againConn.doneCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for " + what)
+		}
+	}
+	s.ExecuteAuth(againConn)
+	waitForAgain("the first device code")
+	s.CancelAuth()
+	s.ExecuteAuth(againConn)
+	waitForAgain("the second device code")
+	s.SubmitAuthCode("confirm-code")
+	waitForAgain("the result of the second sign-in")
+	againConn.mu.Lock()
+	require.Equal(t, 1, againConn.success)
+	require.Empty(t, againConn.status)
+	againConn.mu.Unlock()
+
 	// ExecuteLogout
 	require.NoError(t, os.WriteFile(authPath, []byte(`{"token":"t"}`), 0o600))
 	logoutConn := &mockLogoutConn{doneCh: make(chan struct{}, 1)}
@@ -1202,6 +1224,41 @@ func (f fakeRPCErrorClient) Notify(string, any) error                           
 func (f fakeRPCErrorClient) OnNotification(func(provider.JSONLineRPCMessage)) func() { return func() {} }
 func (f fakeRPCErrorClient) OnClose(func(error)) func()                         { return func() {} }
 func (f fakeRPCErrorClient) Close(...syscall.Signal)                            {}
+
+// fakeExitingRPCClient accepts a turn and exits before it answers the request.
+type fakeExitingRPCClient struct {
+	fakeRPCErrorClient
+	exit func(error)
+}
+
+func (f *fakeExitingRPCClient) OnClose(fn func(error)) func() {
+	f.exit = fn
+	return func() {}
+}
+
+func (f *fakeExitingRPCClient) Request(context.Context, string, any, ...time.Duration) (json.RawMessage, error) {
+	if f.exit != nil {
+		f.exit(errors.New("app-server exited with code 0"))
+	}
+	return json.RawMessage(`{"turn":{"id":"turn-1"}}`), nil
+}
+
+func TestCodexTurnEndsWhenTheAppServerExitsRightAfterItsStart(t *testing.T) {
+	run := func(s *OpenaiCodexStrategy) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.runAppServerTurn(ctx, &fakeExitingRPCClient{}, "thread-1", "hi", "", func(string) {}, nil, nil)
+	}
+	require.EqualError(t, run(NewOpenaiCodexStrategy(false, nil)), "app-server exited with code 0")
+
+	// The turn was completed before the exit.
+	done := NewOpenaiCodexStrategy(false, nil)
+	done.pendingAppServerNotifications = []provider.JSONLineRPCMessage{{
+		Method: "turn/completed",
+		Params: json.RawMessage(`{"threadId":"thread-1","turn":{"id":"turn-1","status":"interrupted"}}`),
+	}}
+	require.True(t, provider.IsInterrupted(run(done)))
+}
 
 func TestCodexSteerReportUnknownDiscrimination(t *testing.T) {
 	ctx := context.Background()

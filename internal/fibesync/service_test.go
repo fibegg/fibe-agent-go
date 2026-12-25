@@ -3,9 +3,12 @@ package fibesync
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -250,7 +253,7 @@ func TestOversizedRefusalAnd422InBudgetBehavior(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
-func TestRetryFromFailedBatchAndUnauthorizedTerminal(t *testing.T) {
+func TestRetryFromFailedBatchAndUnauthorizedRetriesLater(t *testing.T) {
 	var attempts atomic.Int32
 	var mu sync.Mutex
 	var sentIDHistory [][]string
@@ -292,20 +295,191 @@ func TestRetryFromFailedBatchAndUnauthorizedTerminal(t *testing.T) {
 	require.Equal(t, [][]string{{"a"}, {"b"}, {"b"}, {"c"}}, sentIDHistory)
 	mu.Unlock()
 
-	// 401 stops remaining batches terminally without retrying.
+	// 401 stops the remaining batches. The work stays, and is tried again on the slow schedule.
 	var unauthCalls atomic.Int32
+	var keyAccepted atomic.Bool
 	unauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		unauthCalls.Add(1)
-		w.WriteHeader(http.StatusUnauthorized)
+		if !keyAccepted.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
 	}))
 	defer unauthSrv.Close()
 
-	unauthSvc := NewService(StaticConfig{SyncEnabled: true, APIURL: unauthSrv.URL, APIKey: "k", AgentID: "1"}, fastOptions())
+	unauthSvc := NewService(StaticConfig{SyncEnabled: true, APIURL: unauthSrv.URL, APIKey: "k", AgentID: "1"}, fastOptions(func(o *Options) {
+		o.OversizedRetry = 400 * time.Millisecond
+	}))
 	defer unauthSvc.Close()
 	unauthSvc.SyncMessages(func() string { return string(raw) }, "conv-401")
 	require.NoError(t, unauthSvc.Flush(context.Background()))
 	time.Sleep(80 * time.Millisecond)
 	require.Equal(t, int32(1), unauthCalls.Load())
+	keyAccepted.Store(true)
+	require.Eventually(t, func() bool { return unauthCalls.Load() == 4 }, 3*time.Second, 10*time.Millisecond)
+}
+
+func TestForgetStopsTheUploadsOfADeletedConversation(t *testing.T) {
+	var mu sync.Mutex
+	uploads := map[string]int{}
+	count := func(id string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return uploads[id]
+	}
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID string `json:"conversation_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		uploads[body.ConversationID]++
+		mu.Unlock()
+		if body.ConversationID == "sending" {
+			arrived <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	svc := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions())
+	defer svc.Close()
+	content := func() string { return `[{"id":"m"}]` }
+
+	// One that is being sent: the deletion waits for it, and nothing is tried again.
+	svc.SyncMessages(content, "sending")
+	<-arrived
+	forgotten := make(chan struct{})
+	go func() {
+		svc.Forget("sending")
+		close(forgotten)
+	}()
+	select {
+	case <-forgotten:
+		t.Fatal("the deletion did not wait for the running upload")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-forgotten
+
+	// One that still waits is not sent at all. Other conversations go on.
+	svc.SyncMessages(content, "waiting")
+	svc.SyncActivity(content, "waiting")
+	svc.SyncMessages(content, "kept")
+	svc.Forget("waiting")
+	require.Eventually(t, func() bool { return count("kept") >= 3 }, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1, count("sending"))
+	require.Zero(t, count("waiting"))
+}
+
+func TestForgetBreaksOffAnUploadThatDoesNotEnd(t *testing.T) {
+	arrived := make(chan struct{}, 1)
+	brokenOff := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		arrived <- struct{}{}
+		<-r.Context().Done()
+		brokenOff <- struct{}{}
+	}))
+	defer srv.Close()
+	svc := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions(func(o *Options) {
+		o.RequestTimeout = time.Minute
+	}))
+	defer svc.Close()
+
+	svc.SyncMessages(func() string { return `[{"id":"m"}]` }, "conv")
+	<-arrived
+	start := time.Now()
+	svc.Forget("conv")
+	require.Less(t, time.Since(start), 10*time.Second)
+	<-brokenOff
+}
+
+func TestEmptyContentIsNotSent(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+	svc := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions())
+	defer svc.Close()
+
+	svc.SyncMessages(func() string { return "" }, "deleted")
+	require.NoError(t, svc.Flush(context.Background()))
+	require.Zero(t, calls.Load())
+}
+
+func TestRestartResendsOnlyWhatFibeDidNotGet(t *testing.T) {
+	var reachable atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !reachable.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer srv.Close()
+	stateFile := filepath.Join(t.TempDir(), "unsent.json")
+	start := func() *FibeSyncService {
+		return NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions(func(o *Options) {
+			o.StateFile = stateFile
+		}))
+	}
+	resent := func(svc *FibeSyncService) []string {
+		ids := []string{}
+		svc.ResendUnsent(func(id string) { ids = append(ids, id) })
+		return ids
+	}
+	saved := func() string {
+		raw, _ := os.ReadFile(stateFile)
+		return string(raw)
+	}
+	content := func() string { return `[{"id":"m"}]` }
+
+	reachable.Store(true)
+	svc := start()
+	require.Empty(t, resent(svc))
+	svc.SyncMessages(content, "arrived")
+	require.NoError(t, svc.Flush(context.Background()))
+	reachable.Store(false)
+	svc.SyncMessages(content, "waiting")
+	svc.SyncActivity(content, "waiting")
+	svc.SyncRawProviders(content, "traffic")
+	// Written while the Agent runs, because it can be killed at any time.
+	require.Eventually(t, func() bool { return strings.Contains(saved(), "waiting") }, 2*time.Second, 5*time.Millisecond)
+	svc.Close()
+
+	// A stop before the resend loses nothing.
+	start().Close()
+	svc = start()
+	require.Equal(t, []string{"waiting"}, resent(svc))
+	require.Empty(t, resent(svc))
+	reachable.Store(true)
+	svc.SyncMessages(content, "waiting")
+	require.NoError(t, svc.Flush(context.Background()))
+	svc.Close()
+
+	svc = start()
+	defer svc.Close()
+	require.Empty(t, resent(svc))
+}
+
+func TestUploadsOfManyConversationsAreLimited(t *testing.T) {
+	var running, most, done atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		n := running.Add(1)
+		for old := most.Load(); n > old && !most.CompareAndSwap(old, n); old = most.Load() {
+		}
+		time.Sleep(20 * time.Millisecond)
+		running.Add(-1)
+		done.Add(1)
+	}))
+	defer srv.Close()
+	svc := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions())
+	defer svc.Close()
+
+	for i := range 20 {
+		svc.SyncMessages(func() string { return `[{"id":"m"}]` }, fmt.Sprintf("conv-%d", i))
+	}
+	require.Eventually(t, func() bool { return done.Load() == 20 }, 5*time.Second, 10*time.Millisecond)
+	require.LessOrEqual(t, most.Load(), int32(maxParallelUploads))
 }
 
 func TestHydrateStringAndArrayAndCloseAbortsInFlight(t *testing.T) {

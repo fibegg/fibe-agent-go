@@ -40,6 +40,7 @@ var (
 	uuidV1to5Re        = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 	ptyExitedCode1Re   = regexp.MustCompile(`(?i)\bpty_exited:\s*code=1\b`)
 	noConvFoundRe      = regexp.MustCompile(`(?i)No conversation found with session ID`)
+	sessionIDInUseRe   = regexp.MustCompile(`(?i)Session ID \S+ is already in use`)
 	authStatusANSIRe   = regexp.MustCompile(`\x1b(?:\[[0-9;]*[a-zA-Z]|[=>]?[0-9]*[a-zA-Z]|\][^\x07]*\x07|[78])`)
 
 	recordsMu     sync.Mutex
@@ -62,6 +63,7 @@ type claudeConversationRecord struct {
 	workspaceDir     string
 	sessionID        string
 	busy             bool
+	prompted         bool
 	closed           bool
 	questionsPending int
 	questionsCh      chan struct{}
@@ -113,6 +115,7 @@ type streamTurnState struct {
 	errorText            string
 	sessionID            string
 	resumedSessionID     string
+	savedSessionID       string
 }
 
 type authCheckFlight struct {
@@ -752,7 +755,7 @@ func (s *ClaudeStrategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 		case <-flight.done:
 			return flight.result, nil
 		case <-ctx.Done():
-			return false, nil
+			return false, ctx.Err()
 		}
 	}
 	flight := &authCheckFlight{done: make(chan struct{})}
@@ -774,7 +777,7 @@ func (s *ClaudeStrategy) CheckAuthStatus(ctx context.Context) (bool, error) {
 	case <-flight.done:
 		return flight.result, nil
 	case <-ctx.Done():
-		return false, nil
+		return false, ctx.Err()
 	}
 }
 
@@ -825,8 +828,9 @@ func (s *ClaudeStrategy) SupportsStructuredOutput() bool {
 	return true
 }
 
+// HasNativeSessionSupport is false until the conversation has a Claude session, so its history is added to the prompt.
 func (s *ClaudeStrategy) HasNativeSessionSupport() bool {
-	return true
+	return s.SessionReady()
 }
 
 func (s *ClaudeStrategy) SessionReady() bool {
@@ -911,6 +915,8 @@ func (s *ClaudeStrategy) CompactSession(ctx context.Context, model string) error
 }
 
 func (s *ClaudeStrategy) InterruptAgent() {
+	// Marked before the record is read: a turn that starts right now sees the mark before it sends its message.
+	s.MarkStreamInterrupted()
 	s.interruptRecord(s.getActiveRecord())
 }
 
@@ -919,7 +925,18 @@ func (s *ClaudeStrategy) SteerAgent(_ context.Context, message string, queueFall
 	if queueFallback && trimmed != "" {
 		s.PushPendingSteer(trimmed)
 	}
-	s.interruptRecord(s.getActiveRecord())
+	record := s.getActiveRecord()
+	if record == nil {
+		return provider.SteerQueued, nil
+	}
+	record.mu.Lock()
+	prompted := record.prompted
+	record.mu.Unlock()
+	// A turn that is still starting has to deliver its own message first.
+	if prompted {
+		s.MarkStreamInterrupted()
+		s.interruptRecord(record)
+	}
 	return provider.SteerQueued, nil
 }
 
@@ -944,7 +961,6 @@ func (s *ClaudeStrategy) clearActiveRecordIf(r *claudeConversationRecord) {
 }
 
 func (s *ClaudeStrategy) interruptRecord(record *claudeConversationRecord) {
-	s.MarkStreamInterrupted()
 	if record == nil {
 		return
 	}
@@ -986,7 +1002,9 @@ func (s *ClaudeStrategy) ExecutePromptStreaming(
 	systemPrompt string,
 	runtimeOpts *provider.RuntimeOptions,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	workspaceDir := s.getClaudeWorkspaceDir()
 	s.PrepareWorkingDir()
 
@@ -1029,7 +1047,7 @@ func (s *ClaudeStrategy) runTurnAttempt(
 		marker := s.readSessionMarker(workspaceDir)
 		if *allowResumeRecovery && marker != "" && isRecoverableResumeExit(raw) {
 			*allowResumeRecovery = false
-			s.clearSessionMarker(workspaceDir)
+			_ = s.clearSessionMarker(workspaceDir)
 			s.Log.Warn("Claude resume session was rejected; cleared marker and retrying once with a fresh session")
 			return true, nil
 		}
@@ -1046,9 +1064,11 @@ func (s *ClaudeStrategy) runTurnAttempt(
 	record.mu.Unlock()
 	s.setActiveRecord(record)
 
+	marker := s.readSessionMarker(workspaceDir)
 	state := &streamTurnState{
 		sessionID:        recordSessionID,
-		resumedSessionID: s.readSessionMarker(workspaceDir),
+		resumedSessionID: marker,
+		savedSessionID:   marker,
 	}
 
 	defer func() {
@@ -1060,9 +1080,15 @@ func (s *ClaudeStrategy) runTurnAttempt(
 	}()
 
 	turnErr := func() error {
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
+		}
 		if err := record.wire.SendUserMessage(finalPrompt, recordSessionID); err != nil {
 			return err
 		}
+		record.mu.Lock()
+		record.prompted = true
+		record.mu.Unlock()
 		if err := s.readUntilTurnComplete(ctx, record, state, onChunk, callbacks); err != nil {
 			return err
 		}
@@ -1070,14 +1096,9 @@ func (s *ClaudeStrategy) runTurnAttempt(
 			return errors.New(trimmedErr)
 		}
 		if !state.emittedVisibleOutput {
-			return errors.New("Agent process completed successfully but returned no output. Session not saved to prevent corruption.")
+			return errors.New("Agent process completed successfully but returned no output.")
 		}
-		if state.sessionID != "" {
-			record.mu.Lock()
-			record.sessionID = state.sessionID
-			record.mu.Unlock()
-			s.writeSessionMarker(workspaceDir, state.sessionID)
-		}
+		s.saveReportedSession(record, state)
 		return nil
 	}()
 
@@ -1087,12 +1108,7 @@ func (s *ClaudeStrategy) runTurnAttempt(
 
 	raw := turnErr.Error()
 	if s.WasStreamInterrupted() || raw == sdkInterruptedErrorName {
-		if state.sessionID != "" {
-			record.mu.Lock()
-			record.sessionID = state.sessionID
-			record.mu.Unlock()
-			s.writeSessionMarker(workspaceDir, state.sessionID)
-		}
+		s.saveReportedSession(record, state)
 		return false, provider.ErrInterrupted
 	}
 	if authErr := types.DetectProviderAuthFailure("Claude Code", raw); authErr != nil {
@@ -1100,11 +1116,24 @@ func (s *ClaudeStrategy) runTurnAttempt(
 	}
 	if *allowResumeRecovery && recordSessionID != "" && isRecoverableResumeExit(raw) {
 		*allowResumeRecovery = false
-		s.clearSessionMarker(workspaceDir)
+		_ = s.clearSessionMarker(workspaceDir)
 		s.Log.Warn("Claude resume session was rejected; cleared marker and retrying once with a fresh session")
 		return true, nil
 	}
 	return false, turnErr
+}
+
+// saveReportedSession points the conversation at the session of this turn. It writes once per session ID, so a marker
+// removed while the turn runs stays removed.
+func (s *ClaudeStrategy) saveReportedSession(record *claudeConversationRecord, state *streamTurnState) {
+	if state.sessionID == "" || state.sessionID == state.savedSessionID {
+		return
+	}
+	state.savedSessionID = state.sessionID
+	record.mu.Lock()
+	record.sessionID = state.sessionID
+	record.mu.Unlock()
+	s.writeSessionMarker(record.workspaceDir, state.sessionID)
 }
 
 func (s *ClaudeStrategy) authEnvOverrides(includeProcessDefaults bool) (map[string]string, []string) {
@@ -1246,6 +1275,13 @@ func (s *ClaudeStrategy) getOrCreateRecord(
 	}
 
 	wire, err := startAndInitializeSession(ctx, wireOpts)
+	if err != nil && wireOpts.SessionID != "" && sessionIDInUseRe.MatchString(err.Error()) {
+		// Claude keeps an earlier session under the conversation's ID that this conversation no longer continues.
+		s.Log.Warn("Claude already has a session with the conversation ID; starting a session with a new ID")
+		wireOpts.SessionID = ""
+		record.sessionID = ""
+		wire, err = startAndInitializeSession(ctx, wireOpts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1275,6 +1311,10 @@ func (s *ClaudeStrategy) readUntilTurnComplete(
 		s.handleSDKMessage(msg, state, onChunk, callbacks)
 		if msg.Type == "result" {
 			return nil
+		}
+		// Claude keeps the session even when the turn fails later, so the next message has to continue it.
+		if msg.ParentToolUseID == "" && strings.TrimSpace(msg.SessionID) != "" {
+			s.saveReportedSession(record, state)
 		}
 	}
 }
@@ -1685,12 +1725,17 @@ func (s *ClaudeStrategy) readSessionMarker(workspaceDir string) string {
 			return stored
 		}
 	}
-	stateDir := s.getClaudeStateDir()
-	defaultDir := s.DataDir.GetDefaultConversationDataDir()
-	if stateDir != "" && defaultDir != "" && stateDir != defaultDir {
+	if !s.usesWorkspaceMarker() {
 		return ""
 	}
 	return readMarkerFile(filepath.Join(workspaceDir, sessionMarkerFile))
+}
+
+// usesWorkspaceMarker is false for all but the default conversation: the workspace is shared, so its marker is not theirs.
+func (s *ClaudeStrategy) usesWorkspaceMarker() bool {
+	stateDir := s.getClaudeStateDir()
+	defaultDir := s.DataDir.GetDefaultConversationDataDir()
+	return stateDir == "" || defaultDir == "" || stateDir == defaultDir
 }
 
 func (s *ClaudeStrategy) writeSessionMarker(workspaceDir, sessionID string) {
@@ -1704,18 +1749,23 @@ func (s *ClaudeStrategy) writeSessionMarker(workspaceDir, sessionID string) {
 	_ = os.WriteFile(markerPath, []byte(sessionID), 0o600)
 }
 
-func (s *ClaudeStrategy) clearSessionMarker(workspaceDir string) {
+func (s *ClaudeStrategy) clearSessionMarker(workspaceDir string) error {
 	if s.DataDir == nil {
-		return
+		return nil
 	}
-	paths := make(map[string]bool, 2)
+	var err error
 	if markerPath := s.getSessionMarkerPath(); markerPath != "" {
-		paths[markerPath] = true
+		err = provider.RemoveIfExists(markerPath)
 	}
-	paths[filepath.Join(workspaceDir, sessionMarkerFile)] = true
-	for p := range paths {
-		_ = os.Remove(p)
+	if s.usesWorkspaceMarker() {
+		err = errors.Join(err, provider.RemoveIfExists(filepath.Join(workspaceDir, sessionMarkerFile)))
 	}
+	return err
+}
+
+func (s *ClaudeStrategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return s.clearSessionMarker(s.GetWorkingDir())
 }
 
 func (s *ClaudeStrategy) getSessionMarkerPath() string {

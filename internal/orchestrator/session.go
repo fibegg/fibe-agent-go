@@ -405,6 +405,15 @@ func (c *SessionContext) SetCurrentActivityID(id string) {
 	c.mu.Unlock()
 }
 
+// ClearCurrentActivityID clears the current activity only while it is still id.
+func (c *SessionContext) ClearCurrentActivityID(id string) {
+	c.mu.Lock()
+	if c.currentActivityID == id {
+		c.currentActivityID = ""
+	}
+	c.mu.Unlock()
+}
+
 func (c *SessionContext) ReasoningTextAccumulated() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -622,17 +631,6 @@ func (c *SessionContext) ReplaceQueuedTurnsPrefix(reordered []*QueuedAgentTurn) 
 		}
 	}
 	c.queuedTurns = next
-}
-
-func (c *SessionContext) HasIdentifiedQueuedTurns() bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	for _, t := range c.queuedTurns {
-		if t.Identified {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *SessionContext) isReservedLocked() bool {

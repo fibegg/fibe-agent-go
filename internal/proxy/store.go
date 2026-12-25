@@ -17,12 +17,14 @@ const (
 	defaultConversationID     = "default"
 	defaultMaxRecordsPerConv  = 1000
 	defaultStoreWriteDebounce = 100 * time.Millisecond
+	timestampLayout           = "2006-01-02T15:04:05.000Z"
 )
 
 // StoreOptions configures ProviderTrafficStore.
 type StoreOptions struct {
 	DefaultDataDir            string
 	DataDirFor                func(conversationID string) string
+	ConversationExists        func(conversationID string) bool // nil means always
 	EncryptionKey             string
 	OnSyncRawProviders        func(getContent func() string, conversationID string)
 	MaxRecordsPerConversation int
@@ -43,6 +45,8 @@ type ProviderTrafficStore struct {
 	log    *logger.Logger
 	mu     sync.Mutex
 	states map[string]*trafficState
+	// forgotten holds when a conversation was last erased or deleted.
+	forgotten map[string]string
 }
 
 // NewProviderTrafficStore creates a ProviderTrafficStore.
@@ -54,9 +58,10 @@ func NewProviderTrafficStore(opts StoreOptions) *ProviderTrafficStore {
 		opts.WriteDebounce = defaultStoreWriteDebounce
 	}
 	return &ProviderTrafficStore{
-		opts:   opts,
-		log:    logger.New("ProviderTrafficStore"),
-		states: make(map[string]*trafficState),
+		opts:      opts,
+		log:       logger.New("ProviderTrafficStore"),
+		states:    make(map[string]*trafficState),
+		forgotten: make(map[string]string),
 	}
 }
 
@@ -64,8 +69,17 @@ func NewProviderTrafficStore(opts StoreOptions) *ProviderTrafficStore {
 // and triggers raw-provider sync if configured.
 func (s *ProviderTrafficStore) Append(record CapturedProviderRequest, conversationID string) {
 	id := normalizeConversationID(conversationID)
+	// A provider process can outlive its conversation for a moment. Its traffic must not create the conversation again.
+	if s.opts.ConversationExists != nil && !s.opts.ConversationExists(id) {
+		return
+	}
 
 	s.mu.Lock()
+	// An exchange that began before the erase belongs to the erased history.
+	if record.Timestamp < s.forgotten[id] {
+		s.mu.Unlock()
+		return
+	}
 	state := s.stateForLocked(id)
 	state.records = append(state.records, record)
 	if len(state.records) > s.opts.MaxRecordsPerConversation {
@@ -117,6 +131,26 @@ func (s *ProviderTrafficStore) Clear(conversationID string) {
 	s.mu.Unlock()
 	if writer != nil {
 		writer.Schedule()
+	}
+}
+
+// Forget drops a conversation's captures from memory and stops pending writes,
+// for a conversation whose files are being erased or deleted.
+func (s *ProviderTrafficStore) Forget(conversationID string) {
+	id := normalizeConversationID(conversationID)
+	s.mu.Lock()
+	_, filePath := s.filePathFor(id)
+	state := s.states[filePath]
+	delete(s.states, filePath)
+	s.forgotten[id] = time.Now().UTC().Format(timestampLayout)
+	var writer *persistence.SequentialJSONWriter
+	if state != nil {
+		writer = state.writer
+	}
+	s.mu.Unlock()
+	if writer != nil {
+		writer.Retire()
+		writer.Close()
 	}
 }
 
@@ -172,12 +206,9 @@ func (s *ProviderTrafficStore) filePathFor(id string) (string, string) {
 }
 
 func (s *ProviderTrafficStore) stateForLocked(id string) *trafficState {
-	dir, filePath := s.filePathFor(id)
+	_, filePath := s.filePathFor(id)
 	if st, exists := s.states[filePath]; exists {
 		return st
-	}
-	if dir != "" {
-		_ = os.MkdirAll(dir, 0o755)
 	}
 	records := s.load(filePath)
 	if len(records) > s.opts.MaxRecordsPerConversation {

@@ -225,6 +225,10 @@ func NewMessageStore(opts MessageStoreOptions) *MessageStore {
 			return snap
 		},
 		OnWriteFailure: func(error) {
+			// The snapshot did not reach the disk, so the next flush has to write again.
+			s.mu.Lock()
+			s.flushedSeq = 0
+			s.mu.Unlock()
 			s.LatchDeliveryLookup()
 		},
 	})
@@ -2180,6 +2184,13 @@ func (s *MessageStore) Retire() {
 	unavailablePathsMu.Lock()
 	delete(unavailablePaths, key)
 	unavailablePathsMu.Unlock()
+}
+
+// Retired reports whether this store is closed for good, because its conversation was deleted or erased.
+func (s *MessageStore) Retired() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.retired
 }
 
 // Close flushes pending writes and stops the background writer goroutine.

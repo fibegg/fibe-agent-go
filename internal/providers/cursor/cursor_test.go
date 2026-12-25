@@ -226,6 +226,12 @@ func TestCursorStrategyEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 
+	// A caller that leaves before the answer gets an error, not "signed out".
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	_, err = oauthStrategy.CheckAuthStatus(gone)
+	require.ErrorIs(t, err, context.Canceled)
+
 	// RefreshProviderUsage unauthenticated -> auth_required
 	snap, err := oauthStrategy.RefreshProviderUsage(context.Background(), nil, nil)
 	require.NoError(t, err)
@@ -240,6 +246,18 @@ func TestCursorStrategyEndToEnd(t *testing.T) {
 		t.Fatal("timed out waiting for cursor login")
 	}
 	require.Equal(t, []string{"https://cursor.com/loginDeepControl?challenge=fixture"}, authConn.urls)
+
+	// A sign-in that is started again reports its own result, also over the same browser connection.
+	againConn := newFakeCursorAuthConn()
+	oauthStrategy.ExecuteAuth(againConn)
+	oauthStrategy.CancelAuth()
+	oauthStrategy.ExecuteAuth(againConn)
+	select {
+	case ev := <-againConn.doneCh:
+		require.Equal(t, "success", ev)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the second cursor login")
+	}
 
 	logoutConn := &fakeCursorLogoutConn{doneCh: make(chan string, 1)}
 	oauthStrategy.ExecuteLogout(logoutConn)

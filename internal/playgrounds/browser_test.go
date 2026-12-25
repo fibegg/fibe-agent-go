@@ -88,7 +88,7 @@ func TestPlaygroundBrowserService(t *testing.T) {
 		require.Contains(t, msg, "Failed to link playground via Fibe CLI")
 	})
 
-	t.Run("unlink requires confirm, preserves dir and symlink targets, rejects symlink/file root", func(t *testing.T) {
+	t.Run("unlink requires confirm, preserves dir, files and symlink targets, rejects symlink/file root", func(t *testing.T) {
 		rootDir := t.TempDir()
 		pgDir := t.TempDir()
 		target := filepath.Join(rootDir, "playgrounds", "project", "backend")
@@ -110,7 +110,13 @@ func TestPlaygroundBrowserService(t *testing.T) {
 		require.NoError(t, svc.Unlink(ctx, true))
 		entries, err := os.ReadDir(pgDir)
 		require.NoError(t, err)
-		require.Empty(t, entries)
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		// Uploaded files stay, marked so the directory can be linked again.
+		require.ElementsMatch(t, []string{".fibe-playground-links", "stale.txt", "stale-dir"}, names)
+		require.FileExists(t, filepath.Join(pgDir, "stale-dir", "nested.txt"))
 		_, err = os.Stat(target)
 		require.NoError(t, err)
 

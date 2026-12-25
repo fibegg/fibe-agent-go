@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/fibegg/fibe-agent-go/internal/config"
+	"github.com/fibegg/fibe-agent-go/internal/fibesync"
 	"github.com/fibegg/fibe-agent-go/internal/types"
 )
 
@@ -509,6 +512,57 @@ func TestCoreHTTPRoutesAndEndpoints(t *testing.T) {
 	res = h.doJSON(t, http.MethodDelete, "/api/conversations/thread-a", nil, h.authToken)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	_ = res.Body.Close()
+}
+
+func TestErasedConversationKeepsNoFileCheckpoint(t *testing.T) {
+	h := newTestHarness(t, map[string]string{"AGENT_PASSWORD": "pw"}, nil)
+	repo := filepath.Join(h.playDir, "app")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "--allow-empty", "-m", "start"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("private"), 0o644))
+	saved, err := h.app.checkpoints.Save(context.Background(), "default", "app")
+	require.NoError(t, err)
+	require.NotEmpty(t, saved)
+
+	res := h.doJSON(t, http.MethodDelete, "/api/data-privacy", nil, h.authToken)
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	_ = res.Body.Close()
+	left, err := h.app.checkpoints.List(context.Background(), "default", "app")
+	require.NoError(t, err)
+	require.Empty(t, left)
+}
+
+func TestDeletedConversationIsNotUploadedAgain(t *testing.T) {
+	h := newTestHarness(t, map[string]string{"AGENT_PASSWORD": "pw"}, nil)
+	var uploads atomic.Int32
+	fibe := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { uploads.Add(1) }))
+	defer fibe.Close()
+	h.app.fibeSync.Close()
+	h.app.fibeSync = fibesync.NewService(fibesync.StaticConfig{
+		SyncEnabled: true, APIURL: fibe.URL, APIKey: "key", AgentID: "7",
+	}, fibesync.Options{Debounce: time.Hour})
+
+	_, err := h.app.conversations.CreateWithID("thread-a", "Thread A")
+	require.NoError(t, err)
+	content := func() string { return `[{"id":"m1"}]` }
+	h.app.fibeSync.SyncMessages(content, "thread-a")
+	h.app.fibeSync.SyncMessages(content, "default")
+	for _, path := range []string{"/api/conversations/thread-a", "/api/data-privacy"} {
+		res := h.doJSON(t, http.MethodDelete, path, nil, h.authToken)
+		require.Equal(t, http.StatusOK, res.StatusCode)
+		_ = res.Body.Close()
+	}
+
+	require.NoError(t, h.app.fibeSync.Flush(context.Background()))
+	require.Zero(t, uploads.Load())
 }
 
 func readWSEvent(t *testing.T, ctx context.Context, conn *websocket.Conn) map[string]any {

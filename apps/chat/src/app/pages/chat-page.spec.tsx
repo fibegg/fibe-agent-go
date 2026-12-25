@@ -79,6 +79,7 @@ vi.mock('../chat/use-chat-initial-data', () => ({
     messagesLoaded: true,
     modelOptions: ['claude-3'],
     refreshingModels: false,
+    refreshMessages: vi.fn(),
     refreshModelOptions: vi.fn(),
   }),
 }));
@@ -451,6 +452,7 @@ describe('ChatPage', () => {
       messagesLoadError: false,
       modelOptions: ['claude-3'],
       refreshingModels: false,
+      refreshMessages: vi.fn(),
       refreshModelOptions: vi.fn(),
       loadMessages: vi.fn(),
       agentProvider: 'claude-code',
@@ -582,6 +584,8 @@ describe('ChatPage', () => {
         emit({ type: 'stream_chunk', structuredOutput: true, text: reply });
         emit({ type: 'stream_end', structuredOutput: true, model: 'openai-codex' });
         emit({ type: 'message', id: 'next-user', role: 'user', body: 'Next question' });
+        // A row the list already has is updated, not added again.
+        emit({ type: 'message', id: 'next-user', role: 'user', body: 'Next question' });
       });
 
       expect(data.loadMessages).not.toHaveBeenCalled();
@@ -711,6 +715,7 @@ describe('ChatPage', () => {
       messagesLoadError: false,
       modelOptions: ['claude-3'],
       refreshingModels: false,
+      refreshMessages: vi.fn(),
       refreshModelOptions: vi.fn(),
       loadMessages: vi.fn(),
       agentProvider: 'claude-code',
@@ -762,6 +767,7 @@ describe('ChatPage', () => {
       messagesLoadError: true,
       modelOptions: ['claude-3'],
       refreshingModels: false,
+      refreshMessages: vi.fn(),
       refreshModelOptions: vi.fn(),
       loadMessages: vi.fn(),
       agentProvider: 'claude-code',
@@ -862,6 +868,7 @@ describe('ChatPage', () => {
       messagesLoadError: false,
       modelOptions: ['claude-3'],
       refreshingModels: false,
+      refreshMessages: vi.fn(),
       refreshModelOptions: vi.fn(),
       loadMessages: vi.fn(),
       agentProvider: 'claude-code',

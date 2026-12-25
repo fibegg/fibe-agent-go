@@ -633,13 +633,13 @@ func (s *Strategy) SteerAgent(_ context.Context, message string, queueFallback b
 }
 
 func (s *Strategy) InterruptAgent() {
+	s.MarkStreamInterrupted()
 	s.mu.Lock()
 	isActive := s.active
 	s.mu.Unlock()
 	if !isActive {
 		return
 	}
-	s.MarkStreamInterrupted()
 	go func() {
 		_ = s.runtime.Stop(true)
 	}()
@@ -672,7 +672,6 @@ func (s *Strategy) ExecutePromptStreaming(
 	s.active = true
 	s.mu.Unlock()
 
-	s.ResetStreamInterrupted()
 	turn := NewPiTurn(onChunk, callbacks)
 
 	defer func() {
@@ -681,6 +680,10 @@ func (s *Strategy) ExecutePromptStreaming(
 		s.mu.Unlock()
 		turn.EndReasoning()
 	}()
+
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 
 	var effort string
 	if runtimeOpts != nil {
@@ -801,6 +804,12 @@ func (s *Strategy) AdoptSessionE(file string) error {
 		return err
 	}
 	return os.Chmod(target, 0o600)
+}
+
+// ClearSession removes the transcript. The runtime of the conversation must be stopped, because it keeps the file open.
+func (s *Strategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return s.paths.ClearSessionMarker()
 }
 
 func (s *Strategy) AdoptSession(file string) {

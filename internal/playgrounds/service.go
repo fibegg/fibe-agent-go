@@ -308,7 +308,19 @@ func (s *PlaygroundsService) Browser() *PlaygroundBrowserService {
 	return s.browser
 }
 
+// mutationTimeLimit bounds a write that no longer follows its request.
+const mutationTimeLimit = 10 * time.Minute
+
 func (s *PlaygroundsService) mutate(ctx context.Context, fn func(context.Context) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A write that has started finishes even if the browser that asked for it leaves.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mutationTimeLimit)
+	defer cancel()
 	if s.guard != nil {
 		return s.guard.Mutation(ctx, fn)
 	}
@@ -624,9 +636,10 @@ func (s *PlaygroundsService) GetFilePath(ctx context.Context, relPath string) (s
 }
 
 // SaveFileContent writes UTF-8 content to relPath inside the mutation guard.
-func (s *PlaygroundsService) SaveFileContent(ctx context.Context, relPath, content string) error {
+// openedVersion, when given, refuses the save if the file changed since.
+func (s *PlaygroundsService) SaveFileContent(ctx context.Context, relPath, content string, openedVersion ...string) error {
 	return s.mutate(ctx, func(mctx context.Context) error {
-		return trustedfs.WriteTrustedFile(mctx, s.FileScope(mctx), relPath, []byte(content))
+		return writeIfUnchanged(mctx, s.FileScope(mctx), relPath, content, openedVersion)
 	})
 }
 
@@ -704,7 +717,7 @@ func (s *PlaygroundsService) GetDiff(ctx context.Context, repo string) (Playgrou
 	wg.Add(4)
 	go func() {
 		defer wg.Done()
-		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--short", "-unormal"}, CommandOptions{Dir: repoDir}); rerr == nil {
+		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--porcelain", "-unormal", "-z"}, CommandOptions{Dir: repoDir}); rerr == nil {
 			statusOut = res.Stdout
 		}
 	}()
@@ -808,7 +821,7 @@ func (s *PlaygroundsService) GetGitFileDiff(ctx context.Context, file, repo stri
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--short", "-unormal", "--", safePath}, CommandOptions{Dir: repoDir}); rerr == nil {
+		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--porcelain", "-unormal", "-z", "--", safePath}, CommandOptions{Dir: repoDir}); rerr == nil {
 			statusOut = res.Stdout
 		}
 	}()
@@ -945,7 +958,7 @@ func (s *PlaygroundsService) CommitGit(ctx context.Context, message string, conf
 		if err != nil {
 			return err
 		}
-		statusRes, err := s.cmd.Run(mctx, "git", []string{"status", "--short", "-unormal"}, CommandOptions{Dir: repoDir})
+		statusRes, err := s.cmd.Run(mctx, "git", []string{"status", "--porcelain", "-unormal", "-z"}, CommandOptions{Dir: repoDir})
 		if err != nil {
 			return err
 		}
@@ -1288,20 +1301,23 @@ func requireSafeRemoteName(remote string) (string, error) {
 	return trimmed, nil
 }
 
+// parseGitStatus reads `git status --porcelain -z`, which leaves names unquoted.
+// A rename or copy is followed by its old name as a separate field.
 func parseGitStatus(stdout string) []ChangedFile {
 	files := make([]ChangedFile, 0)
-	for _, line := range strings.Split(stdout, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if len(line) < 3 {
+	entries := strings.Split(stdout, "\x00")
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
+		if len(entry) <= 3 {
 			continue
 		}
-		p := strings.TrimSpace(line[3:])
-		if p != "" {
-			files = append(files, ChangedFile{
-				Path:     p,
-				Index:    string(line[0]),
-				Worktree: string(line[1]),
-			})
+		files = append(files, ChangedFile{
+			Path:     entry[3:],
+			Index:    string(entry[0]),
+			Worktree: string(entry[1]),
+		})
+		if strings.ContainsAny(entry[:2], "RC") {
+			i++
 		}
 	}
 	return files
