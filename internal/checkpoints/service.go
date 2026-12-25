@@ -712,7 +712,6 @@ func (s *FileCheckpointsService) HandleRequest(ctx context.Context, req *Checkpo
 		changes = append(changes, ch)
 	}
 
-	// Keep recovery data even if the filesystem fails halfway through.
 	undo := make([]FileChange, len(changes))
 	for i, ch := range changes {
 		undo[i] = FileChange{
@@ -721,11 +720,15 @@ func (s *FileCheckpointsService) HandleRequest(ctx context.Context, req *Checkpo
 			Current: ch.Target,
 		}
 	}
-	s.remember(id, root, now.Identity, KindRestore, isoNow(), entryContent{
-		Changes: undo,
-	})
-
-	if err := RestoreWorktree(ctx, root, now.Identity, changes); err != nil {
+	// Keep recovery data even if the filesystem fails halfway through. A restore that changed
+	// nothing adds no entry, because the full history would drop an older checkpoint for it.
+	restoreErr := RestoreWorktree(ctx, root, now.Identity, changes)
+	if restoreErr == nil || errors.Is(restoreErr, errRestoreIncomplete) {
+		s.remember(id, root, now.Identity, KindRestore, isoNow(), entryContent{
+			Changes: undo,
+		})
+	}
+	if restoreErr != nil {
 		return nil, conflictError("Check files and refresh the preview")
 	}
 

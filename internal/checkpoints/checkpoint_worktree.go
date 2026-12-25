@@ -45,6 +45,7 @@ var (
 	errBudgetExceeded        = errors.New("checkpoint budget exceeded")
 	errIdentityMismatch      = errors.New("worktree identity mismatch")
 	errVerificationFailed    = errors.New("file verification failed")
+	errRestoreIncomplete     = errors.New("restore left changed files")
 )
 
 // VersionKind distinguishes absent, excluded/unsafe, and valid file versions,
@@ -820,8 +821,20 @@ func replaceFileAt(realRoot, relPath string, expected, target Version, data []by
 	return nil
 }
 
+// fileHasVersion reports whether the file on disk is known to have this version.
+func fileHasVersion(realRoot string, relPath string, expected Version) bool {
+	dirFD, leaf, err := openParentNoFollow(realRoot, relPath, false)
+	if err != nil {
+		return errors.Is(err, unix.ENOENT) && expected.Kind == VersionAbsent
+	}
+	defer func() { _ = unix.Close(dirFD) }()
+	fv, _, err := readFileAt(dirFD, leaf)
+	return err == nil && versionsMatch(PresentVersion(fv), expected)
+}
+
 // RestoreWorktree atomically verifies and applies changes against expectedIdentity,
 // performing best-effort reverse rollback if any file fails during application.
+// The error wraps errRestoreIncomplete when a file may still differ from before.
 func RestoreWorktree(ctx context.Context, root string, expectedIdentity string, changes []FileChange) error {
 	return restoreWorktreeWithHook(ctx, root, expectedIdentity, changes, nil)
 }
@@ -912,20 +925,25 @@ func restoreWorktreeWithHook(
 		previousRaw []byte
 	}
 	done := make([]appliedChange, 0, len(prepared))
+	rollBack := func(cause error, complete bool) error {
+		for j := len(done) - 1; j >= 0; j-- {
+			if replaceFileAt(realRoot, done[j].path, done[j].applied, done[j].previous, done[j].previousRaw) != nil {
+				complete = false
+			}
+		}
+		if complete {
+			return cause
+		}
+		return fmt.Errorf("%w: %w", errRestoreIncomplete, cause)
+	}
 	for i, item := range prepared {
 		if beforeApply != nil {
 			if hookErr := beforeApply(i, item.path); hookErr != nil {
-				for j := len(done) - 1; j >= 0; j-- {
-					_ = replaceFileAt(realRoot, done[j].path, done[j].applied, done[j].previous, done[j].previousRaw)
-				}
-				return hookErr
+				return rollBack(hookErr, true)
 			}
 		}
 		if err := replaceFileAt(realRoot, item.path, item.current, item.target, item.targetBytes); err != nil {
-			for j := len(done) - 1; j >= 0; j-- {
-				_ = replaceFileAt(realRoot, done[j].path, done[j].applied, done[j].previous, done[j].previousRaw)
-			}
-			return err
+			return rollBack(err, fileHasVersion(realRoot, item.path, item.current))
 		}
 		done = append(done, appliedChange{
 			path:        item.path,
