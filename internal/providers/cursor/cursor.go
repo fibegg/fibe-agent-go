@@ -724,20 +724,17 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		stateMu.Unlock()
 
 		s.mu.Lock()
-		isSameCmd := s.activeAuthCmd == cmd
-		if isSameCmd {
-			s.activeAuthCmd = nil
+		if s.activeAuthCmd != cmd {
+			// Cancelled or started again: the connection belongs to the new sign-in.
+			s.mu.Unlock()
+			return
 		}
-		sameConn := s.currentConn == conn
-		if sameConn {
-			s.currentConn = nil
-		}
+		s.activeAuthCmd = nil
+		s.currentConn = nil
 		s.mu.Unlock()
-		if isSameCmd {
-			s.SetAuthCancel(nil)
-		}
+		s.SetAuthCancel(nil)
 
-		if !sameConn || wasTimedOut || conn == nil {
+		if wasTimedOut || conn == nil {
 			return
 		}
 		if waitErr == nil {

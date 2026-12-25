@@ -1092,7 +1092,10 @@ func (s *OpenaiCodexStrategy) ExecuteAuth(conn provider.AuthConnection) {
 		parseMu.Unlock()
 
 		s.mu.Lock()
-		c := s.currentConnection
+		var c provider.AuthConnection
+		if s.authStdin == stdin {
+			c = s.currentConnection
+		}
 		s.mu.Unlock()
 		if c != nil {
 			if emitURL != "" {
@@ -1125,14 +1128,17 @@ func (s *OpenaiCodexStrategy) ExecuteAuth(conn provider.AuthConnection) {
 	go func() {
 		ioWg.Wait()
 		waitErr := cmd.Wait()
+		_ = stdin.Close()
 		s.mu.Lock()
+		if s.authStdin != stdin {
+			// Cancelled or started again: the connection belongs to the new sign-in.
+			s.mu.Unlock()
+			return
+		}
 		c := s.currentConnection
 		s.currentConnection = nil
-		if s.authStdin == stdin {
-			s.authStdin = nil
-		}
+		s.authStdin = nil
 		s.mu.Unlock()
-		_ = stdin.Close()
 		s.SetAuthCancel(nil)
 
 		if c != nil {

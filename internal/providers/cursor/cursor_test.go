@@ -241,6 +241,18 @@ func TestCursorStrategyEndToEnd(t *testing.T) {
 	}
 	require.Equal(t, []string{"https://cursor.com/loginDeepControl?challenge=fixture"}, authConn.urls)
 
+	// A sign-in that is started again reports its own result, also over the same browser connection.
+	againConn := newFakeCursorAuthConn()
+	oauthStrategy.ExecuteAuth(againConn)
+	oauthStrategy.CancelAuth()
+	oauthStrategy.ExecuteAuth(againConn)
+	select {
+	case ev := <-againConn.doneCh:
+		require.Equal(t, "success", ev)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the second cursor login")
+	}
+
 	logoutConn := &fakeCursorLogoutConn{doneCh: make(chan string, 1)}
 	oauthStrategy.ExecuteLogout(logoutConn)
 	select {

@@ -780,6 +780,28 @@ func TestCodexSettingsAndAuth(t *testing.T) {
 	require.Equal(t, 1, oauthConn.success)
 	oauthConn.mu.Unlock()
 
+	// A sign-in that is started again reports its own result, also over the same browser connection.
+	againConn := newMockAuthConn()
+	waitForAgain := func(what string) {
+		t.Helper()
+		select {
+		case <-againConn.doneCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for " + what)
+		}
+	}
+	s.ExecuteAuth(againConn)
+	waitForAgain("the first device code")
+	s.CancelAuth()
+	s.ExecuteAuth(againConn)
+	waitForAgain("the second device code")
+	s.SubmitAuthCode("confirm-code")
+	waitForAgain("the result of the second sign-in")
+	againConn.mu.Lock()
+	require.Equal(t, 1, againConn.success)
+	require.Empty(t, againConn.status)
+	againConn.mu.Unlock()
+
 	// ExecuteLogout
 	require.NoError(t, os.WriteFile(authPath, []byte(`{"token":"t"}`), 0o600))
 	logoutConn := &mockLogoutConn{doneCh: make(chan struct{}, 1)}
