@@ -432,7 +432,7 @@ Each message is JSON with a `type` field.
 | `conversation_id` | Session conversation id sent immediately after connect. |
 | `sessions_updated` | Current connected chat WebSocket count. |
 | `auth_status`, `auth_url_generated`, `auth_device_code`, `auth_manual_token`, `auth_success`, `logout_output`, `logout_success` | Provider auth lifecycle. |
-| `error`, `control_result` | Error/control responses. |
+| `error`, `control_result` | Error/control responses. The error that ends a turn reaches every client of its conversation. |
 | `message` | Persisted message event. |
 | `stream_start`, `stream_chunk`, `stream_end` | Assistant stream lifecycle; `stream_end` may include `usage` and `model`. |
 | `reasoning_start`, `reasoning_chunk`, `reasoning_end`, `thinking_step`, `tool_call`, `file_created` | Activity/thinking/story events. |

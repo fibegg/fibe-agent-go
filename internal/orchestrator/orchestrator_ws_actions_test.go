@@ -475,6 +475,51 @@ func TestQueuedTurnCannotBeEditedOnceItRuns(t *testing.T) {
 	require.False(t, h.orch.tryLockQueuedTurn(sess, turn))
 }
 
+func TestWSActions_EveryClientHearsHowATurnEnds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		message string
+	}{
+		"failed":  {errors.New("the provider is not available"), "the provider is not available"},
+		"stopped": {provider.ErrInterrupted, "Interrupted before producing output."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHarness(t, func(s *fakeStrategy) {
+				s.executeFn = func(_ context.Context, _, _ string, _ func(string), cb *provider.StreamingCallbacks, _ string, _ *provider.RuntimeOptions) error {
+					cb.OnReasoningStart()
+					cb.OnReasoningChunk("thinking")
+					return tc.err
+				}
+			})
+			sender, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+			require.NoError(t, err)
+			sender.SetAuthenticated(true)
+			other, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+			require.NoError(t, err)
+			sub := other.Subscribe(128)
+			defer sub.Unsubscribe()
+
+			require.NoError(t, h.orch.HandleClientMessage(sender, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "hello"}))
+
+			end, seen := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+			assert.Equal(t, tc.message, end.Data["message"])
+			assert.Equal(t, conversation.InboxConversationID, end.Data["conversationId"])
+			var stepStatus any
+			reasoningEnded := false
+			for _, ev := range seen {
+				switch ev.Type {
+				case types.WSEventThinkingStep:
+					stepStatus = ev.Data["status"]
+				case types.WSEventReasoningEnd:
+					reasoningEnded = true
+				}
+			}
+			assert.Equal(t, "complete", stepStatus)
+			assert.True(t, reasoningEnded)
+		})
+	}
+}
+
 func TestWSActions_FailedSaveIsReportedAndDoesNotBlockLaterMessages(t *testing.T) {
 	h := newTestHarness(t)
 	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)

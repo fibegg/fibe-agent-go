@@ -3125,12 +3125,9 @@ func (o *Orchestrator) runAgentResponse(
 	}
 
 	hasResponseFormat := len(bytes.TrimSpace(responseFormat)) > 0
+	// Every client of the conversation saw the turn start, so all of them hear how it ended.
 	sendRunError := func(data map[string]any) {
-		if hasResponseFormat {
-			o.sessions.BroadcastToConversation(convID, types.WSEventError, data)
-		} else {
-			sess.Send(types.WSEventError, data)
-		}
+		o.sessions.BroadcastToConversation(convID, types.WSEventError, data)
 	}
 
 	var usageGen int64
@@ -3569,7 +3566,7 @@ func (o *Orchestrator) runAgentResponse(
 				)
 				replyMessage = &savedMsg
 			} else if sess.PendingSteerRestart() {
-				sess.Send(types.WSEventThinkingStep, map[string]any{
+				o.sessions.BroadcastToConversation(convID, types.WSEventThinkingStep, map[string]any{
 					"id":        syntheticStep.ID,
 					"title":     syntheticStep.Title,
 					"status":    "complete",
@@ -3577,14 +3574,14 @@ func (o *Orchestrator) runAgentResponse(
 					"timestamp": isoNow(),
 				})
 				if sess.ReasoningTextAccumulated() != "" {
-					sess.Send(types.WSEventReasoningEnd, map[string]any{})
+					o.sessions.BroadcastToConversation(convID, types.WSEventReasoningEnd, map[string]any{})
 					sess.ClearReasoningText()
 				}
 				sess.SetCurrentActivityID("")
 				sess.SetLastStreamUsage(nil)
 				sess.SetPendingSteerRestart(false)
 			} else {
-				sess.Send(types.WSEventThinkingStep, map[string]any{
+				o.sessions.BroadcastToConversation(convID, types.WSEventThinkingStep, map[string]any{
 					"id":        syntheticStep.ID,
 					"title":     syntheticStep.Title,
 					"status":    "complete",
@@ -3592,7 +3589,7 @@ func (o *Orchestrator) runAgentResponse(
 					"timestamp": isoNow(),
 				})
 				if sess.ReasoningTextAccumulated() != "" {
-					sess.Send(types.WSEventReasoningEnd, map[string]any{})
+					o.sessions.BroadcastToConversation(convID, types.WSEventReasoningEnd, map[string]any{})
 					sess.ClearReasoningText()
 				}
 				sess.SetCurrentActivityID("")
@@ -3614,7 +3611,7 @@ func (o *Orchestrator) runAgentResponse(
 			if types.IsProviderAuthFailureMessage(message) {
 				o.SetAuthenticated(false)
 			}
-			sess.Send(types.WSEventThinkingStep, map[string]any{
+			o.sessions.BroadcastToConversation(convID, types.WSEventThinkingStep, map[string]any{
 				"id":        syntheticStep.ID,
 				"title":     syntheticStep.Title,
 				"status":    "complete",
@@ -3623,7 +3620,7 @@ func (o *Orchestrator) runAgentResponse(
 			})
 			o.persistAgentErrorActivity(sess, message)
 			if sess.ReasoningTextAccumulated() != "" {
-				sess.Send(types.WSEventReasoningEnd, map[string]any{})
+				o.sessions.BroadcastToConversation(convID, types.WSEventReasoningEnd, map[string]any{})
 				sess.ClearReasoningText()
 			}
 			sess.SetCurrentActivityID("")
