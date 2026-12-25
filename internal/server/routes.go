@@ -316,6 +316,9 @@ func (a *App) handleDataPrivacyExport(w http.ResponseWriter, _ *http.Request) {
 
 func (a *App) handleDataPrivacyDelete(w http.ResponseWriter, _ *http.Request) {
 	erased := a.conversations.EraseDefault(func() {
+		if a.checkpoints != nil {
+			a.checkpoints.Clear(conversation.DefaultConversationID)
+		}
 		a.sessions.DestroyConversation(conversation.DefaultConversationID)
 		a.fibeSync.Forget(conversation.DefaultConversationID)
 		a.trafficStore.Forget(conversation.DefaultConversationID)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -511,6 +512,32 @@ func TestCoreHTTPRoutesAndEndpoints(t *testing.T) {
 	res = h.doJSON(t, http.MethodDelete, "/api/conversations/thread-a", nil, h.authToken)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	_ = res.Body.Close()
+}
+
+func TestErasedConversationKeepsNoFileCheckpoint(t *testing.T) {
+	h := newTestHarness(t, map[string]string{"AGENT_PASSWORD": "pw"}, nil)
+	repo := filepath.Join(h.playDir, "app")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "--allow-empty", "-m", "start"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("private"), 0o644))
+	saved, err := h.app.checkpoints.Save(context.Background(), "default", "app")
+	require.NoError(t, err)
+	require.NotEmpty(t, saved)
+
+	res := h.doJSON(t, http.MethodDelete, "/api/data-privacy", nil, h.authToken)
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	_ = res.Body.Close()
+	left, err := h.app.checkpoints.List(context.Background(), "default", "app")
+	require.NoError(t, err)
+	require.Empty(t, left)
 }
 
 func TestDeletedConversationIsNotUploadedAgain(t *testing.T) {
