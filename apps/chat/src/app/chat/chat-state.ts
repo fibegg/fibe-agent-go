@@ -167,6 +167,10 @@ export interface ServerMessage {
   cancelLabel?: string;
   messageId?: string;
   level?: string;
+  /** Live snapshot: the running reply so far. */
+  streamText?: string;
+  /** Set by the client on a stream_end whose turn this tab did not see in full. */
+  resumed?: boolean;
   /** Included in the conversation_reset event payload. */
   resetAt?: string;
   /** True if any active session is currently processing a request (sessions_updated event). */

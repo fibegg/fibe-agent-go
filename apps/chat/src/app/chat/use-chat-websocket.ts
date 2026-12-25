@@ -66,6 +66,14 @@ export interface ThinkingCallbacks {
   onToolOrFile?: (event: ToolOrFileEvent) => void;
 }
 
+/** For a socket that opens during or after a turn it did not see from the start. */
+export interface ResumeCallbacks {
+  /** Saved history may hold messages this tab never received. */
+  onHistoryStale: () => void;
+  /** The whole running reply so far. */
+  onStreamText: (text: string) => void;
+}
+
 export function useChatWebSocket(
   onMessage?: (data: ServerMessage) => void,
   onStreamChunk?: (text: string) => void,
@@ -86,6 +94,7 @@ export function useChatWebSocket(
     isProcessing: boolean;
     startedAt: string | null;
   }) => void,
+  resume?: ResumeCallbacks,
 ): UseChatWebSocketResult {
   const navigate = useNavigate();
   const [state, setState] = useState<ChatState>(CHAT_STATES.INITIALIZING);
@@ -118,7 +127,10 @@ export function useChatWebSocket(
   const onConversationDeletedRef = useStableRef(onConversationDeleted);
   const onStreamAbortRef = useStableRef(onStreamAbort);
   const onProcessingStateRef = useStableRef(onProcessingState);
+  const resumeRef = useStableRef(resume);
   const previousConversationIdRef = useRef(conversationId);
+  const openedConversationRef = useRef<string | null>(null);
+  const missedPartRef = useRef(false);
 
   const clearResponseTimer = useCallback(() => {
     if (responseTimerRef.current) {
@@ -127,13 +139,26 @@ export function useChatWebSocket(
     }
   }, []);
 
-  const startResponseTimer = useCallback(() => {
+  const startResponseTimer = useCallback(function arm() {
     clearResponseTimer();
-    responseTimerRef.current = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      // A long turn is not a dead one: ask the server before reporting it.
+      let running = false;
+      try {
+        const res = await apiRequest(`/api/conversations/${encodeURIComponent(conversationId)}/live`);
+        running = res.ok && ((await res.json()) as ServerMessage).isProcessing === true;
+      } catch { /* An unreachable server cannot vouch for the turn. */ }
+      // The turn ended or the timer was restarted while we were asking.
+      if (responseTimerRef.current !== timer) return;
+      if (running) {
+        arm();
+        return;
+      }
       setErrorMessage('Response timed out. The AI took too long to respond.');
       setState(CHAT_STATES.ERROR);
     }, RESPONSE_TIMEOUT_MS);
-  }, [clearResponseTimer]);
+    responseTimerRef.current = timer;
+  }, [clearResponseTimer, conversationId]);
   const send = useCallback((msg: Record<string, unknown>) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -201,6 +226,8 @@ export function useChatWebSocket(
     };
     let promptSnapshot = 0;
     let loadingPrompts = false;
+    // Reply text received while the snapshot after opening is still loading.
+    let unsynced: { revision: number; text: string }[] | null = null;
     const refreshPrompts = async () => {
       const request = ++promptSnapshot;
       loadingPrompts = true;
@@ -210,11 +237,22 @@ export function useChatWebSocket(
         const snapshot = await res.json() as ServerMessage;
         if (wsRef.current !== ws || request !== promptSnapshot) return;
         acceptQueue(snapshot, true);
+        if (unsynced) {
+          const newer = unsynced.filter((chunk) => chunk.revision > (snapshot.revision ?? -1));
+          unsynced = null;
+          if (snapshot.isProcessing && typeof snapshot.streamText === 'string') {
+            missedPartRef.current = true;
+            resumeRef.current?.onStreamText(snapshot.streamText + newer.map((chunk) => chunk.text).join(''));
+          }
+        }
         if (!Array.isArray(snapshot.pendingPrompts)) return;
         onLocalToolEventRef.current?.({ type: 'pending_prompts_snapshot', pendingPrompts: snapshot.pendingPrompts });
       } catch { /* A later reconnect can recover pending prompts. */ }
       finally {
-        if (request === promptSnapshot) loadingPrompts = false;
+        if (request === promptSnapshot) {
+          loadingPrompts = false;
+          unsynced = null;
+        }
       }
     };
     const forwardPrompt = (event: ServerMessage) => {
@@ -233,6 +271,11 @@ export function useChatWebSocket(
         offlineTimerRef.current = null;
       }
       setErrorMessage(null);
+      const reopened = openedConversationRef.current === conversationId;
+      openedConversationRef.current = conversationId;
+      missedPartRef.current = reopened;
+      if (reopened) resumeRef.current?.onHistoryStale();
+      unsynced = [];
       void refreshPrompts();
       send({ action: 'get_model' });
       send({ action: 'get_effort' });
@@ -331,6 +374,8 @@ export function useChatWebSocket(
         onMessageRef.current?.(d);
       },
       stream_start: (d) => {
+        missedPartRef.current = false;
+        unsynced = null;
         setErrorMessage(null);
         setState(CHAT_STATES.AWAITING_RESPONSE);
         startResponseTimer();
@@ -347,6 +392,7 @@ export function useChatWebSocket(
       },
       stream_chunk: (d) => {
         const chunk = d.text ?? '';
+        unsynced?.push({ revision: d.revision ?? -1, text: chunk });
         onStreamChunkRef.current?.(chunk);
       },
       stream_end: (d) => {
@@ -361,11 +407,16 @@ export function useChatWebSocket(
                 outputTokens: d.usage.outputTokens,
               }
             : undefined;
+        const missed = missedPartRef.current;
+        missedPartRef.current = false;
+        unsynced = null;
         onStreamEndRef.current?.(
           usage,
           typeof d.model === 'string' ? d.model : undefined,
-          ...(d.attachments?.length ? [d] : []),
+          ...(d.attachments?.length || d.activityId ? [missed ? { ...d, resumed: true } : d] : []),
         );
+        // Show the saved reply, not this tab's incomplete copy.
+        if (missed) resumeRef.current?.onHistoryStale();
         setState(CHAT_STATES.AUTHENTICATED);
       },
       reasoning_start: () => thinkingRef.current?.onReasoningStart?.(),
@@ -532,6 +583,7 @@ export function useChatWebSocket(
     onConversationResetRef,
     onConversationDeletedRef,
     onStreamAbortRef,
+    resumeRef,
   ]);
 
   const dismissError = useCallback(() => {
@@ -574,6 +626,8 @@ export function useChatWebSocket(
     setErrorMessage(null);
     clearResponseTimer();
     if (conversationChanged) {
+      openedConversationRef.current = null;
+      missedPartRef.current = false;
       onStreamAbortRef.current?.();
     }
     setState(CHAT_STATES.INITIALIZING);

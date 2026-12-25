@@ -197,6 +197,7 @@ export function ChatPage() {
     messagesLoadError,
     modelOptions,
     refreshingModels,
+    refreshMessages,
     refreshModelOptions,
     agentProvider,
   } = useChatInitialData(authenticated, activeConversationId);
@@ -671,7 +672,14 @@ export function ChatPage() {
           ...(modelForMessage ? { model: modelForMessage } : {}),
         },
       ]);
-      sendRef.current({ action: 'submit_story', story: storyForApi });
+      // A tab that missed part of the turn has no full story to report.
+      if (!reply?.resumed) {
+        sendRef.current({
+          action: 'submit_story',
+          story: storyForApi,
+          ...(reply?.activityId ? { activityId: reply.activityId } : {}),
+        });
+      }
       setLastSentMessage(null);
       refetchPlaygrounds();
     },
@@ -685,6 +693,7 @@ export function ChatPage() {
     handleStreamEnd,
     handleStreamAbort,
     restorePersistedStream,
+    replaceStreamText,
   } = useChatStreaming({
     onStreamEndCallback,
     resetForNewStream,
@@ -737,6 +746,14 @@ export function ChatPage() {
     [restorePersistedStream],
   );
 
+  const resumeCallbacks = useMemo(
+    () => ({
+      onHistoryStale: () => void refreshMessages(),
+      onStreamText: replaceStreamText,
+    }),
+    [refreshMessages, replaceStreamText],
+  );
+
   const {
     state,
     agentMode,
@@ -770,6 +787,7 @@ export function ChatPage() {
     handleStreamAbortWithTimer,
     handleConversationDeleted,
     handleProcessingState,
+    resumeCallbacks,
   );
 
   const agentIsStreaming = state === CHAT_STATES.AWAITING_RESPONSE;

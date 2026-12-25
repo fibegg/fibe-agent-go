@@ -140,6 +140,21 @@ export function useChatStreaming({
     setStreamingText('');
   }, []);
 
+  // The server's copy of the running reply replaces whatever this tab collected.
+  const replaceStreamText = useCallback(
+    (text: string) => {
+      if (timeoutIdRef.current !== null) {
+        cancelAnimationFrame(timeoutIdRef.current);
+        timeoutIdRef.current = null;
+      }
+      streamBufferRef.current = '';
+      finalTextRef.current = text;
+      setStreamingText(text);
+      writePersistedDraft(draftStorageKey, text);
+    },
+    [draftStorageKey]
+  );
+
   const restorePersistedStream = useCallback(() => {
     const restored = readPersistedDraft(draftStorageKey);
     if (!restored) return '';
@@ -156,5 +171,6 @@ export function useChatStreaming({
     handleStreamEnd,
     handleStreamAbort,
     restorePersistedStream,
+    replaceStreamText,
   };
 }

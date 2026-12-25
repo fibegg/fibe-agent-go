@@ -76,6 +76,34 @@ export function useChatInitialData(
     }
   }, [conversationId, navigate]);
 
+  // Reads the history again without blanking the list, for a tab that missed messages.
+  const refreshMessages = useCallback(async () => {
+    const loadSeq = loadSeqRef.current;
+    try {
+      const res = await apiRequest(messagesPathForConversation(conversationId));
+      if (!res.ok) return;
+      const data = (await res.json()) as ChatListItem[];
+      if (loadSeq !== loadSeqRef.current || !Array.isArray(data)) return;
+      setMessages((prev) => {
+        const local = prev.flatMap((item) => ('kind' in item ? [] : [item]));
+        const saved = data.map((item) => {
+          if ('kind' in item || !item.id) return item;
+          const old = local.find((entry) => entry.id === item.id);
+          return old?.queued ? { ...item, queued: true, queueStatus: old.queueStatus } : item;
+        });
+        // Messages sent from this tab that the server has not saved yet stay.
+        const unsaved = local.filter(
+          (entry) =>
+            entry.optimistic &&
+            !data.some((item) => !('kind' in item) && item.role === entry.role && item.body === entry.body),
+        );
+        return [...saved, ...unsaved];
+      });
+    } catch {
+      // Keep what is shown; the next reconnect reads again.
+    }
+  }, [conversationId, setMessages]);
+
   const loadModelOptions = useCallback(async () => {
     try {
       const res = await apiRequest(API_PATHS.MODEL_OPTIONS);
@@ -135,6 +163,7 @@ export function useChatInitialData(
     modelOptions,
     refreshingModels,
     loadMessages,
+    refreshMessages,
     refreshModelOptions,
     agentProvider,
   };
