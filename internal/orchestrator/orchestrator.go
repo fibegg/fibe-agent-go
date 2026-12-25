@@ -39,6 +39,8 @@ var (
 	ErrInvalidAgentMode            = errors.New("Invalid agent mode")
 )
 
+const messageNotSaved = "Your message was not saved, so the Agent did not receive it. Send it again. If this keeps happening, check the free disk space on the Host of the Agent."
+
 // Options configures Orchestrator dependencies.
 type Options struct {
 	Config              *config.ConfigService
@@ -1136,6 +1138,10 @@ func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMess
 				"statusCode": 409,
 			})
 			return nil
+		}
+		switch msg.Action {
+		case types.WSActionSendChatMessage, types.WSActionQueueMessage, types.WSActionSteerMessage:
+			ctx.Send(types.WSEventError, map[string]any{"message": messageNotSaved})
 		}
 		return err
 	}
@@ -2486,6 +2492,10 @@ func (o *Orchestrator) handleChatMessage(
 	if err != nil {
 		o.clearActiveRun(sess, run)
 		sess.SetProcessing(false, nil)
+		o.sessions.Broadcast(types.WSEventSessionsUpdated, map[string]any{
+			"count":         o.sessions.Size(),
+			"anyProcessing": o.IsProcessing(),
+		})
 		o.drainQueuedTurns(sess)
 		return err
 	}
@@ -2960,7 +2970,8 @@ func (o *Orchestrator) addUserMessageAndEmit(
 		}
 	}
 	if flushErr != nil {
-		if admission != nil && admission.existing == nil {
+		// The sender is told that the message was not saved, so it must not show up later without an answer.
+		if admission == nil || admission.existing == nil {
 			_, _ = msgStore.RemoveByID(userMsg.ID, false)
 		}
 		return preparedUserMessage{}, flushErr

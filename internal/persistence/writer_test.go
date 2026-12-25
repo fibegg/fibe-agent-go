@@ -71,3 +71,25 @@ func TestSequentialJSONWriterEncryptedAndCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, decAfter, "after-retire")
 }
+
+func TestSequentialJSONWriterForgetsFailureAfterSuccessfulWrite(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "conversation")
+	target := filepath.Join(dir, "messages.json")
+	failures := 0
+	w := NewSequentialJSONWriter(Options{
+		FilePath:       target,
+		GetSnapshot:    func() any { return []string{"message"} },
+		OnWriteFailure: func(error) { failures++ },
+	})
+	defer w.Close()
+
+	// A file in place of the directory makes the write fail.
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	require.Error(t, w.Flush(true))
+	assert.Equal(t, 1, failures)
+
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, w.Flush(true))
+	assert.FileExists(t, target)
+}

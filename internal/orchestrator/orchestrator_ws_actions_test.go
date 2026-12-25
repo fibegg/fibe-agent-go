@@ -315,6 +315,41 @@ func TestWSActions_ChatQueueSteerSubmitStoryAndInterrupt(t *testing.T) {
 	})
 }
 
+func TestWSActions_FailedSaveIsReportedAndDoesNotBlockLaterMessages(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+	send := func(text string) error {
+		return h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: text})
+	}
+	require.NoError(t, send("first"))
+	require.Len(t, h.strat.getExecuteCalls(), 1)
+	_ = drainEvents(sub, 50*time.Millisecond)
+
+	// A directory in place of messages.json makes the save fail.
+	bundle := h.convMgr.Get(conversation.InboxConversationID)
+	require.NotNil(t, bundle)
+	require.NoError(t, bundle.MessageStore.Flush(true))
+	storePath := filepath.Join(h.convMgr.DataDirFor(conversation.InboxConversationID), "messages.json")
+	require.NoError(t, os.Remove(storePath))
+	require.NoError(t, os.MkdirAll(filepath.Join(storePath, "blocked"), 0o755))
+	before := bundle.MessageStore.All()
+	require.Error(t, send("lost"))
+	ev, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	assert.Equal(t, messageNotSaved, ev.Data["message"])
+	assert.Len(t, bundle.MessageStore.All(), len(before))
+	assert.False(t, h.orch.IsProcessing())
+
+	require.NoError(t, os.RemoveAll(storePath))
+	require.NoError(t, send("second"))
+	calls := h.strat.getExecuteCalls()
+	require.Len(t, calls, 2)
+	assert.Contains(t, calls[1].Prompt, "second")
+}
+
 func TestSessionActions_ForkAndCompact(t *testing.T) {
 	h := newTestHarness(t)
 

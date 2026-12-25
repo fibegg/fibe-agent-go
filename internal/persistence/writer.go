@@ -123,6 +123,10 @@ func (w *SequentialJSONWriter) performWrite() error {
 		w.recordError(err)
 		return err
 	}
+	// The file now holds everything, so an earlier failure no longer matters.
+	w.mu.Lock()
+	w.writeError = nil
+	w.mu.Unlock()
 	return nil
 }
 

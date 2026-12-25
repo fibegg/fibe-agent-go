@@ -225,6 +225,10 @@ func NewMessageStore(opts MessageStoreOptions) *MessageStore {
 			return snap
 		},
 		OnWriteFailure: func(error) {
+			// The snapshot did not reach the disk, so the next flush has to write again.
+			s.mu.Lock()
+			s.flushedSeq = 0
+			s.mu.Unlock()
 			s.LatchDeliveryLookup()
 		},
 	})
