@@ -971,6 +971,9 @@ func TestInitCopiesToFibeWhatItDidNotGet(t *testing.T) {
 			ConversationID string `json:"conversation_id"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if strings.HasSuffix(r.URL.Path, "/provider_usage") {
+			return // belongs to the Agent, not to a conversation, and is sent at every start
+		}
 		mu.Lock()
 		copied[r.URL.Path+" "+body.ConversationID] = body.Content
 		mu.Unlock()
