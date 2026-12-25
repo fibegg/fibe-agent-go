@@ -725,10 +725,11 @@ func (s *OpenaiCodexStrategy) writeSessionID(sessionID string) error {
 }
 
 func (s *OpenaiCodexStrategy) clearSessionID() {
-	_ = s.ClearSession()
+	_ = s.paths.ClearSessionMarker()
 }
 
 func (s *OpenaiCodexStrategy) ClearSession() error {
+	s.ConsumePendingMessages()
 	return s.paths.ClearSessionMarker()
 }
 
@@ -1413,7 +1414,8 @@ func (s *OpenaiCodexStrategy) CompactSession(ctx context.Context, model string) 
 }
 
 func (s *OpenaiCodexStrategy) InterruptAgent() {
-	s.MarkStreamInterrupted()
+	// Marked first and only once: the next queued turn can start while the app server is still being closed.
+	s.BaseCLI.InterruptAgent()
 	s.mu.Lock()
 	srv := s.appServer
 	turn := s.appServerTurn
@@ -1444,7 +1446,6 @@ func (s *OpenaiCodexStrategy) InterruptAgent() {
 	if turn != nil {
 		turn.finish(provider.ErrInterrupted)
 	}
-	s.BaseCLI.InterruptAgent()
 }
 
 func (s *OpenaiCodexStrategy) SteerAgent(
