@@ -572,10 +572,11 @@ func (s *Strategy) writeSessionID(sessionID string) {
 }
 
 func (s *Strategy) clearSessionID() {
-	_ = s.ClearSession()
+	_ = provider.RemoveIfExists(s.getSessionMarkerPath())
 }
 
 func (s *Strategy) ClearSession() error {
+	s.ConsumePendingMessages()
 	return provider.RemoveIfExists(s.getSessionMarkerPath())
 }
 

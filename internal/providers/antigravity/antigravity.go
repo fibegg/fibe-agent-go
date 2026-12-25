@@ -468,6 +468,7 @@ func (s *Strategy) ClearCredentials() {
 }
 
 func (s *Strategy) ClearSession() error {
+	s.ConsumePendingMessages()
 	return s.paths.ClearSessionMarker()
 }
 

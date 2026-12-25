@@ -808,6 +808,7 @@ func (s *Strategy) AdoptSessionE(file string) error {
 
 // ClearSession removes the transcript. The runtime of the conversation must be stopped, because it keeps the file open.
 func (s *Strategy) ClearSession() error {
+	s.ConsumePendingMessages()
 	return s.paths.ClearSessionMarker()
 }
 

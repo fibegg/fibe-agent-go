@@ -95,8 +95,15 @@ func TestClearSessionForgetsTheSessionOfEveryProvider(t *testing.T) {
 			}
 			own, other := write("conv-1"), write("conv-2")
 			require.True(t, strategy.HasNativeSessionSupport())
+			steer, ok := strategy.(interface {
+				PushPendingSteer(string)
+				ConsumePendingMessages() string
+			})
+			require.True(t, ok)
+			steer.PushPendingSteer("from before the reset")
 
 			require.NoError(t, strategy.ClearSession())
+			require.Empty(t, steer.ConsumePendingMessages())
 			require.False(t, strategy.HasNativeSessionSupport())
 			require.NoFileExists(t, own)
 			require.FileExists(t, other)
