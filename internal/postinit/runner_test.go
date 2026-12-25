@@ -190,6 +190,24 @@ func TestPostInitRunnerExecutionAndClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("succeeds when the script leaves a service running", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("FIBE_PRESET_INPUT_MARKER", filepath.Join(dir, "alive"))
+		script := `(sleep 1.5; echo late; printf alive > "$FIBE_PRESET_INPUT_MARKER") & echo started`
+		done, err := StartPostInitOnce(dir, script, dir)
+		require.NoError(t, err)
+		<-done
+		state := ReadPostInitState(dir)
+		require.NotNil(t, state)
+		require.Equal(t, StateSucceeded, state.State)
+		require.Contains(t, state.Output, "started")
+		// The service can still write its output after the script has finished.
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(filepath.Join(dir, "alive"))
+			return err == nil
+		}, 5*time.Second, 20*time.Millisecond)
+	})
+
 	t.Run("records failed state on non-zero exit code and spawn error", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, RunPostInitOnce(dir, "exit 1", dir))
