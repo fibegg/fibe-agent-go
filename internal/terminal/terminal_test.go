@@ -255,21 +255,20 @@ func TestTerminalWebSocketAuthIOResizeAndExit(t *testing.T) {
 		return mgr.SessionCount() == 0
 	}, 3*time.Second, 20*time.Millisecond)
 
-	// A paste larger than the library's 32 KiB default keeps the session.
+	// A frame above the library's 32 KiB default keeps the session. A padded
+	// resize frame stays out of the PTY, whose input buffer differs by OS.
 	conn3, _, err := websocket.Dial(ctx, wsBase+"/ws-terminal?token="+password, nil)
 	require.NoError(t, err)
 	defer func() { _ = conn3.CloseNow() }()
-	conn3.SetReadLimit(-1)
-	paste := strings.Repeat("# "+strings.Repeat("x", 76)+"\n", 600) + "exit 0\n"
-	writeDone := make(chan error, 1)
-	go func() { writeDone <- conn3.Write(ctx, websocket.MessageText, []byte(paste)) }()
+	large := `{"type":"resize","cols":100,"rows":30,"pad":"` + strings.Repeat("x", 48*1024) + `"}`
+	require.NoError(t, conn3.Write(ctx, websocket.MessageText, []byte(large)))
+	require.NoError(t, conn3.Write(ctx, websocket.MessageText, []byte("exit 0\n")))
 	for {
 		if _, _, rErr := conn3.Read(ctx); rErr != nil {
 			require.Equal(t, websocket.StatusNormalClosure, websocket.CloseStatus(rErr))
 			break
 		}
 	}
-	require.NoError(t, <-writeDone)
 
 	// 4. PTY spawn error sends red ANSI error frame and closes cleanly.
 	badMgr := NewManager(ManagerOptions{
