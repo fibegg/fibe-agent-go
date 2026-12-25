@@ -410,7 +410,7 @@ Chat detects standalone and embedded modes. Unless set, `VITE_THEME_SOURCE` and 
 | `submit_auth_code` | `{ code }` | Submit OAuth/code. |
 | `cancel_auth` | - | Cancel in-progress auth. |
 | `reauthenticate` | - | Clear credentials and re-authenticate. |
-| `logout` | - | Log out from provider. |
+| `logout` | - | Stop running turns and log out from provider. |
 | `send_chat_message` | `{ text, images?, audio?, audioFilename?, attachmentFilenames?, busyPolicy?, responseFormat? }` | Send a user turn. Text may contain `@path` references to playground files; attachment filenames come from `POST /api/uploads`. |
 | `queue_message` | `{ text, responseFormat? }` | Explicitly queue a message while busy. |
 | `steer_message` | `{ text, responseFormat? }` | Try to steer the active run when the provider supports it. |

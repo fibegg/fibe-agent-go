@@ -1248,13 +1248,11 @@ func (o *Orchestrator) handleLogout(sess *SessionContext) {
 		o.providerUsage.BeginCredentialChange()
 	}
 	o.setAllSessionsAuthenticated(false)
-	for _, s := range o.sessions.All() {
-		s.SetProcessing(false, nil)
+	// Each turn frees its conversation when its provider has stopped, so no second turn starts beside it.
+	for _, s := range o.processingSessions() {
+		o.interruptSession(s)
 	}
-	o.sessions.Broadcast(types.WSEventAuthStatus, map[string]any{
-		"status":        types.AuthStatusUnauthenticated,
-		"anyProcessing": false,
-	})
+	o.sessions.BroadcastAuthStatus(types.AuthStatusUnauthenticated, nil)
 	if sess.Strategy != nil {
 		sess.Strategy.ExecuteLogout(o.createLogoutConnection(sess))
 	}

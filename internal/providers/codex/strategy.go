@@ -1777,8 +1777,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 		s.pendingAppServerNotifications = nil
 		s.activeAppServerThreadID = ""
 		s.activeAppServerTurnID = ""
-		srv := s.appServer
-		s.appServer = nil
+		if s.appServer == codexRPCClient(appServer) {
+			s.appServer = nil
+		}
 		s.mu.Unlock()
 
 		var tokens *codexProviderTokens
@@ -1799,9 +1800,7 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 			}
 			s.emitProviderUsage(callbacks.OnProviderUsage, capturedThreadID, usageStartedAt, lastTok, prevBase, totalTok)
 		}
-		if srv != nil {
-			srv.Close()
-		}
+		appServer.Close()
 	}()
 
 	err := func() error {

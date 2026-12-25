@@ -374,6 +374,66 @@ func TestWSActions_StopWhileTheTurnStarts(t *testing.T) {
 	assert.Equal(t, []string{"the reply"}, replies())
 }
 
+func TestWSActions_LogoutStopsTheRunningTurn(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	turns, running, mostRunning := 0, 0, 0
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			mu.Lock()
+			turns++
+			turn := turns
+			running++
+			mostRunning = max(mostRunning, running)
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				running--
+				mu.Unlock()
+			}()
+			if turn == 1 {
+				close(started)
+				<-release
+				return provider.ErrInterrupted
+			}
+			onChunk("the second reply")
+			return nil
+		}
+	})
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+
+	chatDone := make(chan error, 1)
+	go func() {
+		chatDone <- h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "first"})
+	}()
+	<-started
+
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionLogout}))
+	h.strat.mu.Lock()
+	assert.Equal(t, 1, h.strat.interruptCount)
+	h.strat.mu.Unlock()
+	ev, _ := waitForEvent(t, sub, types.WSEventAuthStatus, 2*time.Second)
+	assert.Equal(t, types.AuthStatusUnauthenticated, ev.Data["status"])
+	assert.Equal(t, true, ev.Data["isProcessing"], "the turn is shown until its provider has stopped")
+	assert.True(t, h.orch.InterruptFromAPI(conversation.InboxConversationID).Accepted, "the turn can still be stopped")
+
+	h.orch.setAllSessionsAuthenticated(true)
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "second"}))
+	close(release)
+	require.NoError(t, <-chatDone)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 2, turns)
+	assert.Equal(t, 1, mostRunning, "the second turn waits for the end of the first")
+	assert.False(t, h.orch.IsProcessing())
+}
+
 func TestWSActions_FailedSaveIsReportedAndDoesNotBlockLaterMessages(t *testing.T) {
 	h := newTestHarness(t)
 	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
