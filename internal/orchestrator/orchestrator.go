@@ -2225,7 +2225,7 @@ func (o *Orchestrator) UpdateQueuedTurn(
 		requestedPolicy = turn.Policy
 	}
 	policy := requestedPolicy
-	if policy == BusyPolicySteer && delivery != nil &&
+	if policy == BusyPolicySteer &&
 		(len(bytes.TrimSpace(turn.ResponseFormat)) > 0 || sess.HasActiveResponseFormat()) {
 		policy = BusyPolicyQueue
 	}
