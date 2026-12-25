@@ -35,6 +35,9 @@ const (
 	retiredPrefix    = ".retired-conversation-"
 )
 
+// historyFiles hold what was said in a conversation.
+var historyFiles = []string{"messages.json", "messages.previous.json", "activity.json", "raw-providers.json"}
+
 var (
 	// ExternalConversationIDPattern validates 1-128 URL-safe external conversation IDs.
 	ExternalConversationIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
@@ -716,7 +719,17 @@ func (m *ConversationManager) EraseDefault(beforeCleanup func()) bool {
 		if err != nil {
 			realDir = dir
 		}
-		cleared = m.clearInPlace(realDir, mounts)
+		// The history first: after a crash in between, none of it may be loaded again.
+		for _, name := range historyFiles {
+			if p := filepath.Join(realDir, name); !mounts.IsMountPoint(p) {
+				_ = m.fs.unlink(p)
+			}
+		}
+		syncErr := m.fs.syncDir(realDir)
+		if syncErr != nil {
+			m.log.Warn(fmt.Sprintf("Failed to save the erasure of %s: %v", realDir, syncErr))
+		}
+		cleared = m.clearInPlace(realDir, mounts) && syncErr == nil
 	})
 	if !ok {
 		return false

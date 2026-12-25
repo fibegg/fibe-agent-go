@@ -440,6 +440,35 @@ func TestEraseDefaultAndMountTable(t *testing.T) {
 		require.NotEqual(t, gen, newGen)
 	})
 
+	t.Run("the history is gone before anything else, so a crash cannot bring it back", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "default")
+		m := newTestManager(t, Options{DataDir: dir, DefaultConvDir: root})
+		bundle := m.Get(DefaultConversationID)
+		bundle.MessageStore.AddSimple("user", "private note")
+		require.NoError(t, bundle.MessageStore.Flush(true))
+		bundle.ActivityStore.CreateWithEntry(types.StoredStoryEntry{ID: "s1", Type: "step", Message: "private step"})
+		require.NoError(t, bundle.ActivityStore.Flush())
+		require.NoError(t, os.WriteFile(filepath.Join(root, "messages.previous.json"), []byte(`[]`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "a-large-file.bin"), []byte("x"), 0o600))
+
+		origUnlink := m.fs.unlink
+		var left []string
+		m.fs.unlink = func(p string) error {
+			if filepath.Base(p) == "a-large-file.bin" {
+				for _, name := range historyFiles {
+					if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+						left = append(left, name)
+					}
+				}
+			}
+			return origUnlink(p)
+		}
+		require.True(t, m.EraseDefault(nil))
+		require.Empty(t, left)
+		require.NoFileExists(t, filepath.Join(root, "a-large-file.bin"))
+	})
+
 	t.Run("a reader during the erase waits and sees the empty conversation", func(t *testing.T) {
 		dir := t.TempDir()
 		m := newTestManager(t, Options{DataDir: dir, DefaultConvDir: filepath.Join(dir, "default")})
