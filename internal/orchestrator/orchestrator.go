@@ -1037,7 +1037,7 @@ func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMess
 		msg.Action == types.WSActionQueueMessage ||
 		msg.Action == types.WSActionSteerMessage ||
 		msg.Action == types.WSActionResetConversation
-	if isMutatingAction && ((o.checkpoints != nil && o.checkpoints.IsRestoring()) || o.sessions.HasSessionAction(convID)) {
+	if isMutatingAction && o.hasSessionAction(convID) {
 		ctx.Send(types.WSEventError, map[string]any{"message": types.ErrorCodeAgentBusy})
 		return nil
 	}
@@ -1928,8 +1928,11 @@ func (o *Orchestrator) sendApiMessage(
 	}
 
 	// Atomically reserve sess and register activeRun so immediate steer/interrupt sees it.
-	run := o.beginTurnLocked(sess, responseFormat)
+	run := o.tryBeginTurnLocked(sess, responseFormat)
 	o.reserveMu.Unlock()
+	if run == nil {
+		return APISendResult{Accepted: false, Error: types.ErrorCodeAgentBusy}, nil
+	}
 
 	prepared, err := o.addUserMessageAndEmit(sess, text, images, "", "", attachmentFilenames, admission)
 	if err != nil {
@@ -2478,8 +2481,12 @@ func (o *Orchestrator) handleChatMessage(
 			responseFormat:      responseFormat,
 		})
 	}
-	run := o.beginTurnLocked(sess, responseFormat)
+	run := o.tryBeginTurnLocked(sess, responseFormat)
 	o.reserveMu.Unlock()
+	if run == nil {
+		sess.Send(types.WSEventError, map[string]any{"message": types.ErrorCodeAgentBusy})
+		return nil
+	}
 
 	o.sessions.Broadcast(types.WSEventSessionsUpdated, map[string]any{
 		"count":         o.sessions.Size(),
@@ -3728,16 +3735,19 @@ func (o *Orchestrator) drainQueuedTurns(sess *SessionContext) {
 		if next.Identified || hasReq {
 			reply = o.popQueuedReply(next)
 		}
+		// Before the entry leaves the queue, so the conversation is never free in between.
+		run := o.beginTurnLocked(sess, next.ResponseFormat)
 		sess.ShiftQueuedTurn()
 
 		if (next.Identified || hasReq) &&
 			(reply == nil || !hasReq || reqReceipt.State != "pending" || !o.matchesReplyDelivery(sess, reply.owner)) {
+			o.clearActiveRun(sess, run)
+			sess.SetProcessing(false, nil)
 			o.reserveMu.Unlock()
 			o.emitQueueUpdate(sess, "")
 			continue
 		}
 
-		run := o.beginTurnLocked(sess, next.ResponseFormat)
 		o.reserveMu.Unlock()
 
 		o.emitQueueUpdate(sess, "")
@@ -3884,6 +3894,10 @@ func (o *Orchestrator) ResetConversation(_ context.Context, conversationID strin
 	if conversationID == "" {
 		conversationID = conversation.DefaultConversationID
 	}
+	if !o.sessions.TryAddSessionAction(conversationID) {
+		return "", ErrResetWhileProcessing
+	}
+	defer o.sessions.DeleteSessionAction(conversationID)
 	for _, s := range o.sessions.All() {
 		if s.IsProcessing() ||
 			(s.ConversationID() == conversationID && (s.QueuePreparations() > 0 || s.HasIdentifiedQueuedTurns())) {
@@ -4217,6 +4231,22 @@ func (o *Orchestrator) beginTurnLocked(sess *SessionContext, responseFormat json
 	run := &activeRun{}
 	o.setActiveRun(sess, run)
 	return run
+}
+
+// tryBeginTurnLocked is beginTurnLocked for a new message. It returns nil while a fork, compaction, checkpoint restore
+// or reset runs. Those are registered before they look for a running turn, so one of the two always sees the other.
+func (o *Orchestrator) tryBeginTurnLocked(sess *SessionContext, responseFormat json.RawMessage) *activeRun {
+	run := o.beginTurnLocked(sess, responseFormat)
+	if o.hasSessionAction(sess.ConversationID()) {
+		o.clearActiveRun(sess, run)
+		sess.SetProcessing(false, nil)
+		return nil
+	}
+	return run
+}
+
+func (o *Orchestrator) hasSessionAction(conversationID string) bool {
+	return (o.checkpoints != nil && o.checkpoints.IsRestoring()) || o.sessions.HasSessionAction(conversationID)
 }
 
 func (o *Orchestrator) getActiveRun(sess *SessionContext) *activeRun {

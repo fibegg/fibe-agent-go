@@ -434,6 +434,31 @@ func TestWSActions_LogoutStopsTheRunningTurn(t *testing.T) {
 	assert.False(t, h.orch.IsProcessing())
 }
 
+func TestWSActions_NoTurnStartsBesideASessionAction(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+	send := func(text string) {
+		require.NoError(t, h.orch.handleChatMessage(context.Background(), sess, text, nil, "", "", nil, nil))
+	}
+
+	// The action begins after the message passed the first check.
+	require.True(t, h.orch.sessions.TryAddSessionAction(conversation.InboxConversationID))
+	send("too early")
+	ev, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	assert.Equal(t, types.ErrorCodeAgentBusy, ev.Data["message"])
+	assert.False(t, sess.IsProcessing())
+	assert.Nil(t, h.orch.getActiveRun(sess))
+	assert.Empty(t, h.strat.getExecuteCalls())
+
+	h.orch.sessions.DeleteSessionAction(conversation.InboxConversationID)
+	send("now")
+	assert.Len(t, h.strat.getExecuteCalls(), 1)
+}
+
 func TestWSActions_FailedSaveIsReportedAndDoesNotBlockLaterMessages(t *testing.T) {
 	h := newTestHarness(t)
 	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
