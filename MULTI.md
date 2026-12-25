@@ -74,7 +74,7 @@ Raw provider traffic: the CONNECT proxy embeds the conversation id so captures l
 
 ## Fibe sync contract
 
-Sync sends an explicit `conversation_id`; missing legacy sync means `default`, and old Fibe records are backfilled to `default`, not `inbox`. Mirror records: `agent_conversations` unique on `[agent_id, client_id]`; `agent_messages`, `agent_activities` and `agent_raw_providers` carry `agent_conversation_id`; upserts are scoped by `[agent_id, agent_conversation_id, client_id]`. After a start every conversation is copied once, because waiting copies are kept in memory only. A copy that Fibe refuses with 401 or 403 is tried again later. Fibe is observability/history; `fibe-agent` owns thread creation, switching, provider context and live UI behaviour.
+Sync sends an explicit `conversation_id`; missing legacy sync means `default`, and old Fibe records are backfilled to `default`, not `inbox`. Mirror records: `agent_conversations` unique on `[agent_id, client_id]`; `agent_messages`, `agent_activities` and `agent_raw_providers` carry `agent_conversation_id`; upserts are scoped by `[agent_id, agent_conversation_id, client_id]`. After a start every conversation is copied once, because waiting copies are kept in memory only. A copy that Fibe refuses with 401 or 403 is tried again later. Deleting a conversation drops its waiting copies and waits up to 5 seconds for one that is being sent, so it does not come back in Fibe. Fibe is observability/history; `fibe-agent` owns thread creation, switching, provider context and live UI behaviour.
 
 ## Isolation and known limits
 

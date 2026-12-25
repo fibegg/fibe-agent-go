@@ -45,6 +45,8 @@ const (
 	maxMobilePending      = 128
 	// After a start every conversation is waiting to be copied.
 	maxParallelUploads = 4
+	// How long a deletion waits for an upload of the same conversation that is already being sent.
+	forgetTimeout = 5 * time.Second
 )
 
 // Config supplies Fibe API target and sync feature flags to FibeSyncService.
@@ -243,6 +245,7 @@ type pendingSync struct {
 	getContent     func() string
 	timer          *time.Timer
 	syncing        bool
+	flushed        chan struct{} // closed when the upload that syncing stands for has ended
 	version        uint64
 	retryCount     int
 }
@@ -655,6 +658,50 @@ func (s *FibeSyncService) Destroy() {
 	s.Close()
 }
 
+// Forget drops the uploads of a conversation that is deleted, and waits for one that is already being sent. Fibe
+// removes its copy after the Agent answered, and an upload that arrives later would bring the conversation back.
+func (s *FibeSyncService) Forget(conversationID string) {
+	var sending []chan struct{}
+	s.mu.Lock()
+	for key, p := range s.pendingSyncs {
+		if p.conversationID != conversationID {
+			continue
+		}
+		if p.timer != nil {
+			p.timer.Stop()
+			p.timer = nil
+		}
+		if p.syncing {
+			sending = append(sending, p.flushed)
+		}
+		delete(s.pendingSyncs, key)
+	}
+	for _, syncType := range []SyncType{SyncTypeMessages, SyncTypeActivity, SyncTypeProviderTraffic} {
+		key := syncKey(syncType, conversationID)
+		delete(s.notBefore, key)
+		delete(s.synced, key)
+	}
+	s.mu.Unlock()
+
+	timeout := time.NewTimer(forgetTimeout)
+	defer timeout.Stop()
+	for _, done := range sending {
+		select {
+		case <-done:
+		case <-timeout.C:
+			s.log.Warn(fmt.Sprintf("Fibe sync: an upload of the deleted conversation %s is still running", conversationID))
+			return
+		}
+	}
+}
+
+// isPending is false once the service stopped or the conversation was forgotten.
+func (s *FibeSyncService) isPending(key string, p *pendingSync) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pendingSyncs[key] == p
+}
+
 func (s *FibeSyncService) isStopped() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -773,12 +820,14 @@ func (s *FibeSyncService) triggerFlushFromTimer(key string, expected *pendingSyn
 func (s *FibeSyncService) beginFlushLocked(p *pendingSync) {
 	p.timer = nil
 	p.syncing = true
+	p.flushed = make(chan struct{})
 	s.activeUploads++
 	s.activeWorkers.Add(1)
 }
 
 func (s *FibeSyncService) runPendingFlush(key string, p *pendingSync) {
 	defer s.activeWorkers.Done()
+	defer close(p.flushed)
 	s.flushPending(key, p)
 	s.mu.Lock()
 	s.activeUploads--
@@ -792,7 +841,6 @@ func (s *FibeSyncService) flushPending(key string, p *pendingSync) {
 		return
 	}
 	syncType := p.syncType
-	convID := p.conversationID
 	getContent := p.getContent
 	version := p.version
 	s.mu.Unlock()
@@ -810,12 +858,14 @@ func (s *FibeSyncService) flushPending(key string, p *pendingSync) {
 	if getErr != nil {
 		s.log.Error(fmt.Sprintf("Error resolving %s content for sync: %v", syncType, getErr))
 		s.mu.Lock()
-		delete(s.pendingSyncs, key)
+		if s.pendingSyncs[key] == p {
+			delete(s.pendingSyncs, key)
+		}
 		s.mu.Unlock()
 		return
 	}
 
-	result := s.sync(syncType, content, convID)
+	result := s.sync(p, content)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -878,7 +928,8 @@ func (s *FibeSyncService) nextOversizedRetryLocked(key string) (time.Time, bool)
 	return earliest, found
 }
 
-func (s *FibeSyncService) sync(syncType SyncType, content, conversationID string) syncResult {
+func (s *FibeSyncService) sync(p *pendingSync, content string) syncResult {
+	syncType, conversationID := p.syncType, p.conversationID
 	target, ok := s.syncTarget(syncType)
 	if !ok {
 		return syncResult{status: syncDone, bytes: 0}
@@ -944,7 +995,7 @@ func (s *FibeSyncService) sync(syncType SyncType, content, conversationID string
 
 	totalBytes := 0
 	for _, batch := range plan.Batches {
-		if s.isStopped() {
+		if !s.isPending(key, p) {
 			return syncResult{status: syncRetry, bytes: totalBytes}
 		}
 		totalBytes += batch.Bytes
@@ -964,7 +1015,7 @@ func (s *FibeSyncService) sync(syncType SyncType, content, conversationID string
 
 		if len(batch.Entries) > 0 {
 			s.mu.Lock()
-			if !s.stopped {
+			if s.pendingSyncs[key] == p {
 				known, exists := s.synced[key]
 				if !exists {
 					known = make(map[string]syncedItem, len(batch.Entries))

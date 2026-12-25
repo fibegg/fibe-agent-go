@@ -316,6 +316,61 @@ func TestRetryFromFailedBatchAndUnauthorizedRetriesLater(t *testing.T) {
 	require.Eventually(t, func() bool { return unauthCalls.Load() == 4 }, 3*time.Second, 10*time.Millisecond)
 }
 
+func TestForgetStopsTheUploadsOfADeletedConversation(t *testing.T) {
+	var mu sync.Mutex
+	uploads := map[string]int{}
+	count := func(id string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return uploads[id]
+	}
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID string `json:"conversation_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		uploads[body.ConversationID]++
+		mu.Unlock()
+		if body.ConversationID == "sending" {
+			arrived <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	svc := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "k", AgentID: "1"}, fastOptions())
+	defer svc.Close()
+	content := func() string { return `[{"id":"m"}]` }
+
+	// One that is being sent: the deletion waits for it, and nothing is tried again.
+	svc.SyncMessages(content, "sending")
+	<-arrived
+	forgotten := make(chan struct{})
+	go func() {
+		svc.Forget("sending")
+		close(forgotten)
+	}()
+	select {
+	case <-forgotten:
+		t.Fatal("the deletion did not wait for the running upload")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-forgotten
+
+	// One that still waits is not sent at all. Other conversations go on.
+	svc.SyncMessages(content, "waiting")
+	svc.SyncActivity(content, "waiting")
+	svc.SyncMessages(content, "kept")
+	svc.Forget("waiting")
+	require.Eventually(t, func() bool { return count("kept") >= 3 }, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1, count("sending"))
+	require.Zero(t, count("waiting"))
+}
+
 func TestUploadsOfManyConversationsAreLimited(t *testing.T) {
 	var running, most, done atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

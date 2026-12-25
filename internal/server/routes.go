@@ -317,6 +317,7 @@ func (a *App) handleDataPrivacyExport(w http.ResponseWriter, _ *http.Request) {
 func (a *App) handleDataPrivacyDelete(w http.ResponseWriter, _ *http.Request) {
 	erased := a.conversations.EraseDefault(func() {
 		a.sessions.DestroyConversation(conversation.DefaultConversationID)
+		a.fibeSync.Forget(conversation.DefaultConversationID)
 	})
 	if !erased {
 		security.WriteHTTPError(w, http.StatusInternalServerError, "Failed to delete conversation data")
@@ -880,6 +881,7 @@ func (a *App) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 			a.checkpoints.Clear(id)
 		}
 		a.sessions.DestroyConversation(id)
+		a.fibeSync.Forget(id)
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": ok})
 }
