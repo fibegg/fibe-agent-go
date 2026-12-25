@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/fibegg/fibe-agent-go/internal/config"
 	"github.com/fibegg/fibe-agent-go/internal/conversation"
+	"github.com/fibegg/fibe-agent-go/internal/fibesync"
 	"github.com/fibegg/fibe-agent-go/internal/mcp"
 	"github.com/fibegg/fibe-agent-go/internal/provider"
 	"github.com/fibegg/fibe-agent-go/internal/stores"
@@ -877,6 +880,44 @@ func TestBootRecovery_InterruptedTurnPendingRequestsAndAttachFileMCP(t *testing.
 	require.Len(t, reply1.Attachments, 1)
 	assert.Equal(t, "report.png", reply1.Attachments[0].OriginalFilename)
 	assert.Equal(t, "Generated report", reply1.Attachments[0].Caption)
+}
+
+func TestInitCopiesEveryConversationToFibe(t *testing.T) {
+	h := newTestHarness(t)
+	idle, err := h.convMgr.Create("Idle")
+	require.NoError(t, err)
+	_, err = h.convMgr.Get(idle.ID).MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "not copied before the stop"})
+	require.NoError(t, err)
+	h.convMgr.Get(idle.ID).ActivityStore.CreateWithEntry(types.StoredStoryEntry{ID: "s1", Type: "step", Message: "worked", Timestamp: isoNow()})
+	_, err = h.convMgr.Create("Empty")
+	require.NoError(t, err)
+
+	var mu sync.Mutex
+	copied := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Content        string `json:"content"`
+			ConversationID string `json:"conversation_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		copied[r.URL.Path+" "+body.ConversationID] = body.Content
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	h.orch.fibeSync = fibesync.NewService(fibesync.StaticConfig{
+		SyncEnabled: true, APIURL: srv.URL, APIKey: "key", AgentID: "7",
+	})
+	defer h.orch.fibeSync.Close()
+
+	require.NoError(t, h.orch.Init(context.Background()))
+	require.NoError(t, h.orch.fibeSync.Flush(context.Background()))
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Len(t, copied, 2)
+	assert.Contains(t, copied["/api/agents/7/messages "+idle.ID], "not copied before the stop")
+	assert.Contains(t, copied["/api/agents/7/activity "+idle.ID], "worked")
 }
 
 func TestRuntimeStatusLiveStateAndModelOptions(t *testing.T) {

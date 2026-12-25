@@ -487,14 +487,12 @@ func (o *Orchestrator) Init(ctx context.Context) error {
 	}
 
 	// 8. Recover interrupted turns from turn-in-progress.json markers.
-	interruptedTurns, _ := o.conversations.RecoverInterruptedTurns()
-	for _, convID := range interruptedTurns {
-		if b := o.conversations.Get(convID); b != nil && o.fibeSync != nil {
-			store := b.MessageStore
-			o.fibeSync.SyncMessages(func() string {
-				raw, _ := marshalCompactNoEscape(store.All())
-				return string(raw)
-			}, convID)
+	_, _ = o.conversations.RecoverInterruptedTurns()
+
+	// Uploads that waited when the Agent stopped are lost, so each conversation is copied to FIBE once.
+	for _, meta := range o.conversations.List() {
+		if b := o.conversations.Get(meta.ID); b != nil && meta.MessageCount > 0 {
+			o.syncConversation(meta.ID, b.MessageStore, b.ActivityStore)
 		}
 	}
 
@@ -3837,19 +3835,24 @@ func (o *Orchestrator) handleSubmitStory(sess *SessionContext, story []types.Sto
 		}
 	}
 
-	if o.fibeSync != nil {
-		o.fibeSync.SyncMessages(func() string {
-			b, _ := marshalCompactNoEscape(msgStore.All())
-			return string(b)
-		}, convID)
-		o.fibeSync.SyncActivity(func() string {
-			b, _ := marshalCompactNoEscape(actStore.All())
-			return string(b)
-		}, convID)
-	}
+	o.syncConversation(convID, msgStore, actStore)
 	_ = msgStore.Flush(false)
 	_ = actStore.Flush()
 	return nil
+}
+
+func (o *Orchestrator) syncConversation(conversationID string, messages *stores.MessageStore, activities *stores.ActivityStore) {
+	if o.fibeSync == nil {
+		return
+	}
+	o.fibeSync.SyncMessages(func() string {
+		b, _ := marshalCompactNoEscape(messages.All())
+		return string(b)
+	}, conversationID)
+	o.fibeSync.SyncActivity(func() string {
+		b, _ := marshalCompactNoEscape(activities.All())
+		return string(b)
+	}, conversationID)
 }
 
 func (o *Orchestrator) handleSetModel(model string) error {

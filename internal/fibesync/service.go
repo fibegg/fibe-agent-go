@@ -43,6 +43,8 @@ const (
 	defaultRequestTimeout = 30 * time.Second
 	defaultMobileTimeout  = 5 * time.Second
 	maxMobilePending      = 128
+	// After a start every conversation is waiting to be copied.
+	maxParallelUploads = 4
 )
 
 // Config supplies Fibe API target and sync feature flags to FibeSyncService.
@@ -221,6 +223,8 @@ type syncStatus int
 const (
 	syncDone syncStatus = iota
 	syncRetry
+	// syncRetryLater is for a refused API key: it can be accepted again, but not within seconds.
+	syncRetryLater
 )
 
 type syncResult struct {
@@ -285,6 +289,7 @@ type FibeSyncService struct {
 	syncingUsage         bool
 	mobileQueues         map[string]*mobileQueue
 	mobilePending        int
+	activeUploads        int
 	activeWorkers        sync.WaitGroup
 }
 
@@ -589,22 +594,21 @@ func (s *FibeSyncService) Flush(ctx context.Context) error {
 		s.mu.Unlock()
 		return nil
 	}
-	var toTrigger []string
+	toTrigger := make(map[string]*pendingSync)
 	for key, p := range s.pendingSyncs {
 		if p.timer != nil {
 			p.timer.Stop()
 			p.timer = nil
 		}
 		if !p.syncing {
-			p.syncing = true
-			toTrigger = append(toTrigger, key)
-			s.activeWorkers.Add(1)
+			s.beginFlushLocked(p)
+			toTrigger[key] = p
 		}
 	}
 	s.mu.Unlock()
 
-	for _, key := range toTrigger {
-		go s.runPendingFlush(key)
+	for key, p := range toTrigger {
+		go s.runPendingFlush(key, p)
 	}
 
 	done := make(chan struct{})
@@ -754,20 +758,36 @@ func (s *FibeSyncService) triggerFlushFromTimer(key string, expected *pendingSyn
 		s.mu.Unlock()
 		return
 	}
-	current.timer = nil
-	current.syncing = true
-	s.activeWorkers.Add(1)
+	if s.activeUploads >= maxParallelUploads {
+		s.scheduleFlushLocked(key, current, s.debounce)
+		s.mu.Unlock()
+		return
+	}
+	s.beginFlushLocked(current)
 	s.mu.Unlock()
 
-	s.runPendingFlush(key)
+	s.runPendingFlush(key, current)
 }
 
-func (s *FibeSyncService) runPendingFlush(key string) {
-	defer s.activeWorkers.Done()
+// beginFlushLocked must be followed by runPendingFlush.
+func (s *FibeSyncService) beginFlushLocked(p *pendingSync) {
+	p.timer = nil
+	p.syncing = true
+	s.activeUploads++
+	s.activeWorkers.Add(1)
+}
 
+func (s *FibeSyncService) runPendingFlush(key string, p *pendingSync) {
+	defer s.activeWorkers.Done()
+	s.flushPending(key, p)
 	s.mu.Lock()
-	p := s.pendingSyncs[key]
-	if s.stopped || p == nil {
+	s.activeUploads--
+	s.mu.Unlock()
+}
+
+func (s *FibeSyncService) flushPending(key string, p *pendingSync) {
+	s.mu.Lock()
+	if s.stopped || s.pendingSyncs[key] != p {
 		s.mu.Unlock()
 		return
 	}
@@ -803,7 +823,7 @@ func (s *FibeSyncService) runPendingFlush(key string) {
 		return
 	}
 	current := s.pendingSyncs[key]
-	if current == nil {
+	if current != p {
 		return
 	}
 	current.syncing = false
@@ -816,6 +836,10 @@ func (s *FibeSyncService) runPendingFlush(key string) {
 	}
 	if current.version != version {
 		s.scheduleFlushLocked(key, current, s.debounce)
+		return
+	}
+	if result.status == syncRetryLater {
+		s.scheduleFlushLocked(key, current, s.oversizedRetry)
 		return
 	}
 	if retryAt, ok := s.nextOversizedRetryLocked(key); ok {
@@ -875,6 +899,9 @@ func (s *FibeSyncService) sync(syncType SyncType, content, conversationID string
 		if outcome == outcomeRefused {
 			s.log.Warn(fmt.Sprintf("Fibe sync %s refused: %s (non-array content, %d bytes); not retried until it changes", syncType, detail, nBytes))
 		}
+		if outcome == outcomeUnauthorized {
+			return syncResult{status: syncRetryLater, bytes: nBytes}
+		}
 		if outcome == outcomeFailed {
 			return syncResult{status: syncRetry, bytes: nBytes}
 		}
@@ -924,7 +951,7 @@ func (s *FibeSyncService) sync(syncType SyncType, content, conversationID string
 		bodyStr := SyncBody(batch.Parts, conversationID)
 		outcome, detail := s.put(syncType, endpoint, target.apiKey, []byte(bodyStr))
 		if outcome == outcomeUnauthorized {
-			return syncResult{status: syncDone, bytes: totalBytes}
+			return syncResult{status: syncRetryLater, bytes: totalBytes}
 		}
 		if outcome == outcomeFailed {
 			return syncResult{status: syncRetry, bytes: totalBytes}
