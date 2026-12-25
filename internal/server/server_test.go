@@ -528,6 +528,12 @@ func TestErasedConversationKeepsNoFileCheckpoint(t *testing.T) {
 		require.NoError(t, err, string(out))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("private"), 0o644))
+	// Linked repositories come from the fibe CLI.
+	linked, err := json.Marshal([]map[string]string{{"service": "app", "repo_root": repo}})
+	require.NoError(t, err)
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "fibe"), []byte("#!/bin/sh\necho '"+string(linked)+"'\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	saved, err := h.app.checkpoints.Save(context.Background(), "default", "app")
 	require.NoError(t, err)
 	require.NotEmpty(t, saved)
