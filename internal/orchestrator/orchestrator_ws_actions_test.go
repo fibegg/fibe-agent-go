@@ -234,6 +234,14 @@ func TestWSActions_AuthModelEffortModeUsageResetAndPrompts(t *testing.T) {
 	evResetErr, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
 	assert.Contains(t, evResetErr.Data["message"], "processing")
 	sess.SetProcessing(false, nil)
+
+	// Between two turns the next message is still in the queue.
+	sess.PushQueuedTurn(&QueuedAgentTurn{ID: "q1", MessageID: "m1", Text: "next"})
+	_, err = h.orch.ResetConversation(context.Background(), conversation.InboxConversationID)
+	assert.ErrorIs(t, err, ErrResetWhileProcessing)
+	sess.ShiftQueuedTurn()
+	_, err = h.orch.ResetConversation(context.Background(), conversation.InboxConversationID)
+	assert.NoError(t, err)
 }
 
 func TestWSActions_ChatQueueSteerSubmitStoryAndInterrupt(t *testing.T) {
@@ -413,6 +421,21 @@ func TestWSActions_StopWhileTheTurnStarts(t *testing.T) {
 
 	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "run this"}))
 	assert.Equal(t, []string{"the reply"}, replies())
+}
+
+func TestStopReachesTheProviderWhenTheFileCheckpointHasJustEnded(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetProcessing(true, nil)
+	cancelled := false
+	h.orch.setCheckpointCancel(sess, func() { cancelled = true })
+
+	require.True(t, h.orch.InterruptFromAPI(conversation.InboxConversationID).Accepted)
+	assert.True(t, cancelled)
+	h.strat.mu.Lock()
+	assert.Equal(t, 1, h.strat.interruptCount)
+	h.strat.mu.Unlock()
 }
 
 func TestUnfinishedSignInCheckKeepsTheKnownState(t *testing.T) {

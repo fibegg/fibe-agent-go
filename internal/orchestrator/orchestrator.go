@@ -2075,8 +2075,8 @@ func (o *Orchestrator) interruptSession(ctx *SessionContext) {
 	o.runsMu.Unlock()
 	if cancelCheckpoint != nil {
 		cancelCheckpoint()
-		return
 	}
+	// Also with a checkpoint: it can end just now, and the provider is asked next.
 	if ctx.Strategy != nil {
 		ctx.Strategy.InterruptAgent()
 	}
@@ -3906,7 +3906,7 @@ func (o *Orchestrator) handleResetConversationWS(sess *SessionContext) error {
 
 // ResetConversation stops the conversation runtime, forgets the provider's session, clears checkpoints, archives and
 // resets message & activity stores, flushes stores, and broadcasts conversation_reset.
-// Refuses while any session is processing or this conversation has queue preparations / identified queued turns.
+// Refuses while any session is processing or this conversation has messages in or on the way to its queue.
 func (o *Orchestrator) ResetConversation(_ context.Context, conversationID string) (string, error) {
 	if conversationID == "" {
 		conversationID = conversation.DefaultConversationID
@@ -3916,8 +3916,8 @@ func (o *Orchestrator) ResetConversation(_ context.Context, conversationID strin
 	}
 	defer o.sessions.DeleteSessionAction(conversationID)
 	for _, s := range o.sessions.All() {
-		if s.IsProcessing() ||
-			(s.ConversationID() == conversationID && (s.QueuePreparations() > 0 || s.HasIdentifiedQueuedTurns())) {
+		// Between two turns only the queue shows that the next one is about to start.
+		if s.IsProcessing() || (s.ConversationID() == conversationID && s.IsReserved()) {
 			return "", ErrResetWhileProcessing
 		}
 	}

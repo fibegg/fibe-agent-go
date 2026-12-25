@@ -633,17 +633,6 @@ func (c *SessionContext) ReplaceQueuedTurnsPrefix(reordered []*QueuedAgentTurn) 
 	c.queuedTurns = next
 }
 
-func (c *SessionContext) HasIdentifiedQueuedTurns() bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	for _, t := range c.queuedTurns {
-		if t.Identified {
-			return true
-		}
-	}
-	return false
-}
-
 func (c *SessionContext) isReservedLocked() bool {
 	return c.isProcessing || c.queuePreparations > 0 || len(c.queuedTurns) > 0
 }
