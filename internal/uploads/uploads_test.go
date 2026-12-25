@@ -531,10 +531,10 @@ func TestUploadsRefuseUnknownAndPathLikeConversations(t *testing.T) {
 	svc := NewUploadsService(Options{
 		DefaultConversationDataDir: func() string { return filepath.Join(root, "default") },
 		DataDir:                    func() string { return root },
-		ConversationExists:         func(id string) bool { return id == "known" },
+		ConversationExists:         func(id string) bool { return id == "known" || id == "job..1" },
 	})
 
-	for _, id := range []string{"unknown", "../outside", "a/b", "."} {
+	for _, id := range []string{"unknown", "../outside", "a/b", ".", ".."} {
 		_, err := svc.SaveFileFromBuffer([]byte("x"), "text/plain", id, "x.txt")
 		var uErr *UploadError
 		require.ErrorAs(t, err, &uErr, id)
@@ -542,8 +542,11 @@ func TestUploadsRefuseUnknownAndPathLikeConversations(t *testing.T) {
 	}
 	require.NoDirExists(t, filepath.Join(root, "conversations"))
 
-	name, err := svc.SaveFileFromBuffer([]byte("x"), "text/plain", "known", "x.txt")
-	require.NoError(t, err)
-	require.NotEmpty(t, svc.GetPath(name, "known"))
-	require.Empty(t, svc.GetPath(name, "known/../known"))
+	// Dots inside an ID are valid.
+	for _, id := range []string{"known", "job..1"} {
+		name, err := svc.SaveFileFromBuffer([]byte("x"), "text/plain", id, "x.txt")
+		require.NoError(t, err)
+		require.NotEmpty(t, svc.GetPath(name, id))
+		require.Empty(t, svc.GetPath(name, "known/../"+id))
+	}
 }

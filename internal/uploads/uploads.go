@@ -128,7 +128,7 @@ func (s *UploadsService) GetUploadsDir(conversationID string) string {
 
 // safeConversationID reports whether id names one directory and nothing else.
 func safeConversationID(id string) bool {
-	return id != "." && !strings.ContainsAny(id, `/\`) && !strings.Contains(id, "..")
+	return id != "." && id != ".." && !strings.ContainsAny(id, `/\`)
 }
 
 func (s *UploadsService) ensureUploadsDir(conversationID string) (string, error) {
