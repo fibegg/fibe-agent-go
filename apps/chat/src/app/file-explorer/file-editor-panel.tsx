@@ -221,6 +221,11 @@ export function FileEditorPanel({
   } | null>(null);
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
 
+  // Version of the file text the edits are based on, and the editor's latest text.
+  const versionRef = useRef<string | undefined>(undefined);
+  const liveContentRef = useRef<string | null>(null);
+  liveContentRef.current = liveContent;
+  const savingRef = useRef(false);
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const editorHandleRef = useRef<EditorHandle | null>(null);
   const fileSearchInputRef = useRef<HTMLInputElement>(null);
@@ -347,8 +352,9 @@ export function FileEditorPanel({
               : t('fileEditor.failedLoadFile'),
           );
         }
-        const data = (await res.json()) as { content?: string };
+        const data = (await res.json()) as { content?: string; version?: string };
         const text = typeof data.content === 'string' ? data.content : '';
+        versionRef.current = data.version;
         setOriginalContent(text);
         setLiveContent(text);
       })
@@ -410,6 +416,9 @@ export function FileEditorPanel({
     return () => clearTimeout(t);
   }, [toast]);
 
+  // A save moves originalContent; only loading it (re)builds the editor.
+  const hasContent = originalContent !== null;
+
   useEffect(() => {
     if (isImageFile) return; // Images don't use the text editor
     if (isHtmlFile && previewMode === 'preview') return;
@@ -430,7 +439,7 @@ export function FileEditorPanel({
 
         handle = createEditor({
           parent: editorContainerRef.current,
-          content: originalContent,
+          content: liveContentRef.current ?? originalContent,
           filename: entry.name,
           isDark: isDark(),
           readOnly: false,
@@ -466,14 +475,16 @@ export function FileEditorPanel({
       setEditorReady(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, fetchError, originalContent, entry.name, previewMode]);
+  }, [loading, fetchError, hasContent, entry.name, previewMode]);
 
   const handleSave = useCallback(
     async (contentToSave?: string) => {
       const content =
         contentToSave ?? editorHandleRef.current?.getContent() ?? liveContent;
-      if (content === null) return;
+      // A second save would carry the version the first one is replacing.
+      if (content === null || savingRef.current) return;
 
+      savingRef.current = true;
       setIsSaving(true);
       try {
         const savePath = apiBasePath ?? API_PATHS.PLAYGROUNDS_FILE;
@@ -481,9 +492,10 @@ export function FileEditorPanel({
         const res = await apiRequest(savePath, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: entry.path, content }),
+          body: JSON.stringify({ path: entry.path, content, version: versionRef.current }),
         });
 
+        if (res.status === 409) throw new Error(t('fileEditor.changedSinceOpened'));
         if (!res.ok) {
           const detail = await res.json().catch(() => null);
           throw new Error(
@@ -493,8 +505,13 @@ export function FileEditorPanel({
           );
         }
 
+        try {
+          versionRef.current = ((await res.json()) as { version?: string }).version;
+        } catch {
+          versionRef.current = undefined;
+        }
+        // Text typed while saving stays in the editor, as an unsaved change.
         setOriginalContent(content);
-        setLiveContent(content);
         if (isHtmlFile || isImageFile) setRawFileRevision((value) => value + 1);
         setToast({ message: t('fileEditor.fileSaved'), type: 'success' });
       } catch (error) {
@@ -504,6 +521,7 @@ export function FileEditorPanel({
           type: 'error',
         });
       } finally {
+        savingRef.current = false;
         setIsSaving(false);
       }
     },

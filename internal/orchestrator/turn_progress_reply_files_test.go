@@ -299,6 +299,11 @@ func TestFinishAgentStream(t *testing.T) {
 	assert.Equal(t, msg1.ID, streamEnd["messageId"])
 	assert.Equal(t, "Attached chart.png, box.glb", streamEnd["body"])
 	assert.NotNil(t, streamEnd["usage"])
+	// The saved reply and stream_end name the turn's activity.
+	assert.Equal(t, act.ID, streamEnd["activityId"])
+	saved := msgStore.All()
+	require.NotEmpty(t, saved)
+	assert.Equal(t, act.ID, saved[len(saved)-1].ActivityID)
 
 	// 2. Empty output fallback when no text and no attachments.
 	sent = nil

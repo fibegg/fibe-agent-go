@@ -45,8 +45,9 @@ type chunkParseState struct {
 	remaining int
 }
 
-// TrafficRecorder assembles one decrypted HTTP/1.1 request-response exchange
-// from streamed client and server bytes and emits a CapturedProviderRequest on End.
+// TrafficRecorder assembles the decrypted HTTP/1.1 request-response exchanges of
+// one connection from streamed client and server bytes. It emits a
+// CapturedProviderRequest per exchange, the last one on End.
 type TrafficRecorder struct {
 	mu           sync.Mutex
 	id           string
@@ -66,6 +67,9 @@ type TrafficRecorder struct {
 	reqBody          bytes.Buffer
 	reqBodyTruncated bool
 	reqBodyBytesRead int
+	reqLength        int  // declared Content-Length
+	reqRawBytes      int  // body bytes received as sent
+	reqDropping      bool // requests are pipelined, so the rest is not recorded
 	reqChunked       bool
 	reqChunkState    chunkParseState
 
@@ -125,38 +129,86 @@ func (r *TrafficRecorder) FeedRequest(data []byte) {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.completed {
+	if r.completed || r.reqDropping {
+		r.mu.Unlock()
 		return
 	}
-	r.bytesSent += int64(len(data))
-
-	if !r.reqHeadersDone {
-		if r.reqHeaderBuf.Len() < maxHeaderBufferBytes {
-			take := len(data)
-			if rem := maxHeaderBufferBytes - r.reqHeaderBuf.Len(); take > rem {
-				take = rem
-			}
-			r.reqHeaderBuf.Write(data[:take])
-		}
-		buf := r.reqHeaderBuf.Bytes()
-		idx := bytes.Index(buf, []byte("\r\n\r\n"))
-		if idx < 0 {
+	var finished *CapturedProviderRequest
+	// Bytes after a complete, answered request start the next one on a reused
+	// connection. A 101 switches protocols, so nothing follows as HTTP there.
+	if r.reqHeadersDone && r.requestComplete() && r.resStatusCode != 101 {
+		data = bytes.TrimLeft(data, "\r\n")
+		if len(data) == 0 || !r.resHeadersDone {
+			r.reqDropping = len(data) > 0
+			r.mu.Unlock()
 			return
 		}
-		headerSection := string(buf[:idx])
-		bodyStart := make([]byte, len(buf)-(idx+4))
-		copy(bodyStart, buf[idx+4:])
-		r.reqHeaderBuf.Reset()
-		r.parseRequestHeaders(headerSection)
-		r.reqHeadersDone = true
-		if len(bodyStart) > 0 {
-			r.appendReqBody(bodyStart)
-		}
+		record := r.buildRecordLocked()
+		finished = &record
+		r.startNextExchangeLocked()
+	}
+	r.bytesSent += int64(len(data))
+	r.feedRequestLocked(data)
+	onComplete := r.onComplete
+	r.mu.Unlock()
+
+	if finished != nil && onComplete != nil {
+		onComplete(*finished)
+	}
+}
+
+func (r *TrafficRecorder) feedRequestLocked(data []byte) {
+	if r.reqHeadersDone {
+		r.appendReqBody(data)
 		return
 	}
+	if r.reqHeaderBuf.Len() < maxHeaderBufferBytes {
+		take := len(data)
+		if rem := maxHeaderBufferBytes - r.reqHeaderBuf.Len(); take > rem {
+			take = rem
+		}
+		r.reqHeaderBuf.Write(data[:take])
+	}
+	buf := bytes.TrimLeft(r.reqHeaderBuf.Bytes(), "\r\n")
+	idx := bytes.Index(buf, []byte("\r\n\r\n"))
+	if idx < 0 {
+		return
+	}
+	headerSection := string(buf[:idx])
+	bodyStart := make([]byte, len(buf)-(idx+4))
+	copy(bodyStart, buf[idx+4:])
+	r.reqHeaderBuf.Reset()
+	r.parseRequestHeaders(headerSection)
+	r.reqHeadersDone = true
+	if len(bodyStart) > 0 {
+		r.appendReqBody(bodyStart)
+	}
+}
 
-	r.appendReqBody(data)
+func (r *TrafficRecorder) requestComplete() bool {
+	if r.reqChunked {
+		return r.reqChunkState.phase == chunkPhaseTrailer
+	}
+	return r.reqRawBytes >= r.reqLength
+}
+
+func (r *TrafficRecorder) startNextExchangeLocked() {
+	r.id = uuid.NewString()
+	r.startTime = time.Now()
+	r.reqHeadersDone, r.resHeadersDone = false, false
+	r.reqHeaderBuf.Reset()
+	r.resHeaderBuf.Reset()
+	r.reqMethod, r.reqPath = "", ""
+	r.reqHeaders, r.resHeaders = make(map[string]string), make(map[string]string)
+	r.reqBody.Reset()
+	r.resBodyBuf.Reset()
+	r.reqBodyTruncated, r.resBodyTruncated = false, false
+	r.reqBodyBytesRead, r.resBodyBytesRead = 0, 0
+	r.reqLength, r.reqRawBytes = 0, 0
+	r.reqChunked, r.resChunked = false, false
+	r.reqChunkState, r.resChunkState = chunkParseState{}, chunkParseState{}
+	r.resStatusCode, r.resStatusMessage = 0, ""
+	r.bytesSent, r.bytesReceived = 0, 0
 }
 
 // FeedResponse records cleartext bytes flowing from the upstream provider toward the client.
@@ -211,7 +263,16 @@ func (r *TrafficRecorder) End(errorMsg string) {
 		msg := errorMsg
 		r.errMsg = &msg
 	}
+	record := r.buildRecordLocked()
+	onComplete := r.onComplete
+	r.mu.Unlock()
 
+	if onComplete != nil {
+		onComplete(record)
+	}
+}
+
+func (r *TrafficRecorder) buildRecordLocked() CapturedProviderRequest {
 	isStreaming := strings.Contains(strings.ToLower(r.resHeaders["content-type"]), "text/event-stream") || r.resChunked
 	scheme := "http"
 	if r.port == 443 {
@@ -250,7 +311,7 @@ func (r *TrafficRecorder) End(errorMsg string) {
 
 	record := CapturedProviderRequest{
 		ID:        r.id,
-		Timestamp: r.startTime.UTC().Format("2006-01-02T15:04:05.000Z"),
+		Timestamp: r.startTime.UTC().Format(timestampLayout),
 		Provider:  r.provider,
 		Request: CapturedRequest{
 			Method:        reqMethod,
@@ -273,13 +334,7 @@ func (r *TrafficRecorder) End(errorMsg string) {
 		Error:         r.errMsg,
 		Usage:         usage,
 	}
-
-	onComplete := r.onComplete
-	r.mu.Unlock()
-
-	if onComplete != nil {
-		onComplete(record)
-	}
+	return record
 }
 
 func (r *TrafficRecorder) parseRequestHeaders(raw string) {
@@ -297,6 +352,9 @@ func (r *TrafficRecorder) parseRequestHeaders(raw string) {
 		r.reqHeaders = parseHeaderLines(lines[1:])
 	}
 	r.reqChunked = strings.Contains(strings.ToLower(r.reqHeaders["transfer-encoding"]), "chunked")
+	if length, err := strconv.Atoi(r.reqHeaders["content-length"]); err == nil && length > 0 {
+		r.reqLength = length
+	}
 }
 
 func (r *TrafficRecorder) parseResponseHeaders(raw string) {
@@ -314,12 +372,20 @@ func (r *TrafficRecorder) parseResponseHeaders(raw string) {
 }
 
 func (r *TrafficRecorder) appendReqBody(data []byte) {
-	if r.reqBodyTruncated {
-		return
+	// Only the declared length is body. The headers of a request that follows
+	// at once must not be stored as text.
+	if rest := r.reqLength - r.reqRawBytes; !r.reqChunked && r.resStatusCode != 101 && len(data) > rest {
+		r.reqDropping = len(bytes.TrimLeft(data[rest:], "\r\n")) > 0
+		data = data[:rest]
 	}
+	r.reqRawBytes += len(data)
 	chunk := data
 	if r.reqChunked {
+		// Framing is followed past truncation to find where the request ends.
 		chunk = dechunkBytes(data, &r.reqChunkState)
+	}
+	if r.reqBodyTruncated {
+		return
 	}
 	r.reqBodyBytesRead += len(chunk)
 	if r.reqBodyBytesRead > r.maxBodySize {

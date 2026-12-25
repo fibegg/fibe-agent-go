@@ -911,37 +911,42 @@ func (s *Strategy) ExecutePromptStreaming(
 	}
 	failure := strings.Join(failureParts, "\n")
 
-	authErr := types.DetectProviderAuthFailure("Antigravity", failure)
-	if authErr != nil || authFailureRe.MatchString(failure) {
-		s.clearAuthStatusMarkers()
-		if authErr != nil {
-			return authErr
+	// A turn that answered may still have logged error text from its tools; only
+	// a failed turn is judged by that text.
+	succeeded := exitCode == 0 && result != nil && result.Status == "SUCCESS" && !parseError &&
+		strings.TrimSpace(result.Response) != ""
+	if !succeeded {
+		authErr := types.DetectProviderAuthFailure("Antigravity", failure)
+		if authErr != nil || authFailureRe.MatchString(failure) {
+			s.clearAuthStatusMarkers()
+			if authErr != nil {
+				return authErr
+			}
+			return errors.New("Authentication required. Please sign in with Google Antigravity.")
 		}
-		return errors.New("Authentication required. Please sign in with Google Antigravity.")
-	}
 
-	if s.MissingSessionError(failure) || missingConversationRe.MatchString(failure) {
-		_ = s.paths.ClearSessionMarker()
-		return errors.New("Stored Antigravity conversation was not found. Retry to start a fresh provider conversation.")
-	}
+		if s.MissingSessionError(failure) || missingConversationRe.MatchString(failure) {
+			_ = s.paths.ClearSessionMarker()
+			return errors.New("Stored Antigravity conversation was not found. Retry to start a fresh provider conversation.")
+		}
 
-	if exitCode != 0 || result == nil || result.Status != "SUCCESS" || parseError {
-		if failure != "" {
-			return errors.New(failure)
+		if exitCode != 0 || result == nil || result.Status != "SUCCESS" || parseError {
+			if failure != "" {
+				return errors.New(failure)
+			}
+			reason := "missing result"
+			if result != nil && result.Status != "" {
+				reason = result.Status
+			} else if exitCode != 0 {
+				reason = strconv.Itoa(exitCode)
+			}
+			return fmt.Errorf("Antigravity did not complete successfully (%s).", reason)
 		}
-		reason := "missing result"
-		if result != nil && result.Status != "" {
-			reason = result.Status
-		} else if exitCode != 0 {
-			reason = strconv.Itoa(exitCode)
-		}
-		return fmt.Errorf("Antigravity did not complete successfully (%s).", reason)
+
+		return errors.New("Antigravity completed without a response.")
 	}
 
 	response := result.Response
-	if strings.TrimSpace(response) == "" {
-		return errors.New("Antigravity completed without a response.")
-	}
 
 	// Result.response describes only the current turn. Deduplicate against deltas already emitted.
 	emitted := emittedText.String()

@@ -159,6 +159,7 @@ type WSClientMessage struct {
 	ResponseFormat      json.RawMessage          `json:"responseFormat,omitempty"`
 	BusyPolicy          BusyPolicy               `json:"busyPolicy,omitempty"`
 	Story               []types.StoredStoryEntry `json:"story,omitempty"`
+	ActivityID          string                   `json:"activityId,omitempty"` // turn that Story belongs to
 	PromptID            string                   `json:"promptId,omitempty"`
 	QuestionID          string                   `json:"questionId,omitempty"`
 	Answer              *string                  `json:"answer,omitempty"`
@@ -1071,7 +1072,7 @@ func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMess
 			responseFormat: msg.ResponseFormat,
 		})
 	case types.WSActionSubmitStory:
-		err = o.handleSubmitStory(ctx, msg.Story)
+		err = o.handleSubmitStory(ctx, msg.ActivityID, msg.Story)
 	case types.WSActionGetModel:
 		ctx.Send(types.WSEventModelUpdated, map[string]any{"model": o.EffectiveModel()})
 	case types.WSActionSetModel:
@@ -3791,7 +3792,7 @@ func (o *Orchestrator) drainQueuedTurns(sess *SessionContext) {
 
 // --- Story, Model, Effort, Reset ---
 
-func (o *Orchestrator) handleSubmitStory(sess *SessionContext, story []types.StoredStoryEntry) error {
+func (o *Orchestrator) handleSubmitStory(sess *SessionContext, activityID string, story []types.StoredStoryEntry) error {
 	bundle, err := o.sessionBundle(sess)
 	if err != nil {
 		return err
@@ -3800,7 +3801,14 @@ func (o *Orchestrator) handleSubmitStory(sess *SessionContext, story []types.Sto
 	actStore := bundle.ActivityStore
 	convID := sess.ConversationID()
 
-	if actID := sess.CurrentActivityID(); actID != "" {
+	actID := sess.CurrentActivityID()
+	if activityID != "" && actID != "" && activityID != actID {
+		// A later turn is already running; its activity is not this story's.
+		o.log.Debug("Ignoring submit_story for an earlier turn.")
+		return nil
+	}
+
+	if actID != "" {
 		entry, ok := actStore.GetByID(actID)
 		var backendStory []types.StoredStoryEntry
 		if ok && entry != nil {
@@ -3822,13 +3830,14 @@ func (o *Orchestrator) handleSubmitStory(sess *SessionContext, story []types.Sto
 				"entry": *finalEntry,
 			})
 		}
-		sess.SetCurrentActivityID("")
+		sess.ClearCurrentActivityID(actID)
 	} else {
 		o.log.Debug("Received submit_story but currentActivityId is null (possible duplicate from another tab).")
 		allMsgs := msgStore.All()
 		if len(allMsgs) > 0 {
 			lastMsg := allMsgs[len(allMsgs)-1]
-			if lastMsg.Role == "assistant" && len(story) > len(lastMsg.Story) {
+			if lastMsg.Role == "assistant" && len(story) > len(lastMsg.Story) &&
+				(activityID == "" || activityID == lastMsg.ActivityID) {
 				if err := msgStore.FinalizeLastAssistant(story, lastMsg.ActivityID); err != nil {
 					return err
 				}

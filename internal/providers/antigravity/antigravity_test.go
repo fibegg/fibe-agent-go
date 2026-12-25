@@ -238,6 +238,13 @@ func TestAntigravityStreamingSessionsErrorsAndModels(t *testing.T) {
 	err = agent1.ExecutePromptStreaming(context.Background(), "hi", "", func(string) {}, nil, "", nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "without a response")
+
+	// Error text logged during an answered turn does not fail it or sign out.
+	require.NoError(t, os.WriteFile(evFile, []byte(
+		`{"event":"result","result":{"status":"SUCCESS","response":"fixed the 401"}}`+"\n",
+	), 0o600))
+	t.Setenv("AGY_STDERR", "test output: 401 Unauthorized, not authenticated; conversation abc not found")
+	require.NoError(t, agent1.ExecutePromptStreaming(context.Background(), "hi", "", func(string) {}, nil, "", nil))
 }
 
 func TestAntigravityPTYOAuthAndAPIKeyAuth(t *testing.T) {

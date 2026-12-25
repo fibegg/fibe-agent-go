@@ -214,7 +214,7 @@ func (h *PlaygroundsHandler) HandleGetFile(w http.ResponseWriter, r *http.Reques
 		WriteErrorJSON(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"content": content})
+	writeJSON(w, http.StatusOK, map[string]string{"content": content, "version": contentVersion([]byte(content))})
 }
 
 func (h *PlaygroundsHandler) HandleGetRawFile(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +236,7 @@ func (h *PlaygroundsHandler) HandleSaveFile(w http.ResponseWriter, r *http.Reque
 	var body struct {
 		Path    *string `json:"path"`
 		Content *string `json:"content"`
+		Version string  `json:"version"`
 	}
 	_ = decodeOptionalJSON(r, &body)
 	if body.Path == nil || *body.Path == "" {
@@ -246,11 +247,11 @@ func (h *PlaygroundsHandler) HandleSaveFile(w http.ResponseWriter, r *http.Reque
 		WriteErrorJSON(w, NewNotFoundError("Invalid content"))
 		return
 	}
-	if err := h.service.SaveFileContent(r.Context(), *body.Path, *body.Content); err != nil {
+	if err := h.service.SaveFileContent(r.Context(), *body.Path, *body.Content, body.Version); err != nil {
 		WriteErrorJSON(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": contentVersion([]byte(*body.Content))})
 }
 
 func (h *PlaygroundsHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
@@ -367,7 +368,7 @@ func (h *AgentFilesHandler) HandleGetFile(w http.ResponseWriter, r *http.Request
 		WriteErrorJSON(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"content": content})
+	writeJSON(w, http.StatusOK, map[string]string{"content": content, "version": contentVersion([]byte(content))})
 }
 
 func (h *AgentFilesHandler) HandleGetRawFile(w http.ResponseWriter, r *http.Request) {
@@ -390,6 +391,7 @@ func (h *AgentFilesHandler) HandleSaveFile(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		Path    *string `json:"path"`
 		Content *string `json:"content"`
+		Version string  `json:"version"`
 	}
 	_ = decodeOptionalJSON(r, &body)
 	if body.Path == nil || *body.Path == "" {
@@ -400,11 +402,11 @@ func (h *AgentFilesHandler) HandleSaveFile(w http.ResponseWriter, r *http.Reques
 		WriteErrorJSON(w, NewNotFoundError("Invalid content"))
 		return
 	}
-	if err := h.service.SaveFileContent(r.Context(), *body.Path, *body.Content, r.URL.Query().Get("conversationId")); err != nil {
+	if err := h.service.SaveFileContent(r.Context(), *body.Path, *body.Content, r.URL.Query().Get("conversationId"), body.Version); err != nil {
 		WriteErrorJSON(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": contentVersion([]byte(*body.Content))})
 }
 
 func (h *AgentFilesHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {

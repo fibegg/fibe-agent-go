@@ -90,9 +90,9 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | GET | `/api/playgrounds/repos` | Bearer | Canonical linked playground repos from `fibe local playgrounds info --view repos`, including `repo_root` for explicit git operations. |
 | GET | `/api/playgrounds/preview-diagnostics?url=...` | Bearer | Preview URL diagnostics; `400` for missing/invalid URL. |
 | GET | `/api/playgrounds/diff?repo=...&file=...` | Bearer | Git diff for an explicitly selected linked repo. `repo` may be service, repository, id, link path, or repo root; required when multiple repos are linked. |
-| GET | `/api/playgrounds/file?path=...` | Bearer | Read a playground file. Empty path returns `{ content: '' }`. |
+| GET | `/api/playgrounds/file?path=...` | Bearer | Read a playground file as `{ content, version }`. Empty path returns `{ content: '' }`. |
 | GET | `/api/playgrounds/file/raw?path=...` | Bearer | Stream a playground file with inferred content type. |
-| PUT | `/api/playgrounds/file` | Bearer | Body `{ path, content }`. Creates or overwrites a file in the playground. |
+| PUT | `/api/playgrounds/file` | Bearer | Body `{ path, content, version? }`. Creates or overwrites a file in the playground. With the `version` that was read, a file changed since is refused with 409. |
 | POST | `/api/playgrounds/upload?dir=...` | Bearer | Multipart playground upload. Returns `{ ok: true, path }`. |
 | POST | `/api/playgrounds/checkpoints` | Bearer | List, save, preview or restore [file checkpoints](#file-checkpoints) for one conversation and linked Repository. |
 | POST | `/api/playgrounds/git-stage` | Bearer | Body `{ files, confirm, repo? }`. Stage git files in the selected repo; `repo` is required when multiple repos are linked. |
@@ -103,15 +103,15 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | POST | `/api/playgrounds/git-pr` | Bearer | Body `{ title?, body?, confirm, repo? }`. Create a draft PR with `gh` from the selected repo. |
 | GET | `/api/playgrounds/browse?path=...` | Bearer | Flat Fibe CLI listing from `fibe --output json local playgrounds info --view names`; only selector-visible playgrounds with source mounts are returned. Any non-empty `path` currently returns `[]`; `404` means the CLI/listing is unavailable. |
 | POST | `/api/playgrounds/link` | Bearer | Body `{ path }`, where `path` is the Fibe local playground name. Delegates to `fibe local playgrounds link <name> --link-dir <PLAYGROUNDS_DIR>`. Missing/invalid `path` returns `404`; CLI/link failure returns `400`. |
-| POST | `/api/playgrounds/unlink` | Bearer | Body `{ confirm: true }`. Clears the current `PLAYGROUNDS_DIR` link directory while preserving the directory itself, so a playground can be linked again from the UI. |
+| POST | `/api/playgrounds/unlink` | Bearer | Body `{ confirm: true }`. Removes the links and link state from `PLAYGROUNDS_DIR`. Files and folders stored there stay, and a playground can be linked again from the UI. |
 | GET | `/api/playgrounds/current` | Bearer | Returns `{ current }` from `PLAYGROUNDS_DIR/.current_playground.json`, or `null`. |
 | GET | `/api/agent-files` | Bearer | Agent-generated file tree, optionally scoped by `?conversationId=`. |
 | GET | `/api/agent-files/stats` | Bearer | Agent-generated file stats. |
 | GET | `/api/agent-files/file?path=...` | Bearer | Read an agent-generated file. |
 | GET | `/api/agent-files/file/raw?path=...` | Bearer | Stream an agent-generated file. |
-| PUT | `/api/agent-files/file` | Bearer | Body `{ path, content }`. Save an agent-generated file. |
+| PUT | `/api/agent-files/file` | Bearer | Body `{ path, content, version? }`. Save an agent-generated file. A stale `version` is refused with 409. |
 | POST | `/api/agent-files/upload?dir=...` | Bearer | Multipart upload into agent-generated files. |
-| POST | `/api/uploads?conversationId=...` | Bearer | Multipart attachment upload. Returns `{ filename, storedFilename, originalFilename, mediaType, size, kind }`. Blocked: executables/scripts. Max size: 20 MiB. |
+| POST | `/api/uploads?conversationId=...` | Bearer | Multipart attachment upload. Returns `{ filename, storedFilename, originalFilename, mediaType, size, kind }`. Blocked: executables/scripts. Max size: 20 MiB. An unknown `conversationId` is refused with 404. |
 | GET | `/api/uploads/:filename?conversationId=...` | Bearer | Serve an uploaded attachment. Filename must be a safe basename. |
 | GET | `/api/agent/status` | Bearer | Default/session status: auth, processing, queue count, and last error. |
 | POST | `/api/agent/send-message` | Bearer | Async integration/webhook send. Body `{ text, images?, attachmentFilenames?, conversationId?, busyPolicy?, requestId?, storeGeneration?, responseFormat? }`. Returns `202 { accepted, messageId, resolvedPolicy?, executionState?, resolution, fallbackReason? }`. |
@@ -414,7 +414,7 @@ Chat detects standalone and embedded modes. Unless set, `VITE_THEME_SOURCE` and 
 | `send_chat_message` | `{ text, images?, audio?, audioFilename?, attachmentFilenames?, busyPolicy?, responseFormat? }` | Send a user turn. Text may contain `@path` references to playground files; attachment filenames come from `POST /api/uploads`. |
 | `queue_message` | `{ text, responseFormat? }` | Explicitly queue a message while busy. |
 | `steer_message` | `{ text, responseFormat? }` | Try to steer the active run when the provider supports it. |
-| `submit_story` | `{ story }` | Submit activity story after stream end. |
+| `submit_story` | `{ story, activityId? }` | Submit activity story after stream end. `activityId` is the one `stream_end` named; a story for an earlier turn is ignored once the next turn runs. |
 | `get_model` / `set_model` | `{ model }` for set | Read or update current model. |
 | `get_effort` / `set_effort` | `{ effort }` for set | Read or update Claude effort (`low`, `medium`, `high`, `xhigh`, `max`). |
 | `interrupt_agent` | - | Stop the current provider run. |

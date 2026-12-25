@@ -26,6 +26,8 @@ const (
 	maxReusableBufferCap = 128 * 1024
 	// wsWriteTimeout prevents a stalled client from pinning a PTY writer goroutine forever.
 	wsWriteTimeout = 10 * time.Second
+	// wsReadLimitBytes bounds one input frame; a pasted script or log arrives whole.
+	wsReadLimitBytes = 8 * 1024 * 1024
 )
 
 type resizeMessage struct {
@@ -69,6 +71,7 @@ func (m *Manager) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(wsReadLimitBytes)
 
 	if !m.verifyWSAuth(r) {
 		logger.LogWs(logger.WsLogParams{

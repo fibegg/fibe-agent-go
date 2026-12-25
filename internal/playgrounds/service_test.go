@@ -568,3 +568,63 @@ func TestPlaygroundWatcherEmitsEvents(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, fired.Load(), int32(1))
 }
+
+func TestSaveFileContentRefusesAStaleVersion(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "notes.txt")
+	require.NoError(t, os.WriteFile(path, []byte("opened"), 0o644))
+	cfg := StaticConfig{PlaygroundsDir: root}
+	svc := NewPlaygroundsService(cfg, nil, NewLocalPlaygroundsRunner(cfg, &mockCommandRunner{}), nil)
+	ctx := context.Background()
+
+	require.NoError(t, os.WriteFile(path, []byte("changed by the agent"), 0o644))
+	err := svc.SaveFileContent(ctx, "notes.txt", "from the editor", contentVersion([]byte("opened")))
+	status, _, _, _ := StatusCodeOf(err)
+	require.Equal(t, http.StatusConflict, status)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "changed by the agent", string(got))
+
+	require.NoError(t, svc.SaveFileContent(ctx, "notes.txt", "from the editor", contentVersion(got)))
+}
+
+func TestGitPanelHandlesNamesWithSpacesAccentsAndRenames(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+	git := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v failed: %s", args, string(out))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "old.txt"), []byte("same content\n"), 0o644))
+	git("add", "old.txt")
+	git("commit", "-m", "add")
+	git("mv", "old.txt", "new name.txt")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "café.txt"), []byte("x\n"), 0o644))
+
+	cmd := exec.Command("git", "status", "--porcelain", "-unormal", "-z")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	require.NoError(t, err)
+
+	paths := []string{}
+	for _, f := range parseGitStatus(string(out)) {
+		paths = append(paths, f.Path)
+	}
+	require.Contains(t, paths, "new name.txt")
+	require.Contains(t, paths, "café.txt")
+	require.NotContains(t, paths, "old.txt")
+}
+
+func TestGitWritesOutliveTheirRequest(t *testing.T) {
+	cfg := StaticConfig{PlaygroundsDir: t.TempDir()}
+	svc := NewPlaygroundsService(cfg, nil, NewLocalPlaygroundsRunner(cfg, &mockCommandRunner{}), nil)
+	ctx, leave := context.WithCancel(context.Background())
+
+	require.NoError(t, svc.mutate(ctx, func(mctx context.Context) error {
+		leave()
+		return mctx.Err()
+	}))
+	require.ErrorIs(t, svc.mutate(ctx, func(context.Context) error { return nil }), context.Canceled)
+}
