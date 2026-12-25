@@ -94,3 +94,20 @@ func TestProviderTrafficStoreBoundedRingEncryptedAndSync(t *testing.T) {
 	require.Empty(t, store.All("conv-1"))
 	require.NoError(t, store.Flush())
 }
+
+func TestProviderTrafficStoreForgetsAnErasedConversation(t *testing.T) {
+	dir := t.TempDir()
+	store := NewProviderTrafficStore(StoreOptions{DefaultDataDir: dir, WriteDebounce: time.Hour})
+	defer func() { _ = store.Close() }()
+
+	earlier := sampleRecord("earlier", ProviderAnthropic)
+	store.Append(earlier, "")
+	store.Forget("")
+	require.Empty(t, store.All(""))
+
+	// An exchange that began before the erase is not kept either.
+	store.Append(earlier, "")
+	require.Empty(t, store.All(""))
+	require.NoError(t, store.Flush())
+	require.NoFileExists(t, filepath.Join(dir, "raw-providers.json"))
+}

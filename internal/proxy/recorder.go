@@ -320,7 +320,7 @@ func (r *TrafficRecorder) buildRecordLocked() CapturedProviderRequest {
 
 	record := CapturedProviderRequest{
 		ID:        r.id,
-		Timestamp: r.startTime.UTC().Format("2006-01-02T15:04:05.000Z"),
+		Timestamp: r.startTime.UTC().Format(timestampLayout),
 		Provider:  r.provider,
 		Request: CapturedRequest{
 			Method:        reqMethod,
