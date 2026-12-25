@@ -244,7 +244,12 @@ func (s *Strategy) writeStoredSession(sessionID string) {
 }
 
 func (s *Strategy) clearStoredSession() {
-	s.paths.ClearSessionMarker()
+	_ = s.paths.ClearSessionMarker()
+}
+
+func (s *Strategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return s.paths.ClearSessionMarker()
 }
 
 func (s *Strategy) getGeminiTmpDir() string {

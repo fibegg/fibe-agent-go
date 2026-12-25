@@ -1117,7 +1117,12 @@ func (s *OpencodeStrategy) writeStoredSession(sessionID string) error {
 }
 
 func (s *OpencodeStrategy) clearStoredSession() {
-	s.paths.ClearSessionMarker()
+	_ = s.paths.ClearSessionMarker()
+}
+
+func (s *OpencodeStrategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return s.paths.ClearSessionMarker()
 }
 
 func (s *OpencodeStrategy) ForkSession(ctx context.Context, model string) (string, error) {

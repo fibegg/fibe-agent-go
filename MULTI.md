@@ -80,6 +80,7 @@ Sync sends an explicit `conversation_id`; missing legacy sync means `default`, a
 
 - Provider context is isolated by distinct native sessions once a marker exists; without one, only that conversation's Fibe history is injected. The marker file remains the durable mapping because Codex, OpenCode and Gemini own their ids.
 - Shared on purpose: workspace files, instruction files, MCP config, provider auth, model/effort, external tools and global CLI caches. Parallel conversations can edit the same files at the same time.
+- Reset clears the marker (Pi: the transcript) and unsent steer text, so the next message starts a new provider session.
 - Strategies reject a successful zero-output run, all but Claude without saving a marker, and clear a stale marker on provider-specific missing-session errors.
 
 ## Debugging

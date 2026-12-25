@@ -572,7 +572,11 @@ func (s *Strategy) writeSessionID(sessionID string) {
 }
 
 func (s *Strategy) clearSessionID() {
-	_ = os.Remove(s.getSessionMarkerPath())
+	_ = s.ClearSession()
+}
+
+func (s *Strategy) ClearSession() error {
+	return provider.RemoveIfExists(s.getSessionMarkerPath())
 }
 
 func (s *Strategy) GetModelArgs(model string) []string {

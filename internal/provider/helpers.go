@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -260,11 +261,20 @@ func (p *ConversationPaths) WriteSessionMarker(sessionID string) error {
 	return os.WriteFile(markerPath, []byte(sessionID), 0o600)
 }
 
-func (p *ConversationPaths) ClearSessionMarker() {
-	_ = os.Remove(p.GetSessionMarkerPath())
+func (p *ConversationPaths) ClearSessionMarker() error {
+	err := RemoveIfExists(p.GetSessionMarkerPath())
 	if p.shouldReadLegacyWorkspaceMarker() {
-		_ = os.Remove(p.GetLegacyWorkspaceMarkerPath())
+		err = errors.Join(err, RemoveIfExists(p.GetLegacyWorkspaceMarkerPath()))
 	}
+	return err
+}
+
+// RemoveIfExists removes a file. A file that is already gone is not an error.
+func RemoveIfExists(filePath string) error {
+	if err := os.Remove(filePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // --- Question Forms & Elicitation (question-form.ts, provider-questions.ts) ---

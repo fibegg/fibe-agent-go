@@ -464,7 +464,11 @@ func (s *Strategy) ClearCredentials() {
 	_ = os.RemoveAll(getAntigravityDataDir(geminiDir))
 	_ = os.RemoveAll(filepath.Join(geminiDir, ".local", "share", "keyrings"))
 	s.clearCredentialMarker()
-	s.paths.ClearSessionMarker()
+	_ = s.paths.ClearSessionMarker()
+}
+
+func (s *Strategy) ClearSession() error {
+	return s.paths.ClearSessionMarker()
 }
 
 func (s *Strategy) ExecuteLogout(conn provider.LogoutConnection) {
@@ -915,7 +919,7 @@ func (s *Strategy) ExecutePromptStreaming(
 	}
 
 	if s.MissingSessionError(failure) || missingConversationRe.MatchString(failure) {
-		s.paths.ClearSessionMarker()
+		_ = s.paths.ClearSessionMarker()
 		return errors.New("Stored Antigravity conversation was not found. Retry to start a fresh provider conversation.")
 	}
 
@@ -1006,5 +1010,5 @@ func (s *Strategy) clearAuthStatusMarkers() {
 	s.clearCredentialMarker()
 	_ = os.Remove(getLastConversationsPath(s.getGeminiDirForSession()))
 	_ = os.RemoveAll(filepath.Join(s.getGeminiDirForSession(), ".local", "share", "keyrings"))
-	s.paths.ClearSessionMarker()
+	_ = s.paths.ClearSessionMarker()
 }

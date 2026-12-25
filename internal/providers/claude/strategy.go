@@ -1032,7 +1032,7 @@ func (s *ClaudeStrategy) runTurnAttempt(
 		marker := s.readSessionMarker(workspaceDir)
 		if *allowResumeRecovery && marker != "" && isRecoverableResumeExit(raw) {
 			*allowResumeRecovery = false
-			s.clearSessionMarker(workspaceDir)
+			_ = s.clearSessionMarker(workspaceDir)
 			s.Log.Warn("Claude resume session was rejected; cleared marker and retrying once with a fresh session")
 			return true, nil
 		}
@@ -1095,7 +1095,7 @@ func (s *ClaudeStrategy) runTurnAttempt(
 	}
 	if *allowResumeRecovery && recordSessionID != "" && isRecoverableResumeExit(raw) {
 		*allowResumeRecovery = false
-		s.clearSessionMarker(workspaceDir)
+		_ = s.clearSessionMarker(workspaceDir)
 		s.Log.Warn("Claude resume session was rejected; cleared marker and retrying once with a fresh session")
 		return true, nil
 	}
@@ -1704,12 +1704,17 @@ func (s *ClaudeStrategy) readSessionMarker(workspaceDir string) string {
 			return stored
 		}
 	}
-	stateDir := s.getClaudeStateDir()
-	defaultDir := s.DataDir.GetDefaultConversationDataDir()
-	if stateDir != "" && defaultDir != "" && stateDir != defaultDir {
+	if !s.usesWorkspaceMarker() {
 		return ""
 	}
 	return readMarkerFile(filepath.Join(workspaceDir, sessionMarkerFile))
+}
+
+// usesWorkspaceMarker is false for all but the default conversation: the workspace is shared, so its marker is not theirs.
+func (s *ClaudeStrategy) usesWorkspaceMarker() bool {
+	stateDir := s.getClaudeStateDir()
+	defaultDir := s.DataDir.GetDefaultConversationDataDir()
+	return stateDir == "" || defaultDir == "" || stateDir == defaultDir
 }
 
 func (s *ClaudeStrategy) writeSessionMarker(workspaceDir, sessionID string) {
@@ -1723,18 +1728,23 @@ func (s *ClaudeStrategy) writeSessionMarker(workspaceDir, sessionID string) {
 	_ = os.WriteFile(markerPath, []byte(sessionID), 0o600)
 }
 
-func (s *ClaudeStrategy) clearSessionMarker(workspaceDir string) {
+func (s *ClaudeStrategy) clearSessionMarker(workspaceDir string) error {
 	if s.DataDir == nil {
-		return
+		return nil
 	}
-	paths := make(map[string]bool, 2)
+	var err error
 	if markerPath := s.getSessionMarkerPath(); markerPath != "" {
-		paths[markerPath] = true
+		err = provider.RemoveIfExists(markerPath)
 	}
-	paths[filepath.Join(workspaceDir, sessionMarkerFile)] = true
-	for p := range paths {
-		_ = os.Remove(p)
+	if s.usesWorkspaceMarker() {
+		err = errors.Join(err, provider.RemoveIfExists(filepath.Join(workspaceDir, sessionMarkerFile)))
 	}
+	return err
+}
+
+func (s *ClaudeStrategy) ClearSession() error {
+	s.ConsumePendingMessages()
+	return s.clearSessionMarker(s.GetWorkingDir())
 }
 
 func (s *ClaudeStrategy) getSessionMarkerPath() string {

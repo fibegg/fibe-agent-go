@@ -209,9 +209,21 @@ func TestWSActions_AuthModelEffortModeUsageResetAndPrompts(t *testing.T) {
 
 	// 13. reset_conversation (idle succeeds; busy refused).
 	_, _ = h.convMgr.Get(conversation.InboxConversationID).MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "to clear"})
+	h.strat.mu.Lock()
+	h.strat.clearSessionFn = func() error { return errors.New("read-only file system") }
+	h.strat.mu.Unlock()
+	require.Error(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionResetConversation}))
+	evNotReset, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	assert.Contains(t, evNotReset.Data["message"], "was not reset")
+	assert.NotEmpty(t, h.convMgr.Get(conversation.InboxConversationID).MessageStore.All())
+
+	h.strat.mu.Lock()
+	h.strat.clearSessionFn = nil
+	h.strat.mu.Unlock()
 	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionResetConversation}))
 	_, _ = waitForEvent(t, sub, types.WSEventConversationReset, 2*time.Second)
 	assert.Empty(t, h.convMgr.Get(conversation.InboxConversationID).MessageStore.All())
+	assert.False(t, sess.Strategy.HasNativeSessionSupport(), "a reset forgets the session of the provider")
 
 	sess.SetProcessing(true, nil)
 	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionResetConversation}))

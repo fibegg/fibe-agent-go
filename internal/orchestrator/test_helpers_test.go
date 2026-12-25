@@ -60,6 +60,7 @@ type fakeStrategy struct {
 	interruptFn      func()
 	forkFn           func(ctx context.Context, model string) (string, error)
 	compactFn        func(ctx context.Context, model string) error
+	clearSessionFn   func() error
 	listModelsFn     func(ctx context.Context) ([]string, error)
 
 	executeCalls   []fakeExecuteCall
@@ -300,6 +301,17 @@ func (f *fakeStrategy) AdoptSession(id string) {
 	f.mu.Lock()
 	f.adoptedIDs = append(f.adoptedIDs, id)
 	f.mu.Unlock()
+}
+
+func (f *fakeStrategy) ClearSession() error {
+	f.mu.Lock()
+	fn := f.clearSessionFn
+	f.hasNativeSession = false
+	f.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return nil
 }
 
 func (f *fakeStrategy) CompactSession(ctx context.Context, model string) error {

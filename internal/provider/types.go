@@ -166,6 +166,8 @@ type Strategy interface {
 	SessionReady() bool
 	ForkSession(ctx context.Context, model string) (string, error)
 	AdoptSession(id string)
+	// ClearSession forgets the provider's session and unsent steer text, so the next message starts from nothing.
+	ClearSession() error
 	CompactSession(ctx context.Context, model string) error
 
 	ExecutePromptStreaming(

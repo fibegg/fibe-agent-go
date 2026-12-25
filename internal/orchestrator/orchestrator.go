@@ -3877,11 +3877,16 @@ func (o *Orchestrator) handleResetConversationWS(sess *SessionContext) error {
 		})
 		return nil
 	}
+	if err != nil {
+		sess.Send(types.WSEventError, map[string]any{
+			"message": "The conversation was not reset. Try again.",
+		})
+	}
 	return err
 }
 
-// ResetConversation stops the conversation runtime, clears checkpoints, archives and resets
-// message & activity stores, flushes stores, and broadcasts conversation_reset.
+// ResetConversation stops the conversation runtime, forgets the provider's session, clears checkpoints, archives and
+// resets message & activity stores, flushes stores, and broadcasts conversation_reset.
 // Refuses while any session is processing or this conversation has queue preparations / identified queued turns.
 func (o *Orchestrator) ResetConversation(_ context.Context, conversationID string) (string, error) {
 	if conversationID == "" {
@@ -3900,6 +3905,9 @@ func (o *Orchestrator) ResetConversation(_ context.Context, conversationID strin
 	}
 
 	o.sessions.StopConversationRuntime(conversationID)
+	if err := o.clearProviderSession(conversationID); err != nil {
+		return "", fmt.Errorf("clear the provider session: %w", err)
+	}
 	resetAt := isoNow()
 	if o.checkpoints != nil {
 		o.checkpoints.Clear(conversationID)
@@ -3915,6 +3923,27 @@ func (o *Orchestrator) ResetConversation(_ context.Context, conversationID strin
 		"resetAt": resetAt,
 	})
 	return resetAt, nil
+}
+
+// clearProviderSession covers every open session, because each one keeps its own unsent steer text.
+func (o *Orchestrator) clearProviderSession(conversationID string) error {
+	open := o.sessions.SessionsForConversation(conversationID)
+	if len(open) == 0 {
+		strategy, err := o.sessions.StrategyFor(conversationID)
+		if err != nil {
+			return err
+		}
+		return strategy.ClearSession()
+	}
+	for _, s := range open {
+		if s.Strategy == nil {
+			continue
+		}
+		if err := s.Strategy.ClearSession(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- Helpers & Concurrency Primitives ---

@@ -803,6 +803,11 @@ func (s *Strategy) AdoptSessionE(file string) error {
 	return os.Chmod(target, 0o600)
 }
 
+// ClearSession removes the transcript. The runtime of the conversation must be stopped, because it keeps the file open.
+func (s *Strategy) ClearSession() error {
+	return s.paths.ClearSessionMarker()
+}
+
 func (s *Strategy) AdoptSession(file string) {
 	if err := s.AdoptSessionE(file); err != nil {
 		s.Log.Warn("AdoptSession failed: " + err.Error())

@@ -421,7 +421,7 @@ Chat detects standalone and embedded modes. Unless set, `VITE_THEME_SOURCE` and 
 | `set_agent_mode` | `{ mode }` | Set agent mode. |
 | `answer_user_question` | `{ promptId, answer }` (legacy `questionId` alias) | Reply to `ask_user_prompt`. |
 | `confirm_action_response` | `{ promptId, confirmed }` (legacy `questionId` alias) | Reply to `confirm_action_prompt`. |
-| `reset_conversation` | - | Archive current messages and start fresh. |
+| `reset_conversation` | - | Archive current messages and start fresh. The provider starts a new session. |
 
 ### Server -> Client
 

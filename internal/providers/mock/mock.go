@@ -139,6 +139,11 @@ func (s *Strategy) AdoptSession(_ string) {
 	// Mock turns have no provider state.
 }
 
+func (s *Strategy) ClearSession() error {
+	// Mock turns have no provider state.
+	return nil
+}
+
 func (s *Strategy) CompactSession(_ context.Context, _ string) error {
 	// Mock turns have no context window.
 	return nil

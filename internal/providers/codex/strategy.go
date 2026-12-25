@@ -725,7 +725,11 @@ func (s *OpenaiCodexStrategy) writeSessionID(sessionID string) error {
 }
 
 func (s *OpenaiCodexStrategy) clearSessionID() {
-	s.paths.ClearSessionMarker()
+	_ = s.ClearSession()
+}
+
+func (s *OpenaiCodexStrategy) ClearSession() error {
+	return s.paths.ClearSessionMarker()
 }
 
 func (s *OpenaiCodexStrategy) GetWorkingDir() string {
