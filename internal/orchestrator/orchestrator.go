@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2118,7 +2119,7 @@ func (o *Orchestrator) DeleteQueuedTurn(ctx context.Context, conversationID, tur
 	}
 
 	bundle, err := o.sessionBundle(sess)
-	if err != nil || !o.isCurrentStore(sess, bundle.MessageStore, false) || !o.tryLockQueueTurn(removed) {
+	if err != nil || !o.isCurrentStore(sess, bundle.MessageStore, false) || !o.tryLockQueuedTurn(sess, removed) {
 		qc := sess.QueuedTurnsCount()
 		return QueueDeleteResult{
 			Removed:        false,
@@ -2200,7 +2201,7 @@ func (o *Orchestrator) UpdateQueuedTurn(
 	}
 
 	bundle, err := o.sessionBundle(sess)
-	if err != nil || !o.isCurrentStore(sess, bundle.MessageStore, false) || !o.tryLockQueueTurn(turn) {
+	if err != nil || !o.isCurrentStore(sess, bundle.MessageStore, false) || !o.tryLockQueuedTurn(sess, turn) {
 		return QueueUpdateResult{Updated: false}, nil
 	}
 	defer func() {
@@ -4287,14 +4288,11 @@ func (o *Orchestrator) clearCheckpointCancel(sess *SessionContext) {
 	o.runsMu.Unlock()
 }
 
-func (o *Orchestrator) tryLockQueueTurn(turn *QueuedAgentTurn) bool {
-	o.runsMu.Lock()
-	defer o.runsMu.Unlock()
-	if _, busy := o.queueOperations[turn]; busy {
-		return false
-	}
-	o.queueOperations[turn] = struct{}{}
-	return true
+// tryLockQueuedTurn locks an entry that still waits. It fails for one that began to run since it was looked up.
+func (o *Orchestrator) tryLockQueuedTurn(sess *SessionContext, turn *QueuedAgentTurn) bool {
+	o.reserveMu.Lock()
+	defer o.reserveMu.Unlock()
+	return slices.Contains(sess.QueuedTurnsSnapshot(), turn) && o.tryLockQueueTurns([]*QueuedAgentTurn{turn})
 }
 
 func (o *Orchestrator) unlockQueueTurn(turn *QueuedAgentTurn) {

@@ -459,6 +459,22 @@ func TestWSActions_NoTurnStartsBesideASessionAction(t *testing.T) {
 	assert.Len(t, h.strat.getExecuteCalls(), 1)
 }
 
+func TestQueuedTurnCannotBeEditedOnceItRuns(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	turn := &QueuedAgentTurn{ID: "q1", MessageID: "m1", Text: "wait"}
+	sess.PushQueuedTurn(turn)
+
+	require.True(t, h.orch.tryLockQueuedTurn(sess, turn))
+	require.False(t, h.orch.tryLockQueuedTurn(sess, turn), "one edit at a time")
+	h.orch.unlockQueueTurn(turn)
+
+	// The queue takes the entry after an edit or delete has looked it up.
+	require.Same(t, turn, sess.ShiftQueuedTurn())
+	require.False(t, h.orch.tryLockQueuedTurn(sess, turn))
+}
+
 func TestWSActions_FailedSaveIsReportedAndDoesNotBlockLaterMessages(t *testing.T) {
 	h := newTestHarness(t)
 	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
