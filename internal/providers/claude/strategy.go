@@ -40,6 +40,7 @@ var (
 	uuidV1to5Re        = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 	ptyExitedCode1Re   = regexp.MustCompile(`(?i)\bpty_exited:\s*code=1\b`)
 	noConvFoundRe      = regexp.MustCompile(`(?i)No conversation found with session ID`)
+	sessionIDInUseRe   = regexp.MustCompile(`(?i)Session ID \S+ is already in use`)
 	authStatusANSIRe   = regexp.MustCompile(`\x1b(?:\[[0-9;]*[a-zA-Z]|[=>]?[0-9]*[a-zA-Z]|\][^\x07]*\x07|[78])`)
 
 	recordsMu     sync.Mutex
@@ -113,6 +114,7 @@ type streamTurnState struct {
 	errorText            string
 	sessionID            string
 	resumedSessionID     string
+	savedSessionID       string
 }
 
 type authCheckFlight struct {
@@ -825,8 +827,9 @@ func (s *ClaudeStrategy) SupportsStructuredOutput() bool {
 	return true
 }
 
+// HasNativeSessionSupport is false until the conversation has a Claude session, so its history is added to the prompt.
 func (s *ClaudeStrategy) HasNativeSessionSupport() bool {
-	return true
+	return s.SessionReady()
 }
 
 func (s *ClaudeStrategy) SessionReady() bool {
@@ -1046,9 +1049,11 @@ func (s *ClaudeStrategy) runTurnAttempt(
 	record.mu.Unlock()
 	s.setActiveRecord(record)
 
+	marker := s.readSessionMarker(workspaceDir)
 	state := &streamTurnState{
 		sessionID:        recordSessionID,
-		resumedSessionID: s.readSessionMarker(workspaceDir),
+		resumedSessionID: marker,
+		savedSessionID:   marker,
 	}
 
 	defer func() {
@@ -1070,14 +1075,9 @@ func (s *ClaudeStrategy) runTurnAttempt(
 			return errors.New(trimmedErr)
 		}
 		if !state.emittedVisibleOutput {
-			return errors.New("Agent process completed successfully but returned no output. Session not saved to prevent corruption.")
+			return errors.New("Agent process completed successfully but returned no output.")
 		}
-		if state.sessionID != "" {
-			record.mu.Lock()
-			record.sessionID = state.sessionID
-			record.mu.Unlock()
-			s.writeSessionMarker(workspaceDir, state.sessionID)
-		}
+		s.saveReportedSession(record, state)
 		return nil
 	}()
 
@@ -1087,12 +1087,7 @@ func (s *ClaudeStrategy) runTurnAttempt(
 
 	raw := turnErr.Error()
 	if s.WasStreamInterrupted() || raw == sdkInterruptedErrorName {
-		if state.sessionID != "" {
-			record.mu.Lock()
-			record.sessionID = state.sessionID
-			record.mu.Unlock()
-			s.writeSessionMarker(workspaceDir, state.sessionID)
-		}
+		s.saveReportedSession(record, state)
 		return false, provider.ErrInterrupted
 	}
 	if authErr := types.DetectProviderAuthFailure("Claude Code", raw); authErr != nil {
@@ -1105,6 +1100,19 @@ func (s *ClaudeStrategy) runTurnAttempt(
 		return true, nil
 	}
 	return false, turnErr
+}
+
+// saveReportedSession points the conversation at the session of this turn. It writes once per session ID, so a marker
+// removed while the turn runs stays removed.
+func (s *ClaudeStrategy) saveReportedSession(record *claudeConversationRecord, state *streamTurnState) {
+	if state.sessionID == "" || state.sessionID == state.savedSessionID {
+		return
+	}
+	state.savedSessionID = state.sessionID
+	record.mu.Lock()
+	record.sessionID = state.sessionID
+	record.mu.Unlock()
+	s.writeSessionMarker(record.workspaceDir, state.sessionID)
 }
 
 func (s *ClaudeStrategy) authEnvOverrides(includeProcessDefaults bool) (map[string]string, []string) {
@@ -1246,6 +1254,13 @@ func (s *ClaudeStrategy) getOrCreateRecord(
 	}
 
 	wire, err := startAndInitializeSession(ctx, wireOpts)
+	if err != nil && wireOpts.SessionID != "" && sessionIDInUseRe.MatchString(err.Error()) {
+		// Claude keeps an earlier session under the conversation's ID that this conversation no longer continues.
+		s.Log.Warn("Claude already has a session with the conversation ID; starting a session with a new ID")
+		wireOpts.SessionID = ""
+		record.sessionID = ""
+		wire, err = startAndInitializeSession(ctx, wireOpts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1275,6 +1290,10 @@ func (s *ClaudeStrategy) readUntilTurnComplete(
 		s.handleSDKMessage(msg, state, onChunk, callbacks)
 		if msg.Type == "result" {
 			return nil
+		}
+		// Claude keeps the session even when the turn fails later, so the next message has to continue it.
+		if msg.ParentToolUseID == "" && strings.TrimSpace(msg.SessionID) != "" {
+			s.saveReportedSession(record, state)
 		}
 	}
 }

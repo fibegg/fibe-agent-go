@@ -110,6 +110,22 @@ func TestFakeClaudeCLI(t *testing.T) {
 		os.Exit(1)
 	}
 
+	// Like the real CLI, "sessions_on_disk" keeps every session it started and starts no second one with the same ID.
+	sessionFile := func(id string) string { return filepath.Join(logDir, "session-"+id) }
+	if mode == "sessions_on_disk" {
+		for _, arg := range cliArgs {
+			id, found := strings.CutPrefix(arg, "--session-id=")
+			if !found {
+				continue
+			}
+			if _, statErr := os.Stat(sessionFile(id)); statErr == nil {
+				saveLog(callLog)
+				fmt.Fprintf(os.Stderr, "Error: Session ID %s is already in use.\n", id)
+				os.Exit(1)
+			}
+		}
+	}
+
 	reader := bufio.NewReaderSize(os.Stdin, 4096)
 	writeLine := func(v any) {
 		b, _ := json.Marshal(v)
@@ -534,6 +550,34 @@ func TestFakeClaudeCLI(t *testing.T) {
 			"type": "assistant", "session_id": "sess-inc",
 			"message": map[string]any{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "cut off"}}},
 		})
+		os.Exit(0)
+
+	case "sessions_on_disk":
+		saveLog(callLog)
+		sessID := resumeID
+		for _, arg := range cliArgs {
+			if id, found := strings.CutPrefix(arg, "--session-id="); found {
+				sessID = id
+			}
+		}
+		if sessID == "" {
+			sessID = "session-chosen-by-claude"
+		}
+		_ = os.WriteFile(sessionFile(sessID), nil, 0o600)
+		writeLine(map[string]any{"type": "system", "subtype": "init", "session_id": sessID})
+		if strings.Contains(promptText, "provider is down") {
+			writeLine(map[string]any{
+				"type": "result", "session_id": sessID,
+				"subtype": "success", "is_error": true,
+				"errors": []string{"API Error: 529 Overloaded"},
+			})
+			os.Exit(0)
+		}
+		writeLine(map[string]any{
+			"type": "assistant", "session_id": sessID,
+			"message": map[string]any{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "answer"}}},
+		})
+		writeLine(map[string]any{"type": "result", "session_id": sessID, "subtype": "success", "is_error": false, "result": ""})
 		os.Exit(0)
 
 	case "empty_success":
@@ -988,6 +1032,45 @@ func TestClaudeStrategyMissingSessionRetryOnce(t *testing.T) {
 	require.Equal(t, "recovered-sess-1", string(marker))
 }
 
+func TestClaudeStrategyContinuesAfterFailedFirstTurn(t *testing.T) {
+	logDir := installFakeClaude(t, "sessions_on_disk")
+	conversationID := uuid.NewString()
+	strat := NewClaudeStrategy(false, provider.StaticDataDirProvider{DataDir: t.TempDir(), ConversationID: conversationID})
+	send := func(prompt string) error {
+		return strat.ExecutePromptStreaming(context.Background(), prompt, "", func(string) {}, nil, "", nil)
+	}
+
+	require.False(t, strat.HasNativeSessionSupport())
+	require.ErrorContains(t, send("the provider is down"), "Overloaded")
+	require.True(t, strat.HasNativeSessionSupport())
+	require.NoError(t, send("try again"))
+
+	logs := readCallLogs(t, logDir)
+	require.Len(t, logs, 2)
+	require.Contains(t, logs[0].Args, "--session-id="+conversationID)
+	require.Contains(t, logs[1].Args, "--resume="+conversationID)
+}
+
+func TestClaudeStrategyStartsNewSessionWhenConversationIDIsTaken(t *testing.T) {
+	logDir := installFakeClaude(t, "sessions_on_disk")
+	conversationID := uuid.NewString()
+	dataDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(logDir, "session-"+conversationID), nil, 0o600))
+	strat := NewClaudeStrategy(false, provider.StaticDataDirProvider{DataDir: dataDir, ConversationID: conversationID})
+
+	for _, prompt := range []string{"hello", "and again"} {
+		require.NoError(t, strat.ExecutePromptStreaming(context.Background(), prompt, "", func(string) {}, nil, "", nil))
+	}
+
+	logs := readCallLogs(t, logDir)
+	require.Len(t, logs, 3)
+	require.Contains(t, logs[0].Args, "--session-id="+conversationID)
+	for _, arg := range logs[1].Args {
+		require.False(t, strings.HasPrefix(arg, "--session-id=") || strings.HasPrefix(arg, "--resume="), arg)
+	}
+	require.Contains(t, logs[2].Args, "--resume=session-chosen-by-claude")
+}
+
 func TestClaudeStrategySteerInterruptAndWatchdog(t *testing.T) {
 	logDir := installFakeClaude(t, "interruptible")
 	dataDir := t.TempDir()
@@ -1068,14 +1151,14 @@ func TestClaudeStrategyErrorsListModelsCompactAndFork(t *testing.T) {
 	var authErr *types.ProviderAuthError
 	require.ErrorAs(t, err, &authErr)
 
-	// 3. Incomplete stream rejected without saving session marker.
+	// 3. An incomplete stream is an error, and the next message continues the session Claude reported.
 	installFakeClaude(t, "incomplete_stream")
 	err = strat.ExecutePromptStreaming(context.Background(), "hi", "", func(string) {}, nil, "", nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "without a terminal result")
-	require.False(t, strat.SessionReady())
+	require.True(t, strat.SessionReady())
 
-	// 4. Empty success rejected without saving session marker.
+	// 4. A turn without an answer is an error.
 	installFakeClaude(t, "empty_success")
 	err = strat.ExecutePromptStreaming(context.Background(), "hi", "", func(string) {}, nil, "", nil)
 	require.Error(t, err)
@@ -1083,6 +1166,7 @@ func TestClaudeStrategyErrorsListModelsCompactAndFork(t *testing.T) {
 
 	// 5. CompactSession requires sessionReady, sends /compact, verifies compact_boundary + result.
 	installFakeClaude(t, "compact")
+	strat.clearSessionMarker(strat.GetWorkingDir())
 	require.Error(t, strat.CompactSession(context.Background(), ""))
 	sourceUUID := uuid.NewString()
 	strat.AdoptSession(sourceUUID)
