@@ -971,6 +971,7 @@ func TestOpencodeAppServerLifecycleReuseRestartInterruptAndFiltering(t *testing.
 		if turn == 1 {
 			// Idle InterruptAgent must leave warm server reusable
 			s1.InterruptAgent()
+			s1.ResetStreamInterrupted()
 		}
 	}
 

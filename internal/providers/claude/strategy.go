@@ -63,6 +63,7 @@ type claudeConversationRecord struct {
 	workspaceDir     string
 	sessionID        string
 	busy             bool
+	prompted         bool
 	closed           bool
 	questionsPending int
 	questionsCh      chan struct{}
@@ -914,6 +915,8 @@ func (s *ClaudeStrategy) CompactSession(ctx context.Context, model string) error
 }
 
 func (s *ClaudeStrategy) InterruptAgent() {
+	// Marked before the record is read: a turn that starts right now sees the mark before it sends its message.
+	s.MarkStreamInterrupted()
 	s.interruptRecord(s.getActiveRecord())
 }
 
@@ -922,7 +925,18 @@ func (s *ClaudeStrategy) SteerAgent(_ context.Context, message string, queueFall
 	if queueFallback && trimmed != "" {
 		s.PushPendingSteer(trimmed)
 	}
-	s.interruptRecord(s.getActiveRecord())
+	record := s.getActiveRecord()
+	if record == nil {
+		return provider.SteerQueued, nil
+	}
+	record.mu.Lock()
+	prompted := record.prompted
+	record.mu.Unlock()
+	// A turn that is still starting has to deliver its own message first.
+	if prompted {
+		s.MarkStreamInterrupted()
+		s.interruptRecord(record)
+	}
 	return provider.SteerQueued, nil
 }
 
@@ -947,7 +961,6 @@ func (s *ClaudeStrategy) clearActiveRecordIf(r *claudeConversationRecord) {
 }
 
 func (s *ClaudeStrategy) interruptRecord(record *claudeConversationRecord) {
-	s.MarkStreamInterrupted()
 	if record == nil {
 		return
 	}
@@ -989,7 +1002,9 @@ func (s *ClaudeStrategy) ExecutePromptStreaming(
 	systemPrompt string,
 	runtimeOpts *provider.RuntimeOptions,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	workspaceDir := s.getClaudeWorkspaceDir()
 	s.PrepareWorkingDir()
 
@@ -1065,9 +1080,15 @@ func (s *ClaudeStrategy) runTurnAttempt(
 	}()
 
 	turnErr := func() error {
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
+		}
 		if err := record.wire.SendUserMessage(finalPrompt, recordSessionID); err != nil {
 			return err
 		}
+		record.mu.Lock()
+		record.prompted = true
+		record.mu.Unlock()
 		if err := s.readUntilTurnComplete(ctx, record, state, onChunk, callbacks); err != nil {
 			return err
 		}

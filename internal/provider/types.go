@@ -157,7 +157,10 @@ type Strategy interface {
 	GetModelArgs(model string) []string
 	ListModels(ctx context.Context) ([]string, error)
 
+	// InterruptAgent stops the running turn. A turn that is still starting ends before the provider gets its message.
 	InterruptAgent()
+	// ResetStreamInterrupted is called when a new turn is admitted, so every later InterruptAgent counts for that turn.
+	ResetStreamInterrupted()
 	SupportsSteerContent() bool
 	SupportsImmediateSteer() bool
 	SteerAgent(ctx context.Context, message string, queueFallback bool, reportUnknown bool) (SteerResult, error)
@@ -328,8 +331,11 @@ func (b *BaseCLI) SetStreamProcess(cmd *exec.Cmd, cancel context.CancelFunc) {
 	b.mu.Lock()
 	b.currentStreamCmd = cmd
 	b.streamCancel = cancel
-	b.streamInterrupted = false
+	interrupted := b.streamInterrupted
 	b.mu.Unlock()
+	if interrupted {
+		b.InterruptAgent()
+	}
 }
 
 func (b *BaseCLI) ClearStreamProcess(cmd *exec.Cmd) {
@@ -377,7 +383,13 @@ func (b *BaseCLI) SteerAgent(_ context.Context, message string, queueFallback bo
 	if queueFallback {
 		b.PushPendingSteer(message)
 	}
-	b.InterruptAgent()
+	// A turn that is still starting has to deliver its own message first.
+	b.mu.Lock()
+	started := b.currentStreamCmd != nil
+	b.mu.Unlock()
+	if started {
+		b.InterruptAgent()
+	}
 	return SteerQueued, nil
 }
 

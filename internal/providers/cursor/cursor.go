@@ -914,7 +914,9 @@ func (s *Strategy) ExecutePromptStreaming(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	s.EnsureSettings()
 
 	playgroundDir := s.GetWorkingDir()

@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,6 +101,33 @@ func TestClearSessionForgetsTheSessionOfEveryProvider(t *testing.T) {
 			require.NoFileExists(t, own)
 			require.FileExists(t, other)
 			require.NoError(t, strategy.ClearSession(), "a conversation without a session can be reset too")
+		})
+	}
+}
+
+func TestStopBeforeTheTurnStartsEndsItForEveryProvider(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("DATA_DIR", tmp)
+	cfg, err := config.NewConfigService()
+	require.NoError(t, err)
+	reg := New(cfg, func(convID string) provider.ConversationDataDirProvider {
+		return provider.StaticDataDirProvider{
+			DataDir:        filepath.Join(tmp, convID),
+			DefaultDataDir: filepath.Join(tmp, "default"),
+			ConversationID: convID,
+		}
+	})
+	defer reg.Shutdown()
+
+	for _, name := range []string{"mock", "gemini", "antigravity", "claude-code", "cursor", "openai-codex", "opencode", "pi"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("AGENT_PROVIDER", name)
+			strategy, err := reg.GetStrategy("conv-1")
+			require.NoError(t, err)
+			strategy.ResetStreamInterrupted()
+			strategy.InterruptAgent()
+			err = strategy.ExecutePromptStreaming(context.Background(), "do the work", "", func(string) {}, nil, "", nil)
+			require.True(t, provider.IsInterrupted(err), "got %v", err)
 		})
 	}
 }

@@ -109,6 +109,7 @@ func (s *Strategy) ListModels(_ context.Context) ([]string, error) {
 }
 
 func (s *Strategy) InterruptAgent() {
+	s.MarkStreamInterrupted()
 	s.mu.Lock()
 	cancel := s.streamCancel
 	s.mu.Unlock()
@@ -305,6 +306,9 @@ func (s *Strategy) setStreamCancel(fn func()) {
 	s.mu.Lock()
 	s.streamCancel = fn
 	s.mu.Unlock()
+	if s.WasStreamInterrupted() {
+		fn()
+	}
 }
 
 func (s *Strategy) clearStreamCancel() {

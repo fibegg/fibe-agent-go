@@ -167,6 +167,9 @@ func TestFakeClaudeCLI(t *testing.T) {
 		initResp["claude_code_version"] = "2.1.100"
 	}
 	saveLog(callLog)
+	if mode == "slow_start" {
+		time.Sleep(500 * time.Millisecond)
+	}
 	writeLine(map[string]any{
 		"type": "control_response",
 		"response": map[string]any{
@@ -1107,6 +1110,7 @@ func TestClaudeStrategySteerInterruptAndWatchdog(t *testing.T) {
 
 	// Next turn folds pending steer text with [Operator Interruption] and resumes sess-interrupted.
 	t.Setenv("FIBE_FAKE_CLAUDE_MODE", "echo")
+	strat.ResetStreamInterrupted()
 	var nextOut strings.Builder
 	require.NoError(t, strat.ExecutePromptStreaming(context.Background(), "continue work", "opus", func(c string) { nextOut.WriteString(c) }, nil, "", nil))
 	require.Contains(t, nextOut.String(), "[Operator Interruption]")
@@ -1126,6 +1130,49 @@ func TestClaudeStrategySteerInterruptAndWatchdog(t *testing.T) {
 	require.Contains(t, hangErr.Error(), "Claude Code produced no SDK events for 30ms")
 	_, statErr := os.Stat(filepath.Join(hangDir, ".claude_session"))
 	require.True(t, os.IsNotExist(statErr))
+}
+
+func TestClaudeStrategyStopAndSteerWhileTheTurnStarts(t *testing.T) {
+	start := func(t *testing.T) (*ClaudeStrategy, string, *strings.Builder, chan error) {
+		logDir := installFakeClaude(t, "slow_start")
+		strat := NewClaudeStrategy(false, provider.StaticDataDirProvider{
+			DataDir:        t.TempDir(),
+			ConversationID: "conv-start",
+		})
+		var out strings.Builder
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- strat.ExecutePromptStreaming(context.Background(), "do the work", "opus", func(c string) { out.WriteString(c) }, nil, "", nil)
+		}()
+		require.Eventually(t, func() bool {
+			entries, err := os.ReadDir(logDir)
+			return err == nil && len(entries) > 0
+		}, 10*time.Second, 10*time.Millisecond, "the CLI did not start")
+		return strat, logDir, &out, errCh
+	}
+
+	t.Run("a stop ends the turn before Claude gets the message", func(t *testing.T) {
+		strat, logDir, out, errCh := start(t)
+		strat.InterruptAgent()
+		require.True(t, provider.IsInterrupted(<-errCh))
+		require.Empty(t, out.String())
+		for _, call := range readCallLogs(t, logDir) {
+			require.Empty(t, call.UserMessages)
+		}
+
+		strat.ResetStreamInterrupted()
+		require.NoError(t, strat.ExecutePromptStreaming(context.Background(), "next message", "opus", func(c string) { out.WriteString(c) }, nil, "", nil))
+		require.Contains(t, out.String(), "next message")
+	})
+
+	t.Run("a steer does not drop the message", func(t *testing.T) {
+		strat, _, out, errCh := start(t)
+		res, err := strat.SteerAgent(context.Background(), "change direction", false, false)
+		require.NoError(t, err)
+		require.Equal(t, provider.SteerQueued, res)
+		require.NoError(t, <-errCh)
+		require.Contains(t, out.String(), "do the work")
+	})
 }
 
 func TestClaudeStrategyErrorsListModelsCompactAndFork(t *testing.T) {

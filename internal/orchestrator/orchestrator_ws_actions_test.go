@@ -327,6 +327,53 @@ func TestWSActions_ChatQueueSteerSubmitStoryAndInterrupt(t *testing.T) {
 	})
 }
 
+func TestWSActions_StopWhileTheTurnStarts(t *testing.T) {
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			s.mu.Lock()
+			interrupted := s.interrupted
+			s.mu.Unlock()
+			if interrupted {
+				return provider.ErrInterrupted
+			}
+			onChunk("the reply")
+			return nil
+		}
+	})
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+	replies := func() []string {
+		var out []string
+		for _, m := range h.convMgr.Get(conversation.InboxConversationID).MessageStore.All() {
+			if m.Role == "assistant" {
+				out = append(out, m.Body)
+			}
+		}
+		return out
+	}
+
+	var once sync.Once
+	h.strat.mu.Lock()
+	h.strat.turnStartFn = func() {
+		once.Do(func() {
+			res := h.orch.InterruptFromAPI(conversation.InboxConversationID)
+			assert.True(t, res.Accepted)
+		})
+	}
+	h.strat.mu.Unlock()
+
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "stop this"}))
+	ev, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	assert.Contains(t, ev.Data["message"], "Interrupted")
+	assert.Empty(t, replies())
+
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSendChatMessage, Text: "run this"}))
+	assert.Equal(t, []string{"the reply"}, replies())
+}
+
 func TestWSActions_FailedSaveIsReportedAndDoesNotBlockLaterMessages(t *testing.T) {
 	h := newTestHarness(t)
 	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)

@@ -41,8 +41,9 @@ Strategies live in `internal/providers/` (one sub-package per provider:
 `executePromptStreaming(prompt, model, onChunk, callbacks?, systemPrompt?, runtimeOptions?)`.
 Optional: `ensureSettings()` (write provider config before the first run),
 `getWorkingDir()`, `prepareWorkingDir()`, `getModelArgs(model)`, `listModels()`,
-`interruptAgent()`, `steerAgent(message)` (steer or queue while busy; see
-`MULTI.md`) and `hasNativeSessionSupport()`.
+`interruptAgent()` (a turn that is still starting ends before the provider gets
+its message), `steerAgent(message)` (steer or queue while busy; see `MULTI.md`)
+and `hasNativeSessionSupport()`.
 
 ## Authentication modes
 

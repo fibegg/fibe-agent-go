@@ -61,11 +61,13 @@ type fakeStrategy struct {
 	forkFn           func(ctx context.Context, model string) (string, error)
 	compactFn        func(ctx context.Context, model string) error
 	clearSessionFn   func() error
+	turnStartFn      func()
 	listModelsFn     func(ctx context.Context) ([]string, error)
 
 	executeCalls   []fakeExecuteCall
 	steerCalls     []fakeSteerCall
 	interruptCount int
+	interrupted    bool
 	cancelCount    int
 	logoutCount    int
 	clearCredCount int
@@ -210,11 +212,18 @@ func (f *fakeStrategy) ExecutePromptStreaming(
 func (f *fakeStrategy) InterruptAgent() {
 	f.mu.Lock()
 	f.interruptCount++
+	f.interrupted = true
 	fn := f.interruptFn
 	f.mu.Unlock()
 	if fn != nil {
 		fn()
 	}
+}
+
+func (f *fakeStrategy) ResetStreamInterrupted() {
+	f.mu.Lock()
+	f.interrupted = false
+	f.mu.Unlock()
 }
 
 func (f *fakeStrategy) SteerAgent(ctx context.Context, text string, queueFallback, reportUnknown bool) (provider.SteerResult, error) {
@@ -256,10 +265,15 @@ func (f *fakeStrategy) SupportsStructuredOutput() bool {
 	return f.supportsStructured
 }
 
+// HasNativeSessionSupport is asked while a turn starts, before the provider gets the message.
 func (f *fakeStrategy) HasNativeSessionSupport() bool {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.hasNativeSession
+	hasNativeSession, fn := f.hasNativeSession, f.turnStartFn
+	f.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return hasNativeSession
 }
 
 func (f *fakeStrategy) GetWorkingDir() string {

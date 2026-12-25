@@ -1551,7 +1551,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingExec(
 	callbacks *provider.StreamingCallbacks,
 	systemPrompt string,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	if s.UseAPITokenMode {
 		s.EnsureSettings()
 	}
@@ -1739,7 +1741,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 	systemPrompt string,
 	runtimeOpts *provider.RuntimeOptions,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	if s.UseAPITokenMode {
 		s.EnsureSettings()
 	}
@@ -1801,6 +1805,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 	}()
 
 	err := func() error {
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
+		}
 		if err := s.initializeAppServer(ctx, appServer, 0); err != nil {
 			return err
 		}
@@ -1839,6 +1846,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 		}
 		if existingSessionID == "" && capturedThreadID != "" {
 			s.clearSessionID()
+		}
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
 		}
 		return err
 	}

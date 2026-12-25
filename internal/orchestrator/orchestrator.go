@@ -1930,9 +1930,7 @@ func (o *Orchestrator) sendApiMessage(
 	}
 
 	// Atomically reserve sess and register activeRun so immediate steer/interrupt sees it.
-	sess.SetProcessing(true, responseFormat)
-	run := &activeRun{}
-	o.setActiveRun(sess, run)
+	run := o.beginTurnLocked(sess, responseFormat)
 	o.reserveMu.Unlock()
 
 	prepared, err := o.addUserMessageAndEmit(sess, text, images, "", "", attachmentFilenames, admission)
@@ -2482,9 +2480,7 @@ func (o *Orchestrator) handleChatMessage(
 			responseFormat:      responseFormat,
 		})
 	}
-	sess.SetProcessing(true, responseFormat)
-	run := &activeRun{}
-	o.setActiveRun(sess, run)
+	run := o.beginTurnLocked(sess, responseFormat)
 	o.reserveMu.Unlock()
 
 	o.sessions.Broadcast(types.WSEventSessionsUpdated, map[string]any{
@@ -3743,9 +3739,7 @@ func (o *Orchestrator) drainQueuedTurns(sess *SessionContext) {
 			continue
 		}
 
-		sess.SetProcessing(true, next.ResponseFormat)
-		run := &activeRun{}
-		o.setActiveRun(sess, run)
+		run := o.beginTurnLocked(sess, next.ResponseFormat)
 		o.reserveMu.Unlock()
 
 		o.emitQueueUpdate(sess, "")
@@ -4213,6 +4207,18 @@ func (o *Orchestrator) setActiveRun(sess *SessionContext, run *activeRun) {
 	o.runsMu.Lock()
 	o.activeRuns[sess] = run
 	o.runsMu.Unlock()
+}
+
+// beginTurnLocked reserves sess for a turn. The caller holds reserveMu.
+func (o *Orchestrator) beginTurnLocked(sess *SessionContext, responseFormat json.RawMessage) *activeRun {
+	// Before the session shows as processing: a stop from then on is meant for this turn.
+	if sess.Strategy != nil {
+		sess.Strategy.ResetStreamInterrupted()
+	}
+	sess.SetProcessing(true, responseFormat)
+	run := &activeRun{}
+	o.setActiveRun(sess, run)
+	return run
 }
 
 func (o *Orchestrator) getActiveRun(sess *SessionContext) *activeRun {

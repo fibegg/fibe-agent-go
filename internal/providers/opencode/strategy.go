@@ -1803,7 +1803,9 @@ func (s *OpencodeStrategy) executePromptStreamingRun(
 	callbacks *provider.StreamingCallbacks,
 	systemPrompt string,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	workspaceDir := s.GetWorkingDir()
 	s.PrepareWorkingDir()
 	s.ensureYoloConfig(workspaceDir)
@@ -2079,7 +2081,9 @@ func (s *OpencodeStrategy) executePromptStreamingAppServer(
 	systemPrompt string,
 	runtimeOpts *provider.RuntimeOptions,
 ) error {
-	s.ResetStreamInterrupted()
+	if s.WasStreamInterrupted() {
+		return provider.ErrInterrupted
+	}
 	s.PrepareWorkingDir()
 	workspaceDir := s.GetWorkingDir()
 	s.ensureYoloConfig(workspaceDir)
@@ -2216,6 +2220,9 @@ func (s *OpencodeStrategy) executePromptStreamingAppServer(
 	}()
 
 	err := func() error {
+		if s.WasStreamInterrupted() {
+			return provider.ErrInterrupted
+		}
 		if reusedServer != nil {
 			s.logAppServerPhase(state, "reused", "")
 		} else {
