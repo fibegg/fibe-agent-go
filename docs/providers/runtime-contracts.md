@@ -251,6 +251,9 @@ The HTTP app-server remains the default transport. The optional `run` transport
 resumes the exact saved session with `--session`; a legacy marker retains its
 one-time latest-session migration. The example uses supported `--auto`, while
 permission settings and structured output remain owned by the runtime.
+A turn has no time limit while it sends output, runs a tool or waits for an
+answer. It fails after 60 seconds without any of these, adjustable with
+`OPENCODE_APP_SERVER_TURN_TIMEOUT_MS`.
 
 - [OpenCode CLI, authentication, models and run flags](https://opencode.ai/docs/cli/)
 - [OpenCode app-server contract](https://opencode.ai/docs/server/)

@@ -154,6 +154,7 @@ func runFakeOpencodeServe(args []string) {
 		"hang-after-events":             true,
 		"response-before-idle":          true,
 		"response-before-session-error": true,
+		"slow-tool":                     true,
 	}
 
 	sendJSON := func(w http.ResponseWriter, status int, payload any) {
@@ -508,6 +509,16 @@ func runFakeOpencodeServe(args []string) {
 				return
 			}
 
+			if fakeRespMode == "slow-tool" {
+				sendEvent(map[string]any{"type": "message.updated", "properties": map[string]any{"info": map[string]any{"id": userMsgID, "sessionID": targetSessionID, "role": "user"}}})
+				sendEvent(map[string]any{"type": "message.part.updated", "properties": map[string]any{"part": map[string]any{"id": userPartID, "sessionID": targetSessionID, "messageID": userMsgID, "type": "text", "text": promptText}}})
+				sendEvent(map[string]any{"type": "message.updated", "properties": map[string]any{"info": map[string]any{"id": asstMsgID, "sessionID": targetSessionID, "role": "assistant"}}})
+				sendEvent(map[string]any{"type": "message.part.updated", "properties": map[string]any{"part": map[string]any{
+					"id": "prt_slow_tool", "sessionID": targetSessionID, "messageID": asstMsgID, "type": "tool",
+					"tool": "bash", "callID": "slow", "state": map[string]any{"status": "running", "input": map[string]any{"command": "make"}},
+				}}})
+				time.Sleep(900 * time.Millisecond)
+			}
 			emitTurnEvents()
 			if fakeRespMode == "hang-after-events" {
 				<-r.Context().Done()
@@ -1110,6 +1121,62 @@ func TestOpencodeAppServerLifecycleReuseRestartInterruptAndFiltering(t *testing.
 	}
 }
 
+func TestOpencodeTurnEndsAfterSilenceAndNotAfterAge(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	toolEvent := func(status string) string {
+		return fmt.Sprintf(`{"type":"message.part.updated","properties":{"part":{"id":"prt_tool","sessionID":"ses_1","messageID":"msg_1","type":"tool","tool":"bash","state":{"status":%q}}}}`, status)
+	}
+	const textEvent = `{"type":"message.part.delta","properties":{"sessionID":"ses_1","messageID":"msg_1","partID":"prt_text","field":"text","delta":"working "}}`
+
+	start := func() (*OpencodeStrategy, *openCodeEventState, chan error) {
+		s := NewOpencodeStrategy(provider.StaticDataDirProvider{DataDir: t.TempDir()}, nil, nil)
+		state := newOpenCodeEventState(resolvedAppServerTurn{}, "work", nil, nil)
+		state.sessionID = "ses_1"
+		state.messagePostStarted = true
+		state.currentAssistantIDs["msg_1"] = true
+		ended := make(chan error, 1)
+		go func() { ended <- s.waitForAppServerTurnEvents(context.Background(), state, timeout, true) }()
+		return s, state, ended
+	}
+	requireRunning := func(ended chan error) {
+		t.Helper()
+		select {
+		case err := <-ended:
+			t.Fatalf("the turn ended while it was busy: %v", err)
+		default:
+		}
+	}
+	requireTimeout := func(ended chan error) {
+		t.Helper()
+		select {
+		case err := <-ended:
+			var timeoutErr *OpenCodeAppServerTurnTimeoutError
+			require.ErrorAs(t, err, &timeoutErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("a silent turn did not end")
+		}
+	}
+
+	t.Run("output keeps the turn going", func(t *testing.T) {
+		s, state, ended := start()
+		for range 20 {
+			time.Sleep(timeout / 5)
+			s.handleOpenCodeEvent(state, textEvent)
+		}
+		requireRunning(ended)
+		requireTimeout(ended)
+	})
+
+	t.Run("a silent tool keeps the turn going", func(t *testing.T) {
+		s, state, ended := start()
+		s.handleOpenCodeEvent(state, toolEvent("running"))
+		time.Sleep(4 * timeout)
+		requireRunning(ended)
+		s.handleOpenCodeEvent(state, toolEvent("completed"))
+		requireTimeout(ended)
+	})
+}
+
 // --- OpenRouter & DeepSeek Provider Usage Refresh tests ---
 
 func TestOpencodeProviderUsageOpenRouterAndDeepSeek(t *testing.T) {
@@ -1410,6 +1477,16 @@ func TestOpencodeHTTPAppServerProcessAndEdgeCases(t *testing.T) {
 	err = sNoIdle.ExecutePromptStreaming(ctx, "hello", "openai/gpt-5.4", func(string) {}, nil, "", nil)
 	require.ErrorContains(t, err, "no session.idle or session.error received after assistant output")
 
+	t.Setenv("OPENCODE_FAKE_MESSAGE_RESPONSE", "slow-tool")
+	t.Setenv("OPENCODE_FAKE_MESSAGE", "after a slow tool")
+	t.Setenv("OPENCODE_APP_SERVER_TURN_TIMEOUT_MS", "300")
+	sSlow := NewOpencodeStrategy(provider.StaticDataDirProvider{DataDir: filepath.Join(home, "slow-tool")}, nil, nil)
+	defer sSlow.Shutdown()
+	var c3 []string
+	require.NoError(t, sSlow.ExecutePromptStreaming(ctx, "hello", "openai/gpt-5.4", func(c string) { c3 = append(c3, c) }, nil, "", nil))
+	require.Equal(t, "after a slow tool", strings.Join(c3, ""))
+
+	t.Setenv("OPENCODE_APP_SERVER_TURN_TIMEOUT_MS", "80")
 	t.Setenv("OPENCODE_FAKE_MESSAGE_RESPONSE", "empty-no-idle")
 	emptyConv := filepath.Join(home, "empty-no-idle")
 	require.NoError(t, os.MkdirAll(emptyConv, 0o755))
