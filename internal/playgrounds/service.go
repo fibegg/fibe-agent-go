@@ -705,7 +705,7 @@ func (s *PlaygroundsService) GetDiff(ctx context.Context, repo string) (Playgrou
 	wg.Add(4)
 	go func() {
 		defer wg.Done()
-		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--short", "-unormal"}, CommandOptions{Dir: repoDir}); rerr == nil {
+		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--porcelain", "-unormal", "-z"}, CommandOptions{Dir: repoDir}); rerr == nil {
 			statusOut = res.Stdout
 		}
 	}()
@@ -809,7 +809,7 @@ func (s *PlaygroundsService) GetGitFileDiff(ctx context.Context, file, repo stri
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--short", "-unormal", "--", safePath}, CommandOptions{Dir: repoDir}); rerr == nil {
+		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--porcelain", "-unormal", "-z", "--", safePath}, CommandOptions{Dir: repoDir}); rerr == nil {
 			statusOut = res.Stdout
 		}
 	}()
@@ -946,7 +946,7 @@ func (s *PlaygroundsService) CommitGit(ctx context.Context, message string, conf
 		if err != nil {
 			return err
 		}
-		statusRes, err := s.cmd.Run(mctx, "git", []string{"status", "--short", "-unormal"}, CommandOptions{Dir: repoDir})
+		statusRes, err := s.cmd.Run(mctx, "git", []string{"status", "--porcelain", "-unormal", "-z"}, CommandOptions{Dir: repoDir})
 		if err != nil {
 			return err
 		}
@@ -1289,20 +1289,23 @@ func requireSafeRemoteName(remote string) (string, error) {
 	return trimmed, nil
 }
 
+// parseGitStatus reads `git status --porcelain -z`, which leaves names unquoted.
+// A rename or copy is followed by its old name as a separate field.
 func parseGitStatus(stdout string) []ChangedFile {
 	files := make([]ChangedFile, 0)
-	for _, line := range strings.Split(stdout, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if len(line) < 3 {
+	entries := strings.Split(stdout, "\x00")
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
+		if len(entry) <= 3 {
 			continue
 		}
-		p := strings.TrimSpace(line[3:])
-		if p != "" {
-			files = append(files, ChangedFile{
-				Path:     p,
-				Index:    string(line[0]),
-				Worktree: string(line[1]),
-			})
+		files = append(files, ChangedFile{
+			Path:     entry[3:],
+			Index:    string(entry[0]),
+			Worktree: string(entry[1]),
+		})
+		if strings.ContainsAny(entry[:2], "RC") {
+			i++
 		}
 	}
 	return files
