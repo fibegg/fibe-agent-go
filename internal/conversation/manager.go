@@ -500,12 +500,19 @@ func (m *ConversationManager) WaitForRetirement(id string) <-chan struct{} {
 	return m.retiring[id]
 }
 
-// GetOrCreate returns the existing bundle for id or creates a new one.
+// GetOrCreate returns the existing bundle for id or creates a new one. A protected conversation that is being
+// erased comes back empty, so the call waits for that.
 func (m *ConversationManager) GetOrCreate(id string) (*ConversationBundle, error) {
-	if existing := m.Get(id); existing != nil {
-		return existing, nil
+	for {
+		if existing := m.Get(id); existing != nil {
+			return existing, nil
+		}
+		erased := m.WaitForRetirement(id)
+		if erased == nil || !isProtected(id) {
+			return m.createBundle(id, nil, false)
+		}
+		<-erased
 	}
-	return m.createBundle(id, nil, false)
 }
 
 // Messages returns all messages for id (auto-creating default/inbox if needed, erroring for unknown named IDs).
@@ -687,7 +694,7 @@ func (m *ConversationManager) Delete(id string, beforeCleanup func()) bool {
 	if isProtected(id) {
 		return false
 	}
-	retired, ok := m.retireBundle(id, beforeCleanup, false)
+	retired, ok := m.retireBundle(id, beforeCleanup, nil)
 	if !ok {
 		return false
 	}
@@ -701,16 +708,19 @@ func (m *ConversationManager) Delete(id string, beforeCleanup func()) bool {
 // EraseDefault erases the default conversation in place without renaming its root directory,
 // respecting mount points and bind-mount sources from /proc/self/mountinfo and EBUSY responses.
 func (m *ConversationManager) EraseDefault(beforeCleanup func()) bool {
-	dir, ok := m.retireBundle(DefaultConversationID, beforeCleanup, true)
+	var mounts MountTable
+	cleared := false
+	_, ok := m.retireBundle(DefaultConversationID, beforeCleanup, func(dir string) {
+		mounts = ReadMountTable(m.opts.MountInfoPath)
+		realDir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			realDir = dir
+		}
+		cleared = m.clearInPlace(realDir, mounts)
+	})
 	if !ok {
 		return false
 	}
-	mounts := ReadMountTable(m.opts.MountInfoPath)
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		realDir = dir
-	}
-	cleared := m.clearInPlace(realDir, mounts)
 	if err := m.ensureDefaultConversation(); err != nil {
 		m.log.Warn(fmt.Sprintf("Failed to recreate default conversation after erasure: %v", err))
 		return false
@@ -719,7 +729,10 @@ func (m *ConversationManager) EraseDefault(beforeCleanup func()) bool {
 	return retiredCleared && cleared
 }
 
-func (m *ConversationManager) retireBundle(id string, beforeCleanup func(), inPlace bool) (string, bool) {
+// retireBundle closes a conversation for good. It moves the directory away, or, when eraseInPlace is given, runs that
+// while nobody can load the conversation again.
+func (m *ConversationManager) retireBundle(id string, beforeCleanup func(), eraseInPlace func(dir string)) (string, bool) {
+	inPlace := eraseInPlace != nil
 	m.mu.Lock()
 	bundle, exists := m.bundles[id]
 	_, alreadyRetiring := m.retiring[id]
@@ -815,6 +828,10 @@ func (m *ConversationManager) retireBundle(id string, beforeCleanup func(), inPl
 	_ = bundle.MessageStore.Close()
 	_ = bundle.ActivityStore.Close()
 	bundle.closeAuxiliaryStores()
+
+	if inPlace {
+		eraseInPlace(dir)
+	}
 
 	m.scheduleIndexFlush()
 	return retired, true
@@ -1039,6 +1056,12 @@ func (m *ConversationManager) createBundle(
 		_ = msgStore.Close()
 		_ = actStore.Close()
 		return raceExisting, nil
+	}
+	if _, retiring := m.retiring[id]; retiring {
+		m.mu.Unlock()
+		_ = msgStore.Close()
+		_ = actStore.Close()
+		return nil, errors.New("Conversation directory is pending removal")
 	}
 	m.bundles[id] = bundle
 	m.mu.Unlock()

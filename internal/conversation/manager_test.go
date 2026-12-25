@@ -440,6 +440,43 @@ func TestEraseDefaultAndMountTable(t *testing.T) {
 		require.NotEqual(t, gen, newGen)
 	})
 
+	t.Run("a reader during the erase waits and sees the empty conversation", func(t *testing.T) {
+		dir := t.TempDir()
+		m := newTestManager(t, Options{DataDir: dir, DefaultConvDir: filepath.Join(dir, "default")})
+		old := m.Get(DefaultConversationID).MessageStore
+		old.AddSimple("user", "private note")
+		require.NoError(t, old.Flush(true))
+
+		unlinking := make(chan struct{})
+		release := make(chan struct{})
+		origUnlink := m.fs.unlink
+		m.fs.unlink = func(p string) error {
+			if filepath.Base(p) == "messages.json" {
+				close(unlinking)
+				<-release
+			}
+			return origUnlink(p)
+		}
+		erased := make(chan bool, 1)
+		go func() { erased <- m.EraseDefault(nil) }()
+		<-unlinking
+
+		read := make(chan []types.StoredMessage, 1)
+		go func() {
+			msgs, _ := m.Messages(DefaultConversationID)
+			read <- msgs
+		}()
+		select {
+		case msgs := <-read:
+			t.Fatalf("read %d messages while the conversation was erased", len(msgs))
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(release)
+		require.True(t, <-erased)
+		require.Empty(t, <-read)
+		require.Empty(t, m.Get(DefaultConversationID).MessageStore.All())
+	})
+
 	t.Run("ignores EBUSY errors and propagates non-EBUSY removal failures", func(t *testing.T) {
 		dir := t.TempDir()
 		root := filepath.Join(dir, "default")

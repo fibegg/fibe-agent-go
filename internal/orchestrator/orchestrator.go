@@ -1023,11 +1023,13 @@ func (o *Orchestrator) HandleWSMessage(ctx *SessionContext, raw []byte) error {
 
 // HandleClientMessage dispatches all 20 chat WebSocket actions with exact busy guards and error handling.
 func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMessage) error {
-	if ctx == nil || ctx.IsDestroyed() {
+	if ctx == nil {
 		return nil
 	}
 	convID := ctx.ConversationID()
-	if o.conversations != nil && o.conversations.IsRetiring(convID) {
+	// An erased conversation comes back empty and takes the message. The sessions of a deleted one are destroyed.
+	o.waitRetirement(convID)
+	if ctx.IsDestroyed() {
 		return nil
 	}
 
@@ -1535,6 +1537,8 @@ func (o *Orchestrator) SendMessageFromAPI(ctx context.Context, req SendMessageRe
 		}
 		return APISendResult{}, err
 	}
+
+	o.waitRetirement(strings.TrimSpace(req.ConversationID))
 
 	// 2. Unidentified send bypasses receipt & generation fences.
 	if req.RequestID == "" {
