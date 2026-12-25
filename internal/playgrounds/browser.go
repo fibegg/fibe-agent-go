@@ -122,8 +122,11 @@ func (s *PlaygroundBrowserService) LinkPlayground(ctx context.Context, relPath s
 	return res, err
 }
 
-// Unlink clears all child entries in the playgrounds directory while preserving the directory
-// itself and leaving symlink targets intact.
+// linkOwnerFilename marks a directory the CLI may link into although it holds files.
+const linkOwnerFilename = ".fibe-playground-links"
+
+// Unlink removes the links and link state from the playgrounds directory. Files
+// and folders put there, symlink targets and the directory itself stay.
 func (s *PlaygroundBrowserService) Unlink(ctx context.Context, confirm bool) error {
 	return s.UnlinkPlayground(ctx, confirm)
 }
@@ -149,8 +152,24 @@ func (s *PlaygroundBrowserService) UnlinkPlayground(ctx context.Context, confirm
 		if err != nil {
 			return NewBadRequestError("Failed to unlink playground: " + err.Error())
 		}
+		linked, kept, marked := false, false, false
 		for _, entry := range entries {
-			if err := os.RemoveAll(filepath.Join(playgroundDir, entry.Name())); err != nil {
+			switch {
+			case entry.Name() == linkOwnerFilename:
+				marked = true
+			case entry.Type()&os.ModeSymlink != 0 || entry.Name() == ".current_playground.json":
+				linked = true
+				if err := os.Remove(filepath.Join(playgroundDir, entry.Name())); err != nil {
+					return NewBadRequestError("Failed to unlink playground: " + err.Error())
+				}
+			default:
+				kept = true
+			}
+		}
+		// Without the marker the CLI would refuse to link into the files that stayed.
+		if linked && kept && !marked {
+			marker := []byte("managed by fibe local playground linking\n")
+			if err := os.WriteFile(filepath.Join(playgroundDir, linkOwnerFilename), marker, 0o600); err != nil {
 				return NewBadRequestError("Failed to unlink playground: " + err.Error())
 			}
 		}

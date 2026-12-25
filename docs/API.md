@@ -103,7 +103,7 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | POST | `/api/playgrounds/git-pr` | Bearer | Body `{ title?, body?, confirm, repo? }`. Create a draft PR with `gh` from the selected repo. |
 | GET | `/api/playgrounds/browse?path=...` | Bearer | Flat Fibe CLI listing from `fibe --output json local playgrounds info --view names`; only selector-visible playgrounds with source mounts are returned. Any non-empty `path` currently returns `[]`; `404` means the CLI/listing is unavailable. |
 | POST | `/api/playgrounds/link` | Bearer | Body `{ path }`, where `path` is the Fibe local playground name. Delegates to `fibe local playgrounds link <name> --link-dir <PLAYGROUNDS_DIR>`. Missing/invalid `path` returns `404`; CLI/link failure returns `400`. |
-| POST | `/api/playgrounds/unlink` | Bearer | Body `{ confirm: true }`. Clears the current `PLAYGROUNDS_DIR` link directory while preserving the directory itself, so a playground can be linked again from the UI. |
+| POST | `/api/playgrounds/unlink` | Bearer | Body `{ confirm: true }`. Removes the links and link state from `PLAYGROUNDS_DIR`. Files and folders stored there stay, and a playground can be linked again from the UI. |
 | GET | `/api/playgrounds/current` | Bearer | Returns `{ current }` from `PLAYGROUNDS_DIR/.current_playground.json`, or `null`. |
 | GET | `/api/agent-files` | Bearer | Agent-generated file tree, optionally scoped by `?conversationId=`. |
 | GET | `/api/agent-files/stats` | Bearer | Agent-generated file stats. |
