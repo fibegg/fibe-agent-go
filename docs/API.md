@@ -146,7 +146,7 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | GET | `/api/init-status` | Bearer | Post-init script state. |
 | POST | `/api/init-status/retry` | Bearer | Retry a failed post-init script execution. |
 | GET | `/api/data-privacy/export` | Bearer | Export default conversation core data. |
-| DELETE | `/api/data-privacy` | Bearer | Delete default conversation data and clear in-memory stores. |
+| DELETE | `/api/data-privacy` | Bearer | Delete default conversation data and clear in-memory stores. The chosen model and effort return to their defaults. |
 | GET | `/api/agent-mode` | Bearer | Current agent mode display string. |
 | POST | `/api/agent-mode` | Bearer | Set mode by key or display string. Valid keys: `exploring`, `casting`, `overseeing`, `build`. |
 | POST | `/api/local-tool-call` | Bearer | Internal loopback endpoint for the bundled local MCP stdio server. |

@@ -882,6 +882,25 @@ func TestBootRecovery_InterruptedTurnPendingRequestsAndAttachFileMCP(t *testing.
 	assert.Equal(t, "Generated report", reply1.Attachments[0].Caption)
 }
 
+func TestModelAndEffortAreSavedAfterTheDefaultConversationWasErased(t *testing.T) {
+	h := newTestHarness(t)
+	require.NoError(t, h.orch.handleSetModel("model-before"))
+	require.NoError(t, h.orch.handleSetEffort("low"))
+	require.Equal(t, "model-before", h.orch.EffectiveModel())
+
+	require.True(t, h.convMgr.EraseDefault(nil))
+	assert.NotEqual(t, "model-before", h.orch.EffectiveModel())
+
+	require.NoError(t, h.orch.handleSetModel("model-after"))
+	require.NoError(t, h.orch.handleSetEffort("high"))
+	assert.Equal(t, "model-after", h.orch.EffectiveModel())
+
+	// What a restarted Agent reads.
+	dir := h.convMgr.DataDirFor(conversation.DefaultConversationID)
+	assert.Equal(t, "model-after", stores.NewModelStore(stores.ModelStoreOptions{DataDir: dir}).Get())
+	assert.Equal(t, "high", stores.NewEffortStore(stores.EffortStoreOptions{DataDir: dir}).Get())
+}
+
 func TestInitCopiesEveryConversationToFibe(t *testing.T) {
 	h := newTestHarness(t)
 	idle, err := h.convMgr.Create("Idle")

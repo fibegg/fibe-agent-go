@@ -55,8 +55,6 @@ type Options struct {
 	FibeMCPDaemon       *mcp.FibeMCPDaemonService
 	ProviderUsage       *usage.ProviderUsageService
 	Checkpoints         *checkpoints.FileCheckpointsService
-	ModelStore          *stores.ModelStore
-	EffortStore         *stores.EffortStore
 	AgentModeStore      *stores.AgentModeStore
 
 	// SkipWriteMCPConfig disables writing provider MCP config files during Init (for isolated tests).
@@ -260,8 +258,6 @@ type Orchestrator struct {
 	fibeMCPDaemon    *mcp.FibeMCPDaemonService
 	providerUsage    *usage.ProviderUsageService
 	checkpoints      *checkpoints.FileCheckpointsService
-	modelStore       *stores.ModelStore
-	effortStore      *stores.EffortStore
 	agentModeStore   *stores.AgentModeStore
 	skipWriteMCP     bool
 
@@ -308,14 +304,6 @@ func New(opts Options) *Orchestrator {
 	if sessions == nil {
 		sessions = NewSessionRegistry(opts.StrategyRegistry)
 	}
-	modelStore := opts.ModelStore
-	if modelStore == nil && opts.ConversationManager != nil {
-		modelStore = opts.ConversationManager.ModelStore()
-	}
-	effortStore := opts.EffortStore
-	if effortStore == nil && opts.ConversationManager != nil {
-		effortStore = opts.ConversationManager.EffortStore()
-	}
 	modeStore := opts.AgentModeStore
 	if modeStore == nil && opts.ConversationManager != nil {
 		modeStore = opts.ConversationManager.AgentModeStore()
@@ -334,8 +322,6 @@ func New(opts Options) *Orchestrator {
 		fibeMCPDaemon:     opts.FibeMCPDaemon,
 		providerUsage:     opts.ProviderUsage,
 		checkpoints:       opts.Checkpoints,
-		modelStore:        modelStore,
-		effortStore:       effortStore,
 		agentModeStore:    modeStore,
 		skipWriteMCP:      opts.SkipWriteMCPConfig,
 		acceptedRequests:  make(map[requestReceiptKey]struct{}),
@@ -688,10 +674,25 @@ func (o *Orchestrator) SetAgentMode(mode string) string {
 	return resolved
 }
 
+// modelStore and effortStore ask for the store on each use, because erasing the default conversation replaces it.
+func (o *Orchestrator) modelStore() *stores.ModelStore {
+	if o.conversations == nil {
+		return nil
+	}
+	return o.conversations.ModelStore()
+}
+
+func (o *Orchestrator) effortStore() *stores.EffortStore {
+	if o.conversations == nil {
+		return nil
+	}
+	return o.conversations.EffortStore()
+}
+
 // EffectiveModel returns the currently selected model or default model.
 func (o *Orchestrator) EffectiveModel() string {
-	if o.modelStore != nil {
-		return o.modelStore.Get()
+	if store := o.modelStore(); store != nil {
+		return store.Get()
 	}
 	if o.config != nil {
 		return o.config.GetDefaultModel()
@@ -701,8 +702,8 @@ func (o *Orchestrator) EffectiveModel() string {
 
 // EffectiveEffort returns the currently selected reasoning effort or default effort.
 func (o *Orchestrator) EffectiveEffort() string {
-	if o.effortStore != nil {
-		return o.effortStore.Get()
+	if store := o.effortStore(); store != nil {
+		return store.Get()
 	}
 	if o.config != nil {
 		return o.config.GetDefaultEffort()
@@ -3857,9 +3858,9 @@ func (o *Orchestrator) syncConversation(conversationID string, messages *stores.
 
 func (o *Orchestrator) handleSetModel(model string) error {
 	value := strings.TrimSpace(model)
-	if o.modelStore != nil {
-		value = o.modelStore.Set(model)
-		_ = o.modelStore.Flush()
+	if store := o.modelStore(); store != nil {
+		value = store.Set(model)
+		_ = store.Flush()
 	}
 	o.sessions.Broadcast(types.WSEventModelUpdated, map[string]any{"model": value})
 	return nil
@@ -3867,9 +3868,9 @@ func (o *Orchestrator) handleSetModel(model string) error {
 
 func (o *Orchestrator) handleSetEffort(effort string) error {
 	value := types.ResolveEffort(effort)
-	if o.effortStore != nil {
-		value = o.effortStore.Set(effort)
-		_ = o.effortStore.Flush()
+	if store := o.effortStore(); store != nil {
+		value = store.Set(effort)
+		_ = store.Flush()
 	}
 	o.sessions.Broadcast(types.WSEventEffortUpdated, map[string]any{"effort": value})
 	return nil
@@ -4027,7 +4028,7 @@ func (o *Orchestrator) finishStreamDeps(
 	}
 	return FinishAgentStreamDeps{
 		MessageStore:  bundle.MessageStore,
-		ModelStore:    o.modelStore,
+		ModelStore:    o.modelStore(),
 		ActivityStore: bundle.ActivityStore,
 		FibeSync:      o.fibeSync,
 		Send: func(eventType string, data map[string]any) {
@@ -4069,18 +4070,18 @@ func (o *Orchestrator) flushBundleStores(bundle *conversation.ConversationBundle
 		defer wg.Done()
 		_ = bundle.ActivityStore.Flush()
 	}()
-	if o.modelStore != nil {
+	if store := o.modelStore(); store != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = o.modelStore.Flush()
+			_ = store.Flush()
 		}()
 	}
-	if o.effortStore != nil {
+	if store := o.effortStore(); store != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = o.effortStore.Flush()
+			_ = store.Flush()
 		}()
 	}
 	wg.Wait()

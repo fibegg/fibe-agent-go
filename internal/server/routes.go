@@ -322,6 +322,9 @@ func (a *App) handleDataPrivacyDelete(w http.ResponseWriter, _ *http.Request) {
 		security.WriteHTTPError(w, http.StatusInternalServerError, "Failed to delete conversation data")
 		return
 	}
+	// The model and effort of the Agent are kept with the default conversation, so they are back at their defaults.
+	a.sessions.Broadcast(types.WSEventModelUpdated, map[string]any{"model": a.orch.EffectiveModel()})
+	a.sessions.Broadcast(types.WSEventEffortUpdated, map[string]any{"effort": a.orch.EffectiveEffort()})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"message": "Data deleted successfully",
