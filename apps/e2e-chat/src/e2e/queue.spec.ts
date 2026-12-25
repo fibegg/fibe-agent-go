@@ -106,15 +106,19 @@ test('manages the live queue and retires a prompt answered elsewhere', async ({
   await expect(button('Proceed')).toHaveCount(0);
   await expect(button('Edit message').first()).toBeHidden();
   await page.getByText('Queued (2)').click();
-  await button('Move down').first().click();
+  const firstTurnAction = async (name: string) => {
+    await button('More queue actions').first().click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  await firstTurnAction('Move down');
   await expect(page.locator('details li').first()).toContainText('Two');
-  await button('Edit message').first().click();
+  await firstTurnAction('Edit message');
   await page.getByRole('textbox', { name: 'Edit message' }).fill('Edited');
   await button('Save changes').click();
   await expect(page.locator('[data-message-id="msg-1"]')).toContainText(
     'Edited',
   );
-  await button('Remove from queue').first().click();
+  await firstTurnAction('Remove from queue');
   await page.getByText('Remove from queue', { exact: true }).click();
   await expect(page.getByText('Queued (1)')).toBeVisible();
   await expect(page.locator('[data-message-id="msg-1"]')).toHaveCount(0);

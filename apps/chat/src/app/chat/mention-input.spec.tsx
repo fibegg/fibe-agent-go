@@ -19,12 +19,13 @@ describe('MentionInput', () => {
     expect((el as HTMLElement).className).toContain('text-[16px]');
   });
 
-  it('uses sm:text-sm for larger viewports', () => {
+  it('uses a 15px draft and room for multiline text on larger viewports', () => {
     const { container } = render(
       <MentionInput value="" onChange={vi.fn()} placeholder="Test" />
     );
     const el = container.querySelector('[contenteditable="true"]');
-    expect((el as HTMLElement).className).toContain('sm:text-sm');
+    expect((el as HTMLElement).className).toContain('sm:text-[15px]');
+    expect((el as HTMLElement).className).toContain('overflow-y-auto');
   });
 
   it('applies custom className', () => {

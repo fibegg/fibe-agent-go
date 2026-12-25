@@ -136,7 +136,7 @@ export function MessageQueue({
   }
 
   return (
-    <details className="group/queue shrink-0 border-t border-border text-xs">
+    <details className="group/queue relative mx-auto w-full max-w-[808px] shrink-0 border-t border-border text-xs">
       <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-muted-foreground hover:text-foreground sm:px-4 md:px-6">
         <ListOrdered className="size-4" aria-hidden />
         <span className="font-medium">
@@ -250,7 +250,7 @@ export function MessageQueue({
                     </div>
                     {/* Mobile compact overflow menu (Steer + •••) */}
                     <div
-                      className="relative sm:hidden"
+                      className="sm:hidden"
                       ref={openMenuId === turn.id ? menuContainerRef : undefined}
                     >
                       <button
@@ -273,7 +273,7 @@ export function MessageQueue({
                         <div
                           role="menu"
                           aria-label={t('queue.moreActions')}
-                          className="absolute right-0 bottom-full z-40 mb-1 w-44 rounded-lg border border-border bg-card p-1 shadow-xl shadow-black/30"
+                          className="absolute right-3 bottom-full z-40 mb-1 max-h-[35dvh] w-48 overflow-y-auto rounded-xl border border-border bg-card p-1 shadow-xl shadow-black/30"
                         >
                           {hasIds && queue.length > 1 && (
                             <>
@@ -285,7 +285,7 @@ export function MessageQueue({
                                   setOpenMenuId(null);
                                   move(index, -1);
                                 }}
-                                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted disabled:opacity-40"
+                                className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-foreground hover:bg-muted disabled:opacity-40"
                               >
                                 <ArrowUp className="size-3.5 shrink-0" />
                                 <span>{t('queue.up')}</span>
@@ -300,7 +300,7 @@ export function MessageQueue({
                                   setOpenMenuId(null);
                                   move(index, 1);
                                 }}
-                                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted disabled:opacity-40"
+                                className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-foreground hover:bg-muted disabled:opacity-40"
                               >
                                 <ArrowDown className="size-3.5 shrink-0" />
                                 <span>{t('queue.down')}</span>
@@ -315,7 +315,7 @@ export function MessageQueue({
                               setOpenMenuId(null);
                               start('edit');
                             }}
-                            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted disabled:opacity-40"
+                            className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-foreground hover:bg-muted disabled:opacity-40"
                           >
                             <Pencil className="size-3.5 shrink-0" />
                             <span>{t('queue.edit')}</span>
@@ -328,7 +328,7 @@ export function MessageQueue({
                               setOpenMenuId(null);
                               start('remove');
                             }}
-                            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40"
+                            className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-destructive hover:bg-destructive/10 disabled:opacity-40"
                           >
                             <Trash2 className="size-3.5 shrink-0" />
                             <span>{t('queue.remove')}</span>

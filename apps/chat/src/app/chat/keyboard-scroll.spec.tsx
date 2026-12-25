@@ -8,7 +8,7 @@ afterEach(() => {
 });
 
 it.each([true, false])(
-  'preserves bottom pin=%s when the keyboard shrinks the message viewport',
+  'preserves bottom pin=%s as content grows and the keyboard opens',
   (pinned) => {
     let resize: () => void = vi.fn();
     vi.stubGlobal(
@@ -22,6 +22,7 @@ it.each([true, false])(
       },
     );
     let height = 600;
+    let contentHeight = 1200;
     const scrollTo = vi.fn();
     function Chat() {
       const chat = useScrollToBottom('stable', 1);
@@ -33,7 +34,7 @@ it.each([true, false])(
               Object.defineProperties(element, {
                 clientHeight: { configurable: true, get: () => height },
                 clientWidth: { configurable: true, value: 390 },
-                scrollHeight: { configurable: true, value: 1200 },
+                scrollHeight: { configurable: true, get: () => contentHeight },
                 scrollTop: {
                   configurable: true,
                   writable: true,
@@ -44,18 +45,30 @@ it.each([true, false])(
           }}
           onScroll={chat.onScroll}
           data-testid="messages"
-        />
+        >
+          <div>
+            <div ref={chat.endRef} />
+          </div>
+        </div>
       );
     }
     const view = render(<Chat />);
     act(() => view.getByTestId('messages').dispatchEvent(new Event('scroll')));
+    // A previous reply's image finishes loading without a new message.
+    contentHeight = 1560;
+    view.rerender(<Chat />);
+    act(() => resize());
+    if (pinned)
+      expect(scrollTo).toHaveBeenCalledWith({ top: 1560, behavior: 'instant' });
+    else expect(scrollTo).not.toHaveBeenCalled();
+    scrollTo.mockClear();
     height = 300;
     act(() => {
       view.getByTestId('messages').dispatchEvent(new Event('scroll'));
       resize();
     });
     if (pinned)
-      expect(scrollTo).toHaveBeenCalledWith({ top: 1200, behavior: 'instant' });
+      expect(scrollTo).toHaveBeenCalledWith({ top: 1560, behavior: 'instant' });
     else expect(scrollTo).not.toHaveBeenCalled();
   },
 );

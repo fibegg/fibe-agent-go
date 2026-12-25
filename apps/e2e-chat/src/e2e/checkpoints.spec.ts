@@ -73,7 +73,7 @@ test('file restore requires an explicit selection and keeps later edits blocked'
   const button = (name: string) =>
     page.getByRole('button', { name, exact: true });
   await button('Git diff').click({ timeout: 5000 });
-  await button('Checkpoints').click();
+  await page.getByRole('tab', { name: 'Checkpoints', exact: true }).click();
   await button('Save checkpoint').click();
   await expect(page.getByText('Checkpoint saved.')).toBeVisible();
   await page.getByText('Before turn').click();

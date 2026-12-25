@@ -153,6 +153,7 @@ export interface ProviderModelMenuProps {
   children: React.ReactNode;
   triggerClassName: string;
   panelLabel: string;
+  placement?: 'above' | 'below';
   showModelSelector?: boolean;
   currentModel?: string;
   modelOptions?: string[];
@@ -169,6 +170,7 @@ export function ProviderModelMenu({
   children,
   triggerClassName,
   panelLabel,
+  placement = 'below',
   showModelSelector = false,
   currentModel = '',
   modelOptions = [],
@@ -192,8 +194,8 @@ export function ProviderModelMenu({
   const updateRect = useCallback(() => {
     const trigger = triggerRef.current;
     if (!trigger) return;
-    setPanelRect(computeFloatingPanelRect(trigger, 360));
-  }, []);
+    setPanelRect(computeFloatingPanelRect(trigger, 360, placement));
+  }, [placement]);
 
   useEffect(() => {
     if (!open) {
@@ -221,7 +223,10 @@ export function ProviderModelMenu({
       setOpen(false);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
@@ -245,6 +250,7 @@ export function ProviderModelMenu({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={panelLabel}
+        aria-description={[currentModel, t(`effort.${resolveEffort(currentEffort)}`)].filter(Boolean).join(' · ')}
         title={panelLabel}
       >
         {children}
@@ -260,6 +266,7 @@ export function ProviderModelMenu({
             style={{
               position: 'fixed',
               top: panelRect.top,
+              transform: placement === 'above' ? 'translateY(-100%)' : undefined,
               left: panelRect.left,
               width: panelRect.width,
               maxHeight: panelRect.maxHeight,

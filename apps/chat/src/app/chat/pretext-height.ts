@@ -3,9 +3,9 @@
 import { clearCache, layout, prepare } from '@chenglou/pretext';
 
 export const BODY_FONT =
-  '14px "Instrument Sans Variable", "Inter Variable", system-ui, sans-serif';
+  '15px "Instrument Sans Variable", "Inter Variable", system-ui, sans-serif';
 
-const LINE_HEIGHT = 22;
+const LINE_HEIGHT = 24;
 
 const BUBBLE_PADDING = 44;
 

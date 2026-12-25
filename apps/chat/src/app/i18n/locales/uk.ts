@@ -119,6 +119,7 @@ export const uk: Record<TranslationKey, string> = {
   'chat.state.loggingOut': 'Вихід...',
   'chat.state.error': 'Помилка',
   'chat.input.authRequired': 'Увійдіть, щоб почати чат…',
+  'chat.input.welcome': 'Над чим попрацюємо?',
   'chat.input.ready': 'Напишіть Файбу…',
   'chat.input.working': 'Додати повідомлення в чергу…',
   'chat.input.attachFiles': 'Прикріпити файли',

@@ -82,6 +82,62 @@ describe('ChatInputArea', () => {
     expect(screen.getByPlaceholderText('Type a message...')).toBeTruthy();
   });
 
+  it('keeps the active draft mounted across working and idle toolbar changes', () => {
+    const modelMenu = <button type="button">Model and effort</button>;
+    const props = { ...BASE_PROPS, modelMenu, inputValue: 'Keep my draft' };
+    const { rerender } = render(<ChatInputArea {...props} />);
+    const editor = screen.getByRole('textbox') as HTMLTextAreaElement;
+    editor.focus();
+    editor.setSelectionRange(2, 6);
+    rerender(
+      <ChatInputArea {...props} state={CHAT_STATES.AWAITING_RESPONSE} />,
+    );
+    expect(screen.getByRole('textbox')).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+    expect([editor.selectionStart, editor.selectionEnd]).toEqual([2, 6]);
+    expect(
+      screen.getByRole('button', { name: 'Model and effort' }),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: /queue message/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /stop/i })).toBeTruthy();
+    rerender(<ChatInputArea {...props} state={CHAT_STATES.UNAUTHENTICATED} />);
+    expect(
+      screen.queryByRole('button', { name: 'Model and effort' }),
+    ).toBeNull();
+  });
+
+  it('keeps the editor and remaining files when a failed upload is removed', () => {
+    const file = { filename: 'queued.json', name: 'invoice-details.json' };
+    const image = { filename: 'diagram.png', url: 'blob:diagram' };
+    const remove = vi.fn();
+    const props = {
+      ...BASE_PROPS,
+      emptyThread: true,
+      inputValue: 'Review these',
+    };
+    const { rerender } = render(<ChatInputArea {...props} />);
+    const editor = screen.getByRole('textbox');
+    expect(screen.getByRole('heading')).toBeTruthy();
+    rerender(
+      <ChatInputArea
+        {...props}
+        pendingImages={[image]}
+        pendingAttachments={[file]}
+        onRemovePendingAttachment={remove}
+        attachmentUploadError="Could not upload invoice-details.json"
+      />,
+    );
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain(file.name);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove attachment' }));
+    expect(remove).toHaveBeenCalledWith(0);
+    rerender(<ChatInputArea {...props} pendingImages={[image]} />);
+    expect(screen.getByRole('textbox')).toBe(editor);
+    expect(screen.getByDisplayValue('Review these')).toBe(editor);
+    expect(screen.getByAltText(image.filename)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('paints the bottom safe-area shell with the PWA theme surface', () => {
     const { container } = render(<ChatInputArea {...BASE_PROPS} />);
     const shell = container.firstElementChild as HTMLElement | null;
@@ -268,7 +324,7 @@ describe('ChatInputArea', () => {
   });
 
   it('shows mic-denied error as translated message', () => {
-    const { container } = render(
+    render(
       <ChatInputArea
         {...BASE_PROPS}
         voiceRecorder={{
@@ -281,8 +337,9 @@ describe('ChatInputArea', () => {
       />,
     );
     expect(screen.queryByText('NotAllowedError: Permission denied')).toBeNull();
-    const alert = container.querySelector('[class*="border-red"]');
-    expect(alert).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Microphone blocked. Allow it in your browser settings.',
+    );
   });
 
   it('shows voice button when recorder is supported', () => {

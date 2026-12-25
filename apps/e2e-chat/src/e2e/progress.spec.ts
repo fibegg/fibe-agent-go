@@ -103,7 +103,7 @@ test('shows live progress and adds line comments to one unsent draft', async ({
     .locator('details li')
     .getByText('npm test', { exact: true })
     .click();
-  await expect(page.getByText(/Check failed/)).toBeVisible();
+  await expect(page.getByText(/Check failed/)).toBeInViewport();
   send({ type: 'auth_status', status: 'authenticated', isProcessing: false });
   send({
     type: 'provider_usage_updated',

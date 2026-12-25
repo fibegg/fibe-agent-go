@@ -75,10 +75,10 @@ export const AVATAR_USER =
   'size-7 sm:size-8 rounded-full bg-muted flex items-center justify-center text-foreground ring-2 ring-background';
 
 export const BUBBLE_USER =
-  'rounded-[18px_18px_4px_18px] bg-user-bubble-from px-3 py-2 text-user-bubble-foreground sm:px-4 sm:py-3';
+  'rounded-[18px] [overflow-wrap:anywhere] bg-user-bubble-from px-3 py-2 text-user-bubble-foreground sm:px-4 sm:py-3';
 
 export const PROSE_MESSAGE =
-  'markdown-body prose prose-sm max-w-none min-w-0 dark:prose-invert text-sm sm:text-[14px] break-words';
+  'markdown-body prose prose-sm max-w-none min-w-0 dark:prose-invert text-[15px] leading-[1.6] [overflow-wrap:anywhere]';
 
 export const SIDEBAR_PANEL =
   'relative h-full flex flex-col flex-shrink-0 bg-card border-l border-border transition-all duration-300';

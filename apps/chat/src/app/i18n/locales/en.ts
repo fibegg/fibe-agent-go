@@ -117,6 +117,7 @@ export const en = {
   'chat.state.loggingOut': 'Logging out...',
   'chat.state.error': 'Error',
   'chat.input.authRequired': 'Authenticate to start chatting…',
+  'chat.input.welcome': 'What should we work on?',
   'chat.input.ready': 'Talk to Fibe…',
   'chat.input.working': 'Queue a message…',
   'chat.input.attachFiles': 'Attach files',

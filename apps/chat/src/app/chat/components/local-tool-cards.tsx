@@ -44,19 +44,18 @@ export function QuestionCard({
 
   return (
     <div
-      className="my-3 flex gap-2 sm:gap-3"
+      className="my-1 flex min-w-0"
       role="region"
       aria-label={t('localTools.question')}
       id={`question-card-${questionId}`}
     >
-      <div className="flex-shrink-0 flex items-start">
-        <div className="flex size-7 sm:size-8 items-center justify-center rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-400 shadow-sm shadow-amber-500/10">
-          <MessageSquare className="size-3.5 sm:size-4" aria-hidden />
+      <div className="min-w-0 flex-1 rounded-2xl border border-border bg-card px-4 py-3">
+        <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <MessageSquare className="size-4 shrink-0" aria-hidden />
+          {t('localTools.question')}
         </div>
-      </div>
-      <div className="flex-1 min-w-0">
-        <div className="rounded-2xl rounded-tl-sm border border-amber-500/30 bg-amber-500/8 px-4 py-3 shadow-sm">
-          <p className="text-sm font-medium text-amber-200 mb-2 leading-snug whitespace-pre-wrap">
+        <div>
+          <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere] mb-2 leading-snug whitespace-pre-wrap">
             {question}
           </p>
           {submitted ? (
@@ -68,7 +67,7 @@ export function QuestionCard({
             <div className="flex flex-col gap-2">
               {!!suggestions?.length && (
                 <div className="flex flex-wrap gap-1.5">
-                  {suggestions.map(reply => (
+                  {suggestions.map((reply) => (
                     <button
                       type="button"
                       key={reply}
@@ -87,7 +86,7 @@ export function QuestionCard({
               <textarea
                 ref={inputRef}
                 id={`question-input-${questionId}`}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-amber-500/40 resize-none"
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-base sm:text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring resize-none"
                 placeholder={placeholder ?? t('localTools.answerPlaceholder')}
                 rows={2}
                 value={answer}
@@ -99,7 +98,7 @@ export function QuestionCard({
                 type="button"
                 onClick={handleSubmit}
                 disabled={!answer.trim()}
-                className="self-end rounded-lg px-4 py-1.5 text-sm font-medium bg-amber-500 text-white hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-400"
+                className="self-end rounded-full px-4 py-2 text-sm font-medium bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                 aria-label={t('localTools.submitAnswer')}
               >
                 {t('common.submit')}
@@ -143,19 +142,18 @@ export function ConfirmCard({
 
   return (
     <div
-      className="my-3 flex gap-2 sm:gap-3"
+      className="my-1 flex min-w-0"
       role="region"
       aria-label={t('localTools.confirmation')}
       id={`confirm-card-${questionId}`}
     >
-      <div className="flex-shrink-0 flex items-start">
-        <div className="flex size-7 sm:size-8 items-center justify-center rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 shadow-sm shadow-rose-500/10">
-          <AlertTriangle className="size-3.5 sm:size-4" aria-hidden />
+      <div className="min-w-0 flex-1 rounded-2xl border border-border bg-card px-4 py-3">
+        <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden />
+          {t('localTools.confirmation')}
         </div>
-      </div>
-      <div className="flex-1 min-w-0">
-        <div className="rounded-2xl rounded-tl-sm border border-rose-500/30 bg-rose-500/8 px-4 py-3 shadow-sm">
-          <p className="text-sm font-medium text-rose-200 mb-3 leading-snug whitespace-pre-wrap">
+        <div>
+          <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere] mb-3 leading-snug whitespace-pre-wrap">
             {message}
           </p>
           {decided !== null ? (
@@ -164,11 +162,11 @@ export function ConfirmCard({
               {decided ? yesLabel : noLabel}
             </p>
           ) : (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => decide(true)}
-                className="rounded-lg px-4 py-1.5 text-sm font-medium bg-rose-500 text-white hover:bg-rose-400 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-rose-400"
+                className="max-w-full rounded-full px-4 py-2 text-sm font-medium [overflow-wrap:anywhere] bg-destructive text-white hover:opacity-90 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-rose-400"
                 aria-label={yesLabel}
               >
                 {yesLabel}
@@ -176,7 +174,7 @@ export function ConfirmCard({
               <button
                 type="button"
                 onClick={() => decide(false)}
-                className="rounded-lg px-4 py-1.5 text-sm font-medium border border-border bg-background text-foreground hover:bg-muted/60 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                className="max-w-full rounded-full px-4 py-2 text-sm font-medium [overflow-wrap:anywhere] border border-border bg-background text-foreground hover:bg-muted/60 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                 aria-label={noLabel}
               >
                 {noLabel}
@@ -257,7 +255,7 @@ export function NotifyToastContainer({
 
   return (
     <div
-      className="fixed bottom-24 right-4 z-50 flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]"
+      className="fixed bottom-[calc(8rem_+_var(--sab))] right-4 z-50 flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]"
       aria-label={t('common.notifications')}
     >
       {toasts.map((t) => (

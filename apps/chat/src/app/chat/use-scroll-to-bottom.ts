@@ -38,7 +38,12 @@ export function useScrollToBottom(
   const [newMessageCount, setNewMessageCount] = useState(0);
 
   const prevAtBottomRef = useRef(true);
-  const viewportSize = useRef<{ width: number; height: number } | null>(null);
+  const viewportSize = useRef<{
+    element: HTMLDivElement;
+    width: number;
+    height: number;
+    scrollHeight: number;
+  } | null>(null);
   const scrollContainerToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = scrollRef.current;
     if (!el) return;
@@ -50,15 +55,26 @@ export function useScrollToBottom(
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
-    viewportSize.current = { width: el.clientWidth, height: el.clientHeight };
+    if (!el) {
+      viewportSize.current = null;
+      return;
+    }
+    const measure = () => ({
+      element: el,
+      width: el.clientWidth,
+      height: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+    });
+    if (viewportSize.current?.element !== el) viewportSize.current = measure();
     const resize = () => {
       const previous = viewportSize.current;
-      const next = { width: el.clientWidth, height: el.clientHeight };
+      const next = measure();
       viewportSize.current = next;
       if (
         !previous ||
-        (previous.width === next.width && previous.height === next.height)
+        (previous.width === next.width &&
+          previous.height === next.height &&
+          previous.scrollHeight === next.scrollHeight)
       )
         return;
       if (userWasAtBottomRef.current || userJustSentRef.current) {
@@ -70,11 +86,13 @@ export function useScrollToBottom(
         ? undefined
         : new ResizeObserver(resize);
     observer?.observe(el);
+    // Images, tables and virtualized rows can grow after the message arrived.
+    const transcript = endRef.current?.parentElement;
+    if (transcript && transcript !== el) observer?.observe(transcript);
     window.addEventListener('resize', resize);
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', resize);
-      viewportSize.current = null;
     };
   });
   const checkAtBottom = useCallback(() => {

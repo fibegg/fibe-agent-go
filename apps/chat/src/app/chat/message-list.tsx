@@ -20,7 +20,6 @@ import {
   CornerDownRight,
   RefreshCcw,
   RotateCw,
-  User,
   Play,
   Square,
   Binoculars,
@@ -135,7 +134,7 @@ function schedulePrismHighlightForRoot(
 }
 
 const USER_MESSAGE_MARKDOWN_CLASS =
-  'chat-user-markdown-body max-w-none min-w-0 text-sm sm:text-[14px] leading-relaxed break-words text-user-bubble-foreground [&_p]:inline [&_p]:my-0 [&_ul]:my-1 [&_ol]:my-1 [&_pre]:block [&_pre]:w-full [&_pre]:min-w-0 [&_pre]:shrink-0 [&_pre]:basis-full [&_pre]:bg-background [&_pre]:text-foreground [&_pre]:border-border [&_pre_code]:text-foreground [&_pre]:mt-2';
+  'chat-user-markdown-body max-w-none min-w-0 text-[15px] leading-[1.6] break-words text-user-bubble-foreground [&_p]:inline [&_p]:my-0 [&_ul]:my-1 [&_ol]:my-1 [&_pre]:block [&_pre]:w-full [&_pre]:min-w-0 [&_pre]:shrink-0 [&_pre]:basis-full [&_pre]:bg-background [&_pre]:text-foreground [&_pre]:border-border [&_pre_code]:text-foreground [&_pre]:mt-2';
 
 const COPY_SUCCESS_FEEDBACK_MS = 2000;
 
@@ -527,21 +526,11 @@ const MessageRow = memo(
         data-conversation-id={conversationId}
         className={`scroll-mt-24 flex rounded-2xl transition-[background-color,box-shadow] duration-300 ${isUser ? 'flex-row-reverse sm:gap-3 md:gap-4' : ''} ${isFocused ? 'bg-muted ring-2 ring-ring' : ''}`}
       >
-        {isUser && (
+        {isUser && userAvatarUrl && (
           <div className="hidden shrink-0 sm:block">
-            {userAvatarUrl ? (
-              <div className={`${AVATAR_USER} overflow-hidden`}>
-                <img
-                  src={userAvatarUrl}
-                  alt=""
-                  className="size-full object-cover"
-                />
-              </div>
-            ) : (
-              <div className={AVATAR_USER}>
-                <User className="size-3.5 sm:size-4" />
-              </div>
-            )}
+            <div className={`${AVATAR_USER} overflow-hidden`}>
+              <img src={userAvatarUrl} alt="" className="size-full object-cover" />
+            </div>
           </div>
         )}
         <div
@@ -582,7 +571,7 @@ const MessageRow = memo(
                   <div className="flex flex-wrap gap-2 mt-2">
                     {msg.attachmentFilenames.map(filename => {
                       const name = msg.attachments?.find(a => a.storedFilename === filename)?.originalFilename ?? filename;
-                      return <a key={filename} href={getUploadSrc(filename, conversationId)} download={name} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-sm">
+                      return <a key={filename} href={getUploadSrc(filename, conversationId)} download={name} className="inline-flex max-w-full items-center gap-1 rounded border px-2 py-1 text-sm [overflow-wrap:anywhere]">
                         <FileIcon pathOrName={name} className="size-4" />{name}
                       </a>;
                     })}
@@ -695,7 +684,7 @@ const MessageRow = memo(
                     )}
                   </div>
                   <p
-                    className="text-xs text-muted-foreground flex items-center gap-1 shrink-0 leading-none opacity-70"
+                    className="text-xs text-muted-foreground flex items-center gap-1 min-w-0 [overflow-wrap:anywhere]"
                     title={
                       msg.model
                         ? t('message.processedBy', { model: msg.model })
@@ -783,7 +772,7 @@ export const MessageList = forwardRef<
   const maxWidthClass = bothSidebarsCollapsed ? FULL_WIDTH : DEFAULT_MAX_WIDTH;
 
   // TanStack Virtual rerenders on resize, keeping this value current.
-  const containerWidthPx = scrollRef?.current?.clientWidth ?? 640;
+  const containerWidthPx = Math.min(760, scrollRef?.current?.firstElementChild?.clientWidth || 640);
 
   const localTts = useLocalTts();
   const [fontsVersion, setFontsVersion] = useState(0);
@@ -962,17 +951,16 @@ export const MessageList = forwardRef<
     const id = requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         if (cancelled || !scrollRef.current) return;
-        virtualizer.scrollToIndex(messages.length - 1, {
-          align: 'end',
-          behavior: 'auto',
-        });
+        // The last virtual row can be followed by a tool summary or streamed reply.
+        // Pin to the end of the actual transcript, without panning the parent frame.
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       });
     });
     return () => {
       cancelled = true;
       cancelAnimationFrame(id);
     };
-  }, [scrollRef, messages.length, virtualizer]);
+  }, [scrollRef, messages.length]);
 
   const listContent =
     scrollRef && virtualItems ? (

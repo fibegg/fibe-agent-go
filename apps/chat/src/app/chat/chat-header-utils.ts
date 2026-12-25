@@ -12,6 +12,7 @@ export type FloatingPanelRect = {
 export function computeFloatingPanelRect(
   anchor: HTMLElement,
   widthPx: number,
+  placement: 'above' | 'below' = 'below',
 ): FloatingPanelRect {
   const rect = anchor.getBoundingClientRect();
   const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
@@ -22,6 +23,11 @@ export function computeFloatingPanelRect(
     Math.max(gutter, rect.left),
     Math.max(gutter, viewportWidth - width - gutter),
   );
+  if (placement === 'above') {
+    // Position the lower edge so a short menu stays anchored to the composer.
+    const top = Math.max(gutter, Math.min(rect.top, viewportHeight) - gutter);
+    return { top, left, width, maxHeight: Math.max(0, top - gutter) };
+  }
   const top = Math.min(
     rect.bottom + 8,
     Math.max(gutter, viewportHeight - gutter - 180),

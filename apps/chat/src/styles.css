@@ -66,9 +66,9 @@
     --chart-3: #0f9f8d;
     --chart-4: #3c9f42;
     --chart-5: #c85134;
-    --user-bubble-from: #18181b;
-    --user-bubble-to: #18181b;
-    --user-bubble-foreground: #fafafa;
+    --user-bubble-from: var(--secondary);
+    --user-bubble-to: var(--secondary);
+    --user-bubble-foreground: var(--foreground);
     --radius: 0.5rem;
     --radius-xl: 0.5rem;
     --radius-lg: 0.5rem;
@@ -139,9 +139,9 @@
     --chart-3: #56d8c0;
     --chart-4: #7fec9f;
     --chart-5: #e26a44;
-    --user-bubble-from: #fafafa;
-    --user-bubble-to: #fafafa;
-    --user-bubble-foreground: #09090b;
+    --user-bubble-from: var(--secondary);
+    --user-bubble-to: var(--secondary);
+    --user-bubble-foreground: var(--foreground);
     --scrollbar-track: transparent;
     --scrollbar-thumb: #3f3f46;
     --scrollbar-thumb-hover: #a1a1aa;
@@ -656,6 +656,28 @@ body {
   overflow: hidden;
   min-height: 0;
   background-color: var(--background);
+}
+
+/* Let a fresh conversation settle into the center on larger displays.
+   Keep the editor at the bottom on phones and in short keyboard viewports. */
+.chat-welcome {
+  margin-bottom: clamp(1.5rem, 27dvh, 18rem);
+}
+
+@media (min-width: 640px) and (min-height: 640px) {
+  .chat-welcome {
+    margin-bottom: 1.5rem;
+  }
+
+  .chat-welcome + div {
+    margin-bottom: clamp(8rem, 36dvh, 28rem);
+  }
+}
+
+@media (max-height: 540px) {
+  .chat-welcome {
+    display: none;
+  }
 }
 
 .chat-messages-scroll {

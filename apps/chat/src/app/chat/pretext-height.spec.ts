@@ -10,7 +10,7 @@ import {
 } from './pretext-height';
 import { clearCache, prepare } from '@chenglou/pretext';
 
-/** Mocks Canvas-free layout as an 8 px monospace font with 22 px lines. */
+/** Mocks Canvas-free layout as an 8 px monospace font with 24 px lines. */
 vi.mock('@chenglou/pretext', () => ({
   prepare: vi.fn((text: string) => ({ text })),
   clearCache: vi.fn(),
@@ -35,7 +35,7 @@ const MIN_BUBBLE_WIDTH = 130;
 const BUBBLE_H_PAD = 32;
 
 const CHAR_W = 8;
-const LINE_H = 22;
+const LINE_H = 24;
 function mockLineCount(chars: number, width: number) {
   return Math.max(
     1,
@@ -90,9 +90,9 @@ describe('pretext-height', () => {
 
     it('custom lineHeightPx scales wrapped text height', () => {
       const text = 'A'.repeat(200);
-      const h22 = estimateMessageHeight(text, W);
+      const h24 = estimateMessageHeight(text, W);
       const h30 = estimateMessageHeight(text, W, { lineHeightPx: 30 });
-      expect(h30).toBeGreaterThan(h22);
+      expect(h30).toBeGreaterThan(h24);
     });
 
     it('returns the same value on repeated calls (cache hit)', () => {
@@ -259,7 +259,7 @@ describe('pretext-height', () => {
 
     it('uses Instrument Sans Variable and Inter Variable as BODY_FONT', () => {
       expect(BODY_FONT).toBe(
-        '14px "Instrument Sans Variable", "Inter Variable", system-ui, sans-serif',
+        '15px "Instrument Sans Variable", "Inter Variable", system-ui, sans-serif',
       );
       estimateMessageHeight('Привіт', W);
       expect(prepare).toHaveBeenCalledWith('Привіт', BODY_FONT);

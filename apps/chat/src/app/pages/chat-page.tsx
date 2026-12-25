@@ -83,6 +83,7 @@ import { ChatHeader } from '../chat/chat-header';
 import { ChatErrorBanner } from '../chat/chat-error-banner';
 import { TurnProgressRow } from '../chat/turn-progress-row';
 import { ChatInputArea } from '../chat/chat-input-area';
+import { ProviderModelMenu } from '../chat/chat-header-menus';
 import { DragDropOverlay } from '../chat/drag-drop-overlay';
 import { MODAL_OVERLAY_DARK, MOBILE_SHEET_PANEL } from '../ui-classes';
 import { useTerminalPanel } from '../terminal/use-terminal-panel';
@@ -1272,6 +1273,19 @@ export function ChatPage() {
   const { statusClass, showModelSelector, showAuthModal, authModalForModal } =
     useChatAuthUI(state, authModal);
   const chatModelLocked = runtimeModelLock ?? isChatModelLocked();
+  const showComposer = !viewingFile && !servicePreviewOpen &&
+    !activeConversationReadonly && operation?.id !== activeConversationId;
+  const modelControls = {
+    currentEffort,
+    onEffortSelect: handleEffortSelect,
+    showModelSelector,
+    modelOptions,
+    onModelSelect: handleModelSelect,
+    onModelInputChange: handleModelInputChange,
+    modelLocked: chatModelLocked,
+    onRefreshModels: refreshModelOptions,
+    refreshingModels,
+  };
 
   const openSettings = useCallback(() => {
     if (isMobile) {
@@ -1490,7 +1504,7 @@ export function ChatPage() {
               isMobile={isMobile}
               agentProvider={agentProvider}
               agentProviderLabel={agentProviderLabel}
-              currentModel={currentModel}
+              currentModel={showComposer ? undefined : currentModel}
               state={state}
               agentMode={agentMode}
               errorMessage={errorMessage}
@@ -1522,15 +1536,7 @@ export function ChatPage() {
               previewOpen={servicePreviewOpen}
               previewAvailable
               cliOpen={cliOpen}
-              currentEffort={currentEffort}
-              onEffortSelect={handleEffortSelect}
-              showModelSelector={showModelSelector}
-              modelOptions={modelOptions}
-              onModelSelect={handleModelSelect}
-              onModelInputChange={handleModelInputChange}
-              modelLocked={chatModelLocked}
-              onRefreshModels={refreshModelOptions}
-              refreshingModels={refreshingModels}
+              {...(!showComposer && modelControls)}
               tonyStarkMode={tonyStarkMode}
               onToggleTonyStarkMode={handleToggleTonyStarkMode}
               onResetConversation={
@@ -1562,7 +1568,9 @@ export function ChatPage() {
               onRetry={handleRetryFromError}
               onDismiss={dismissError}
             />
-            {agentIsStreaming && progressRow}
+            {agentIsStreaming && progressRow && (
+              <div className="shrink-0 px-3 sm:px-4 md:px-6">{progressRow}</div>
+            )}
           </>
         )}
         <div className="relative flex-1 min-h-0 flex flex-col min-w-0">
@@ -1570,9 +1578,9 @@ export function ChatPage() {
             <div
               ref={scroll.scrollRef}
               onScroll={scroll.onScroll}
-              className="chat-messages-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-4 md:px-6 py-4 sm:py-6 md:py-8 pb-24 sm:pb-28"
+              className="chat-messages-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-4 md:px-6 py-4 sm:pt-6 md:pt-8"
             >
-              <div className="min-w-0">
+              <div className="mx-auto min-w-0 max-w-[760px]">
                 <MessageList
                   ref={messageListRef}
                   messages={filteredMessages}
@@ -1592,54 +1600,15 @@ export function ChatPage() {
               </div>
             </div>
           )}
-          {/* Local MCP tool cards: rendered below message list, above input */}
-          {!servicePreviewOpen && localToolItems.length > 0 && (
-            <div className="max-h-[50dvh] shrink-0 overflow-y-auto px-3 sm:px-4 md:px-6 flex flex-col gap-1">
-              {localToolItems.map((item) => {
-                if (item.kind === 'ask') {
-                  if (item.questions?.length) return (
-                    <QuestionForm key={item.questionId} questions={item.questions} id={item.questionId}
-                      onAnswer={answers => send({
-                        action: WS_ACTION.ANSWER_USER_QUESTION, questionId: item.questionId, promptId: item.questionId,
-                        ...(answers ? { answers } : { skipped: true }),
-                      })} />
-                  );
-                  return (
-                    <QuestionCard
-                      key={item.questionId}
-                      questionId={item.questionId}
-                      question={item.question}
-                      placeholder={item.placeholder}
-                      suggestions={item.suggestions}
-                      onAnswer={handleAnswerQuestion}
-                    />
-                  );
-                }
-                if (item.kind === 'confirm') {
-                  return (
-                    <ConfirmCard
-                      key={item.questionId}
-                      questionId={item.questionId}
-                      message={item.message}
-                      confirmLabel={item.confirmLabel}
-                      cancelLabel={item.cancelLabel}
-                      onConfirm={handleConfirmQuestion}
-                    />
-                  );
-                }
-                return null;
-              })}
-            </div>
-          )}
           {!servicePreviewOpen && !scroll.isAtBottom && (
             <button
               type="button"
               onClick={() => scroll.scrollToBottom('smooth')}
-              className="absolute bottom-4 right-4 sm:right-6 md:right-8 z-10 flex items-center gap-1.5 px-3 py-2 rounded-full bg-card border border-border shadow-lg text-sm font-medium text-foreground hover:bg-primary hover:text-primary-foreground hover:border-primary focus:outline-none focus:ring-2 focus:ring-primary/40 focus:ring-offset-2 focus:ring-offset-background transition-colors"
+              className="absolute bottom-2 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-3 py-2 rounded-full bg-card border border-border shadow-lg text-sm font-medium text-foreground hover:bg-primary hover:text-primary-foreground hover:border-primary focus:outline-none focus:ring-2 focus:ring-primary/40 focus:ring-offset-2 focus:ring-offset-background transition-colors"
               aria-label={t('header.jumpLatest')}
             >
               <ChevronDown className="size-4 shrink-0" aria-hidden />
-              <span>{t('header.latest')}</span>
+              <span className="sr-only">{t('header.latest')}</span>
               {scroll.newMessageCount > 0 && (
                 <span className="ml-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-white animate-pulse">
                   {scroll.newMessageCount > 99 ? '99+' : scroll.newMessageCount}
@@ -1648,6 +1617,45 @@ export function ChatPage() {
             </button>
           )}
         </div>
+        {/* Local MCP tool cards: rendered below message list, above input */}
+        {!servicePreviewOpen && localToolItems.length > 0 && (
+          <div className="mx-auto w-full max-w-[808px] max-h-[min(45dvh,50%)] shrink-0 overflow-y-auto overscroll-contain px-3 sm:px-4 md:px-6 flex flex-col gap-1">
+            {localToolItems.map((item) => {
+              if (item.kind === 'ask') {
+                if (item.questions?.length) return (
+                  <QuestionForm key={item.questionId} questions={item.questions} id={item.questionId}
+                    onAnswer={answers => send({
+                      action: WS_ACTION.ANSWER_USER_QUESTION, questionId: item.questionId, promptId: item.questionId,
+                      ...(answers ? { answers } : { skipped: true }),
+                    })} />
+                );
+                return (
+                  <QuestionCard
+                    key={item.questionId}
+                    questionId={item.questionId}
+                    question={item.question}
+                    placeholder={item.placeholder}
+                    suggestions={item.suggestions}
+                    onAnswer={handleAnswerQuestion}
+                  />
+                );
+              }
+              if (item.kind === 'confirm') {
+                return (
+                  <ConfirmCard
+                    key={item.questionId}
+                    questionId={item.questionId}
+                    message={item.message}
+                    confirmLabel={item.confirmLabel}
+                    cancelLabel={item.cancelLabel}
+                    onConfirm={handleConfirmQuestion}
+                  />
+                );
+              }
+              return null;
+            })}
+          </div>
+        )}
         {viewingFile && (
           <Suspense
             fallback={
@@ -1709,9 +1717,30 @@ export function ChatPage() {
           {t(operation.action === 'fork' ? 'session.forking' : 'session.compacting')}
         </p>
       )}
-      {!viewingFile && !servicePreviewOpen && !activeConversationReadonly && operation?.id !== activeConversationId && (
+      {showComposer && (
         <ChatInputArea
           state={state}
+          emptyThread={messagesLoaded && !messagesLoadError && !messages.length &&
+            !queuedMessages.length && !localToolItems.length && !searchQuery &&
+            !agentIsStreaming && !progressRow && state === CHAT_STATES.AUTHENTICATED}
+          modelMenu={
+            <ProviderModelMenu
+              {...modelControls}
+              currentModel={currentModel}
+              placement="above"
+              panelLabel={t('header.changeModelEffort')}
+              triggerClassName="inline-flex min-w-0 max-w-[min(55%,calc(100%_-_148px))] items-center gap-1.5 px-2 h-11 sm:h-9 text-[13px]"
+            >
+              <span
+                className="min-w-0 truncate font-medium"
+                title={currentModel ? t('header.modelTitle', { model: currentModel }) : undefined}
+              >
+                {currentModel?.trim() || t('modelSelector.default')}
+              </span>
+              <span className="shrink-0 capitalize text-muted-foreground">{t(`effort.${currentEffort}`)}</span>
+              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            </ProviderModelMenu>
+          }
           inputValue={inputValue}
           onInputChange={(v, c) => setInputState({ value: v, cursor: c })}
           onCursorChange={(c) =>

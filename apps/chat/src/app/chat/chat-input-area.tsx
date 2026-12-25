@@ -3,8 +3,8 @@ import {
   CornerDownRight,
   MicOff,
   Mic,
-  Paperclip,
-  Send,
+  Plus,
+  ArrowUp,
   Square,
   X,
 } from 'lucide-react';
@@ -22,6 +22,8 @@ const ACCEPT_FILES =
 export interface ChatInputAreaProps {
   state: string;
   inputValue: string;
+  modelMenu?: React.ReactNode;
+  emptyThread?: boolean;
   onInputChange: (value: string, cursor: number) => void;
   onCursorChange: (cursor: number) => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
@@ -62,6 +64,8 @@ export interface ChatInputAreaProps {
 export function ChatInputArea({
   state,
   inputValue,
+  modelMenu,
+  emptyThread,
   onInputChange,
   onCursorChange,
   onKeyDown,
@@ -126,27 +130,39 @@ export function ChatInputArea({
 
   return (
     <div
-      className="shrink-0 p-3 sm:p-4 md:p-6 border-t border-border bg-[var(--pwa-safe-area-bg)]"
+      className="shrink-0 px-3 pt-2 sm:px-4 md:px-6 bg-[var(--pwa-safe-area-bg)]"
       style={{
         paddingBottom: 'max(0.75rem, var(--sab))',
       }}
     >
-      <div className="flex flex-col gap-2">
+      {emptyThread &&
+        !activeError &&
+        !pendingImages.length &&
+        !pendingVoice &&
+        !pendingAttachments.length && (
+          <h2 className="chat-welcome text-center text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+            {t('chat.input.welcome')}
+          </h2>
+        )}
+      <div
+        className="relative mx-auto flex w-full max-w-[760px] flex-col gap-1 rounded-[22px] border border-border bg-card p-1.5 shadow-sm transition-colors focus-within:border-ring sm:p-2"
+        data-working={isWorking ? 'true' : undefined}
+      >
         {(pendingImages.length > 0 ||
           pendingVoice ||
           pendingAttachments.length > 0) && (
-          <div className="flex flex-wrap gap-2 items-center">
+          <div className="flex min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain px-2 py-2">
             {pendingVoice && (
-              <div className="relative flex items-center gap-2 px-3 py-2 rounded-xl border border-border/50 bg-card">
+              <div className="relative flex shrink-0 items-center gap-2 px-3 py-1 rounded-xl border border-border bg-muted">
                 <audio
                   src={pendingVoice}
                   controls
-                  className="max-h-10 min-w-[160px]"
+                  className="max-h-10 w-full min-w-[160px]"
                 />
                 <button
                   type="button"
                   onClick={onRemovePendingVoice}
-                  className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-destructive text-white flex items-center justify-center hover:opacity-90"
+                  className="absolute -top-1.5 -right-1.5 size-7 sm:size-6 rounded-full border border-border bg-card text-foreground flex items-center justify-center hover:bg-muted shadow-sm"
                   aria-label={t('chat.input.removeVoice')}
                 >
                   <X className="size-3" aria-hidden />
@@ -154,17 +170,18 @@ export function ChatInputArea({
               </div>
             )}
             {pendingImages.map((img, i) => (
-              <div key={`img-${i}`} className="relative inline-block">
+              <div key={`img-${i}`} className="relative inline-block shrink-0">
                 <img
                   src={img.url}
-                  alt=""
-                  className="w-16 h-16 object-cover rounded-xl border border-border/50"
+                  alt={img.filename}
+                  className="size-14 object-cover rounded-xl border border-border"
                 />
                 <button
                   type="button"
                   onClick={() => onRemovePendingImage(i)}
-                  className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-destructive text-white flex items-center justify-center hover:opacity-90"
+                  className="absolute -top-1.5 -right-1.5 size-7 sm:size-6 rounded-full border border-border bg-card text-foreground flex items-center justify-center hover:bg-muted shadow-sm"
                   aria-label={t('chat.input.removeImage')}
+                  aria-description={img.filename}
                 >
                   <X className="size-3" aria-hidden />
                 </button>
@@ -173,7 +190,7 @@ export function ChatInputArea({
             {pendingAttachments.map((a, i) => (
               <div
                 key={`att-${i}`}
-                className="relative flex items-center gap-2 pl-2 pr-1 py-1.5 min-h-9 rounded-xl border border-border/50 bg-card max-w-[180px]"
+                className="relative flex shrink-0 items-center gap-2 pl-3 pr-1.5 py-1.5 min-h-12 rounded-xl border border-border bg-muted max-w-[min(85%,240px)]"
               >
                 <FileIcon
                   pathOrName={a.name}
@@ -189,8 +206,9 @@ export function ChatInputArea({
                 <button
                   type="button"
                   onClick={() => onRemovePendingAttachment(i)}
-                  className="shrink-0 size-5 rounded-full bg-destructive text-white flex items-center justify-center hover:opacity-90"
+                  className="shrink-0 size-8 sm:size-7 rounded-full text-muted-foreground flex items-center justify-center hover:bg-background hover:text-foreground"
                   aria-label={t('chat.input.removeAttachment')}
+                  aria-description={a.name}
                 >
                   <X className="size-3" aria-hidden />
                 </button>
@@ -199,13 +217,18 @@ export function ChatInputArea({
           </div>
         )}
         {activeError && (
-          <div className="flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-500/8 px-3 py-2 text-sm text-red-400 animate-modal-enter">
+          <div
+            role="alert"
+            className="flex max-h-[18dvh] overflow-y-auto items-start gap-2 rounded-xl border border-destructive/25 bg-destructive/5 px-3 py-2 text-sm text-foreground"
+          >
             {isMicDenied ? (
               <MicOff className="size-4 shrink-0 mt-0.5" aria-hidden />
             ) : (
               <AlertCircle className="size-4 shrink-0 mt-0.5" aria-hidden />
             )}
-            <span className="flex-1">{activeError}</span>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+              {activeError}
+            </span>
             {voiceErrorMsg && (
               <button
                 type="button"
@@ -219,78 +242,74 @@ export function ChatInputArea({
           </div>
         )}
         <div
-          className={`overflow-hidden rounded-2xl border bg-card shadow-xl shadow-primary/[0.04] transition-[border-color,box-shadow] duration-300 focus-within:shadow-primary/[0.08] ${
-            isWorking ? 'border-primary/30' : 'border-border/60'
-          }`}
-          data-working={isWorking ? 'true' : undefined}
+          className="relative min-w-0 px-2.5"
+          title={
+            state === CHAT_STATES.AUTHENTICATED
+              ? t('chat.input.typeAt')
+              : undefined
+          }
         >
-          <div className="flex items-end gap-1.5 p-2 sm:gap-2 sm:p-3">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={ACCEPT_FILES}
-              multiple
-              className="hidden"
-              onChange={onFileChange}
-            />
-            {!isWorking && (
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={!canAttach}
-                className="size-8 sm:size-9 rounded-xl flex items-center justify-center text-primary hover:text-primary hover:bg-primary/10 transition-colors shrink-0 disabled:opacity-50"
-                title={t('chat.input.attachFiles')}
-                aria-label={t('chat.input.attachFiles')}
-              >
-                <Paperclip className="size-3.5 sm:size-4" />
-              </button>
-            )}
-            <div
-              className={`relative flex-1 min-w-0 ${isWorking ? 'pl-1' : ''}`}
-              title={
-                state === CHAT_STATES.AUTHENTICATED
-                  ? t('chat.input.typeAt')
-                  : undefined
-              }
-            >
-              <MentionInput
-                inputRef={chatInputRef}
-                id="chat-input"
-                value={inputValue}
-                onChange={(v) => onInputChange(v, v.length)}
-                onValueAndCursor={onInputChange}
-                onCursorChange={onCursorChange}
-                placeholder={placeholder}
-                disabled={!canType}
-                onKeyDown={onKeyDown}
-                onPaste={onPaste}
-                className={`w-full bg-transparent ${voiceRecorder.isRecording ? 'opacity-0' : ''}`}
-              />
-              {voiceRecorder.isRecording && (
-                <div className="absolute inset-0 z-10 flex items-center px-3 overflow-hidden pointer-events-none">
-                  <span className="text-sm text-foreground/80 break-words line-clamp-1 italic">
-                    {voiceRecorder.liveText || t('chat.input.listening')}
-                  </span>
-                </div>
-              )}
-              <FileMentionDropdown
-                open={mentionOpen}
-                query={atMentionQuery}
-                entries={playgroundEntries}
-                anchorRef={chatInputRef}
-                onSelect={onMentionSelect}
-                onClose={onMentionClose}
-              />
+          <MentionInput
+            inputRef={chatInputRef}
+            id="chat-input"
+            value={inputValue}
+            onChange={(v) => onInputChange(v, v.length)}
+            onValueAndCursor={onInputChange}
+            onCursorChange={onCursorChange}
+            placeholder={placeholder}
+            disabled={!canType}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            className={`w-full bg-transparent ${voiceRecorder.isRecording ? 'opacity-0' : ''}`}
+          />
+          {voiceRecorder.isRecording && (
+            <div className="absolute inset-0 z-10 flex items-center px-3 overflow-hidden pointer-events-none">
+              <span className="text-sm text-foreground/80 break-words line-clamp-1 italic">
+                {voiceRecorder.liveText || t('chat.input.listening')}
+              </span>
             </div>
+          )}
+        </div>
+        <FileMentionDropdown
+          open={mentionOpen}
+          query={atMentionQuery}
+          entries={playgroundEntries}
+          anchorRef={chatInputRef}
+          onSelect={onMentionSelect}
+          onClose={onMentionClose}
+        />
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={ACCEPT_FILES}
+            multiple
+            className="hidden"
+            onChange={onFileChange}
+          />
+          {!isWorking && (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={!canAttach}
+              className="size-11 sm:size-9 rounded-full flex items-center justify-center text-foreground hover:bg-muted transition-colors shrink-0 disabled:opacity-50"
+              title={t('chat.input.attachFiles')}
+              aria-label={t('chat.input.attachFiles')}
+            >
+              <Plus className="size-5" aria-hidden />
+            </button>
+          )}
+          {canType && modelMenu}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {voiceRecorder.isSupported && !isWorking && (
               <button
                 type="button"
                 onClick={onVoiceToggle}
                 disabled={!isReady}
-                className={`rounded-xl flex items-center justify-center transition-colors shrink-0 ${
+                className={`rounded-full flex items-center justify-center transition-colors shrink-0 ${
                   voiceRecorder.isRecording
-                    ? 'min-w-8 sm:min-w-9 h-8 sm:h-9 px-1.5 bg-destructive/90 hover:bg-destructive text-white'
-                    : 'size-8 sm:size-9 text-primary hover:text-primary hover:bg-primary/10'
+                    ? 'min-w-11 sm:min-w-9 h-11 sm:h-9 px-1.5 bg-destructive/90 hover:bg-destructive text-white'
+                    : 'size-11 sm:size-9 text-muted-foreground hover:bg-muted hover:text-foreground'
                 }`}
                 title={
                   voiceRecorder.isRecording
@@ -329,11 +348,11 @@ export function ChatInputArea({
                         onSend();
                         onRequestInputFocus();
                       }}
-                      className="h-8 sm:h-9 rounded-xl flex items-center justify-center gap-1.5 bg-primary px-2.5 text-primary-foreground transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97]"
+                      className="h-11 sm:h-9 rounded-full flex items-center justify-center gap-1.5 bg-primary px-2.5 text-primary-foreground hover:opacity-90"
                       aria-label={t('chat.input.queueMessage')}
                       title={t('chat.input.queueMessageTitle')}
                     >
-                      <Send className="size-3.5 sm:size-4" />
+                      <ArrowUp className="size-5" aria-hidden />
                       <span className="hidden sm:inline text-xs font-medium">
                         {t('chat.input.queueShort')}
                       </span>
@@ -345,7 +364,7 @@ export function ChatInputArea({
                         onSteer?.();
                         onRequestInputFocus();
                       }}
-                      className="h-8 sm:h-9 rounded-xl flex items-center justify-center gap-1.5 bg-muted px-2.5 text-foreground transition-colors hover:bg-muted/70"
+                      className="h-11 sm:h-9 rounded-full flex items-center justify-center gap-1.5 bg-muted px-2.5 text-foreground transition-colors hover:bg-muted/70"
                       aria-label={t(
                         steerIsLive
                           ? 'chat.input.steerMessage'
@@ -371,7 +390,7 @@ export function ChatInputArea({
                 <button
                   type="button"
                   onClick={onInterrupt}
-                  className="size-8 sm:size-9 rounded-xl flex items-center justify-center border border-border/80 text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+                  className="size-11 sm:size-9 rounded-full flex items-center justify-center bg-foreground text-background transition-colors hover:opacity-85"
                   title={t('chat.input.stop')}
                   aria-label={t('chat.input.stop')}
                 >
@@ -387,10 +406,10 @@ export function ChatInputArea({
                   onRequestInputFocus();
                 }}
                 disabled={!isReady}
-                className="size-8 sm:size-9 rounded-xl flex items-center justify-center bg-primary text-primary-foreground disabled:opacity-50 transition-all duration-200 hover:scale-[1.05] active:scale-[0.95]"
+                className="size-11 sm:size-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground disabled:opacity-50 transition-colors hover:opacity-90"
                 aria-label={t('chat.input.send')}
               >
-                <Send className="size-3.5 sm:size-4" />
+                <ArrowUp className="size-5" aria-hidden />
               </button>
             )}
           </div>

@@ -307,11 +307,8 @@ vi.mock('../chat/chat-settings-modal', () => ({
 }));
 
 vi.mock('../chat/chat-header', () => ({
-  ChatHeader: (props: { agentProviderLabel: string; modelLocked: boolean }) => (
-    <header
-      data-testid="chat-header"
-      data-model-locked={String(props.modelLocked)}
-    >
+  ChatHeader: (props: { agentProviderLabel: string }) => (
+    <header data-testid="chat-header">
       {props.agentProviderLabel}
     </header>
   ),
@@ -321,12 +318,20 @@ vi.mock('../chat/chat-error-banner', () => ({
   ChatErrorBanner: () => null,
 }));
 
+vi.mock('../chat/chat-header-menus', () => ({
+  ProviderModelMenu: ({ modelLocked }: { modelLocked?: boolean }) => (
+    <button data-testid="composer-model" data-model-locked={String(modelLocked)} />
+  ),
+}));
+
 vi.mock('../chat/chat-input-area', () => ({
-  ChatInputArea: (props: { workingElapsedMs?: number }) => (
+  ChatInputArea: (props: { workingElapsedMs?: number; modelMenu?: React.ReactNode }) => (
     <div
       data-testid="chat-input-area"
       data-working-elapsed-ms={String(props.workingElapsedMs ?? 0)}
-    />
+    >
+      {props.modelMenu}
+    </div>
   ),
 }));
 
@@ -511,7 +516,7 @@ describe('ChatPage', () => {
         render(<ChatPage />, { wrapper });
         const header = screen.getByTestId('chat-header');
         await waitFor(() => expect(header.textContent).toBe('Codex'));
-        expect(header.getAttribute('data-model-locked')).toBe(String(expected));
+        expect(screen.getByTestId('composer-model').getAttribute('data-model-locked')).toBe(String(expected));
       },
     );
   });

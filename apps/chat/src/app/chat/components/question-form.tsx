@@ -29,7 +29,7 @@ export function QuestionForm({
     <form
       id={'question-card-' + id}
       aria-label={t('localTools.question')}
-      className="my-2 space-y-3 rounded-xl border border-border bg-card p-3 text-sm"
+      className="my-1 space-y-3 rounded-2xl border border-border bg-card p-3 text-sm"
       onSubmit={(event) => {
         event.preventDefault();
         if (answers.every((row) => row.length)) send(answers);
@@ -108,7 +108,7 @@ export function QuestionForm({
           )}
         </fieldset>
       ))}
-      <div className="flex items-center justify-end gap-3">
+      <div className="flex flex-wrap items-center justify-end gap-3">
         <button
           type="button"
           className="text-muted-foreground"
@@ -118,7 +118,7 @@ export function QuestionForm({
           {t('form.skip')}
         </button>
         <button
-          className="rounded-lg bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50"
+          className="rounded-full bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50"
           disabled={sent || answers.some((row) => !row.length)}
         >
           {t('localTools.submitAnswer')}
