@@ -1,3 +1,4 @@
+import { isParentMessage } from './parent-message';
 import { getThemeSource } from './embed-config';
 
 const STORAGE_KEY = 'chat-theme';
@@ -80,6 +81,7 @@ function initFrameThemeListener(): void {
   if (typeof window === 'undefined' || window === window.parent) return;
   if (getThemeSource() !== 'frame') return;
   window.addEventListener('message', (event: MessageEvent) => {
+    if (!isParentMessage(event)) return;
     if (!isSetThemeMessage(event.data)) return;
     setStoredTheme(event.data.theme);
   });

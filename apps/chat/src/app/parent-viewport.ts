@@ -1,3 +1,5 @@
+import { isParentMessage } from './parent-message';
+
 export interface ParentViewportMessage {
   type: 'viewport';
   height: number;
@@ -148,7 +150,7 @@ export function initParentViewport(): void {
   requestViewport();
 
   window.addEventListener('message', (event: MessageEvent) => {
-    if (event.source !== window.parent) return;
+    if (!isParentMessage(event)) return;
     if (!isParentViewportMessage(event.data)) return;
     applyParentViewport(event.data);
   });

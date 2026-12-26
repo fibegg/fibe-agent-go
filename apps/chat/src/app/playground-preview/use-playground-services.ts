@@ -1,3 +1,4 @@
+import { isParentMessage } from '../parent-message';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_PATHS } from '@shared/api-paths';
 import { apiRequest } from '../api-url';
@@ -51,7 +52,7 @@ export function usePlaygroundServices(selectedPlayground?: string | null) {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (window.parent === window || event.source !== window.parent) return;
+      if (!isParentMessage(event)) return;
       const data = event.data as ParentPreviewMessage | undefined;
       if (!data || data.type !== 'fibe_preview_services') return;
 

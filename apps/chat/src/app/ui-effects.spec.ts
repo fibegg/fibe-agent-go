@@ -1,3 +1,4 @@
+import { frameMessage } from './frame-message-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const STORAGE_KEY = 'chat-ui-effects-enabled';
@@ -48,9 +49,10 @@ describe('ui effects preference', () => {
     const { initUiEffects } = await import('./ui-effects');
 
     initUiEffects();
-    window.dispatchEvent(new MessageEvent('message', {
-      data: { action: 'set_ui_effects', enabled: false },
-    }));
+    const data = { action: 'set_ui_effects', enabled: false };
+    window.dispatchEvent(frameMessage(data, window));
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    window.dispatchEvent(frameMessage(data));
 
     expect(localStorage.getItem(STORAGE_KEY)).toBe('false');
     expect(document.documentElement.dataset.uiEffects).toBe('reduced');

@@ -1,3 +1,4 @@
+import { frameMessage } from '../frame-message-fixture';
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
@@ -684,18 +685,18 @@ describe('ChatPage', () => {
       refresh: vi.fn(),
     });
 
+    vi.stubGlobal('parent', { postMessage: vi.fn() });
     render(<ChatPage />, { wrapper });
 
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: {
-          type: 'fibe_focus_message_by_timestamp',
-          messageId: 'runtime-message-1',
-          timestamp: '2026-05-17T12:00:00.000Z',
-          conversationId: 'thread-1',
-        },
-      }),
-    );
+    const data = {
+      type: 'fibe_focus_message_by_timestamp',
+      messageId: 'runtime-message-1',
+      timestamp: '2026-05-17T12:00:00.000Z',
+      conversationId: 'thread-1',
+    };
+    await act(async () => { window.dispatchEvent(frameMessage(data, window)); });
+    expect(mockScrollToMessage).not.toHaveBeenCalled();
+    window.dispatchEvent(frameMessage(data));
 
     await waitFor(() => {
       expect(mockScrollToMessage).toHaveBeenCalledWith({

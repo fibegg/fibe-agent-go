@@ -1,3 +1,5 @@
+import { isParentMessage } from './parent-message';
+
 export const UI_EFFECTS_STORAGE_KEY = 'chat-ui-effects-enabled';
 export const UI_EFFECTS_CHANGED_EVENT = 'fibe:ui-effects-changed';
 
@@ -59,6 +61,7 @@ function initFrameUiEffectsListener(): void {
   frameListenerInitialized = true;
 
   window.addEventListener('message', (event: MessageEvent) => {
+    if (!isParentMessage(event)) return;
     if (!isSetUiEffectsMessage(event.data)) return;
     setUiEffectsEnabled(event.data.enabled);
   });

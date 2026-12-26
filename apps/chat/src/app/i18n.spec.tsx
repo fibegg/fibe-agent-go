@@ -1,3 +1,4 @@
+import { frameMessage } from './frame-message-fixture';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, useI18n, LOCALE_OPTIONS, isSetLocaleMessage, localeLabel, translate } from './i18n';
@@ -51,7 +52,10 @@ describe('i18n', () => {
     vi.stubGlobal('parent', {} as Window);
 
     await import('./i18n');
-    window.dispatchEvent(new MessageEvent('message', { data: { action: 'set_locale', locale: 'uk' } }));
+    const data = { action: 'set_locale', locale: 'uk' };
+    window.dispatchEvent(frameMessage(data, window));
+    expect(localStorage.getItem('chat-locale')).not.toBe('uk');
+    window.dispatchEvent(frameMessage(data));
 
     expect(localStorage.getItem('chat-locale')).toBe('uk');
     expect(document.documentElement.lang).toBe('uk');
@@ -73,10 +77,15 @@ describe('i18n', () => {
     vi.stubGlobal('parent', parentWindow);
 
     await import('./i18n');
-    window.dispatchEvent(new MessageEvent('message', {
-      data: { action: 'set_locale', locale: 'uk', requestId: 'locale-sync-1' },
-      origin: 'http://rails.test:3000',
-    }));
+    const data = { action: 'set_locale', locale: 'uk', requestId: 'locale-sync-1' };
+    const referrer = vi.spyOn(document, 'referrer', 'get').mockReturnValue('http://rails.test:3000/chat');
+    try {
+      window.dispatchEvent(frameMessage(data, parentWindow, 'https://other.test'));
+      expect(localStorage.getItem('chat-locale')).not.toBe('uk');
+      window.dispatchEvent(frameMessage(data));
+    } finally {
+      referrer.mockRestore();
+    }
 
     expect(localStorage.getItem('chat-locale')).toBe('uk');
     expect(parentWindow.postMessage).toHaveBeenCalledWith(

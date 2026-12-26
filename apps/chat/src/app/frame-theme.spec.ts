@@ -1,3 +1,4 @@
+import { frameMessage } from './frame-message-fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTheme, setStoredTheme } from './theme';
 
@@ -23,19 +24,14 @@ describe('embedded theme synchronization', () => {
     (parentTheme, childTheme) => {
       setStoredTheme(childTheme);
       initTheme();
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { action: 'set_theme', theme: parentTheme },
-        }),
-      );
+      const data = { action: 'set_theme', theme: parentTheme };
+      window.dispatchEvent(frameMessage(data, window));
+      expect(localStorage.getItem('chat-theme')).toBe(childTheme);
+      window.dispatchEvent(frameMessage(data));
       expect(document.documentElement.dataset.theme).toBe(parentTheme);
       expect(localStorage.getItem('chat-theme')).toBe(parentTheme);
 
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { action: 'set_theme', theme: childTheme },
-        }),
-      );
+      window.dispatchEvent(frameMessage({ action: 'set_theme', theme: childTheme }));
       expect(document.documentElement.dataset.theme).toBe(childTheme);
     },
   );

@@ -1,3 +1,4 @@
+import { isParentMessage } from '../parent-message';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   getAtMentionState,
@@ -175,6 +176,7 @@ export function useChatInput({
     };
 
     const onMessage = (event: MessageEvent) => {
+      if (!isParentMessage(event)) return;
       const data = event.data;
       if (!data || typeof data !== 'object') return;
       if (data.type !== PARENT_FOCUS_REQUEST_MESSAGE_TYPE) return;

@@ -1,3 +1,4 @@
+import { isParentMessage } from './parent-message';
 import {
   loginWithPassword,
   isAuthenticated,
@@ -58,7 +59,7 @@ function notifyAutoAuthSuccess(): void {
 }
 
 function onMessage(event: MessageEvent): void {
-  if (event.source !== window.parent) return;
+  if (!isParentMessage(event)) return;
   const data = event.data as { action?: string; password?: string } | undefined;
   const password = data?.password;
   if (!data || data.action !== 'auto_auth' || typeof password !== 'string')

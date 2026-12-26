@@ -1,3 +1,4 @@
+import { isParentMessage } from '../parent-message';
 import {
   ChevronDown,
   GitCompareArrows,
@@ -946,6 +947,7 @@ export function ChatPage() {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
+      if (!isParentMessage(event)) return;
       const data = event.data;
       if (!data || data.type !== 'fibe_focus_message_by_timestamp') return;
 

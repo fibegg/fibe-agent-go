@@ -1,9 +1,11 @@
+import { isParentMessage } from './parent-message';
+
 /** Buffers the parent's initial greeting until ChatPage consumes it. */
 
 let pendingGreeting: string | null = null;
 
 function onMessage(event: MessageEvent): void {
-  if (event.source !== window.parent) return;
+  if (!isParentMessage(event)) return;
   const data = event.data as { action?: string; text?: string } | undefined;
   if (
     !data ||

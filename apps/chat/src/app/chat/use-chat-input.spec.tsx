@@ -1,3 +1,4 @@
+import { frameMessage } from '../frame-message-fixture';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useChatInput } from './use-chat-input';
@@ -527,11 +528,10 @@ describe('useChatInput', () => {
       focusMock.mockClear();
 
       act(() => {
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data: { type: 'fibe_parent_focus_requested' },
-          }),
-        );
+        const data = { type: 'fibe_parent_focus_requested' };
+        window.dispatchEvent(frameMessage(data, window));
+        expect(blurMock).not.toHaveBeenCalled();
+        window.dispatchEvent(frameMessage(data));
       });
 
       expect(blurMock).toHaveBeenCalledOnce();
@@ -575,11 +575,10 @@ describe('useChatInput', () => {
 
       act(() => {
         window.dispatchEvent(new Event('blur'));
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data: { type: 'fibe_parent_focus_requested' },
-          }),
-        );
+        const data = { type: 'fibe_parent_focus_requested' };
+        window.dispatchEvent(frameMessage(data, window));
+        expect(blurMock).not.toHaveBeenCalled();
+        window.dispatchEvent(frameMessage(data));
         vi.runAllTimers();
       });
 

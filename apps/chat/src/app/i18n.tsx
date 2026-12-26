@@ -1,3 +1,4 @@
+import { isParentMessage } from './parent-message';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { LOCALES, LOCALE_OPTIONS, TRANSLATIONS, type Locale, type TranslationKey } from './i18n/locales';
 
@@ -127,6 +128,7 @@ function scheduleFrameLocaleRequests(): void {
 }
 
 function handleFrameLocaleMessage(event: MessageEvent): void {
+  if (!isParentMessage(event)) return;
   if (!isSetLocaleMessage(event.data)) return;
   frameLocaleReceived = true;
   clearFrameLocaleRequestTimers();
