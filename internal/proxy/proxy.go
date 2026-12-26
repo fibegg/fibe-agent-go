@@ -48,10 +48,12 @@ type ConnectProxyOptions struct {
 // ConnectProxy is an HTTP CONNECT proxy on 127.0.0.1:0 that performs dual-TLS MITM
 // interception for known AI provider domains and raw TCP passthrough for all other hosts.
 type ConnectProxy struct {
-	opts     ConnectProxyOptions
-	log      *logger.Logger
-	server   *http.Server
-	listener net.Listener
+	opts        ConnectProxyOptions
+	log         *logger.Logger
+	server      *http.Server
+	listener    net.Listener
+	dialCtx     context.Context
+	cancelDials context.CancelFunc
 
 	mu     sync.Mutex
 	port   int
@@ -81,7 +83,9 @@ func NewConnectProxy(opts ConnectProxyOptions) *ConnectProxy {
 			}
 		}
 	}
+	dialCtx, cancelDials := context.WithCancel(context.Background())
 	p := &ConnectProxy{
+		dialCtx: dialCtx, cancelDials: cancelDials,
 		opts:  opts,
 		log:   logger.New("ConnectProxy"),
 		conns: make(map[net.Conn]struct{}),
@@ -105,14 +109,18 @@ func (p *ConnectProxy) Start() (int, error) {
 	}
 
 	p.mu.Lock()
+	if p.closed || p.listener != nil {
+		p.mu.Unlock()
+		_ = ln.Close()
+		return 0, errors.New("Provider proxy already started or stopped")
+	}
+	p.wg.Add(1)
 	p.listener = ln
 	p.port = tcpAddr.Port
-	p.closed = false
 	p.mu.Unlock()
 
 	p.log.Log(fmt.Sprintf("MITM proxy listening on 127.0.0.1:%d", tcpAddr.Port))
 
-	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
 		if err := p.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -123,6 +131,12 @@ func (p *ConnectProxy) Start() (int, error) {
 	return tcpAddr.Port, nil
 }
 
+// A drain can fail after the listener has already closed. A service may
+// retain a live proxy on a failed stop, but it cannot resume this one.
+type closedListenerError struct{ error }
+
+func (e *closedListenerError) Unwrap() error { return e.error }
+
 // Stop closes the listener and forcefully destroys all active client/upstream CONNECT
 // sockets, waiting up to 2 seconds for shutdown completion.
 func (p *ConnectProxy) Stop() error {
@@ -132,12 +146,14 @@ func (p *ConnectProxy) Stop() error {
 		return nil
 	}
 	p.closed = true
+	p.listener = nil
 	activeConns := make([]net.Conn, 0, len(p.conns))
 	for c := range p.conns {
 		activeConns = append(activeConns, c)
 	}
 	p.mu.Unlock()
 
+	p.cancelDials()
 	for _, c := range activeConns {
 		_ = c.Close()
 	}
@@ -155,9 +171,12 @@ func (p *ConnectProxy) Stop() error {
 
 	select {
 	case <-done:
-		return closeErr
+		if closeErr != nil {
+			return &closedListenerError{closeErr}
+		}
+		return nil
 	case <-ctx.Done():
-		return errors.New("Provider proxy did not close within 2 seconds")
+		return &closedListenerError{errors.New("Provider proxy did not close within 2 seconds")}
 	}
 }
 
@@ -174,6 +193,9 @@ func (p *ConnectProxy) trackConn(c net.Conn) bool {
 	if p.closed {
 		return false
 	}
+	// Register under the same lock as Stop's closed check so shutdown
+	// cannot finish between accepting a socket and launching its worker.
+	p.wg.Add(1)
 	p.conns[c] = struct{}{}
 	return true
 }
@@ -182,6 +204,7 @@ func (p *ConnectProxy) untrackConn(c net.Conn) {
 	p.mu.Lock()
 	delete(p.conns, c)
 	p.mu.Unlock()
+	p.wg.Done()
 }
 
 func (p *ConnectProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -241,9 +264,7 @@ func (p *ConnectProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		allowed = p.opts.captureAllowed()
 	}
 
-	p.wg.Add(1)
 	go func() {
-		defer p.wg.Done()
 		defer p.untrackConn(clientConn)
 		defer clientConn.Close()
 
@@ -391,7 +412,7 @@ func (p *ConnectProxy) handleInterceptedConnect(
 	}
 	defer clientTLS.Close()
 
-	dialCtx, dialCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(p.dialCtx, 30*time.Second)
 	upTCP, err := p.opts.UpstreamDialer(dialCtx, "tcp", net.JoinHostPort(hostname, strconv.Itoa(port)))
 	dialCancel()
 	if err != nil {
@@ -477,7 +498,7 @@ func (p *ConnectProxy) handleInterceptedConnect(
 }
 
 func (p *ConnectProxy) handlePassthroughConnect(hostname string, port int, clientConn net.Conn, head []byte) {
-	dialCtx, dialCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(p.dialCtx, 30*time.Second)
 	upstreamConn, err := p.opts.UpstreamDialer(dialCtx, "tcp", net.JoinHostPort(hostname, strconv.Itoa(port)))
 	dialCancel()
 	if err != nil {
@@ -768,9 +789,12 @@ func (s *ProxyService) stopCaptureLocked() error {
 		return nil
 	}
 	s.log.Log("Shutting down MITM proxy...")
+	var stopErr error
 	if s.proxy != nil {
-		if err := s.proxy.Stop(); err != nil {
-			return err
+		stopErr = s.proxy.Stop()
+		var closed *closedListenerError
+		if stopErr != nil && !errors.As(stopErr, &closed) {
+			return stopErr
 		}
 		s.proxy = nil
 	}
@@ -782,10 +806,10 @@ func (s *ProxyService) stopCaptureLocked() error {
 
 	if s.certManager != nil {
 		if err := s.certManager.Cleanup(); err != nil {
-			return err
+			return errors.Join(stopErr, err)
 		}
 		s.certManager = nil
 	}
 	s.log.Log("MITM proxy shut down.")
-	return nil
+	return stopErr
 }

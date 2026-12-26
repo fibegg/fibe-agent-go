@@ -482,3 +482,68 @@ func TestProxyAuthorizationPreservesConversationAttribution(t *testing.T) {
 		require.True(t, len(GetProxyEnv("conv")) == 0)
 	}
 }
+
+func TestProxyStopCancelsPendingUpstreamDial(t *testing.T) {
+	entered := make(chan struct{})
+	dialResult := make(chan error, 1)
+	abort := make(chan struct{})
+	defer close(abort)
+	p := NewConnectProxy(ConnectProxyOptions{UpstreamDialer: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		close(entered)
+		select {
+		case <-ctx.Done():
+			dialResult <- ctx.Err()
+			return nil, ctx.Err()
+		case <-abort:
+			return nil, errors.New("test finished")
+		}
+	}})
+	client, peer := net.Pipe()
+	defer peer.Close()
+	require.True(t, p.trackConn(client))
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		defer p.untrackConn(client)
+		defer client.Close()
+		p.handlePassthroughConnect("provider.test", 443, client, nil)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("dial never started")
+	}
+	require.NoError(t, p.Stop())
+	require.ErrorIs(t, <-dialResult, context.Canceled)
+}
+
+func TestDrainedProxyTimeoutCannotResumeClosedListener(t *testing.T) {
+	t.Setenv("__FIBE_PROXY_PORT", "")
+	t.Setenv("__FIBE_PROXY_CA_PATH", "")
+	t.Setenv("TMPDIR", t.TempDir())
+	cleaned := 0
+	svc := NewProxyService(nil, ProxyServiceOptions{
+		managedCertsFn: func() (managedCerts, error) { return &stubManagedCerts{cleaned: &cleaned}, nil },
+	})
+	defer svc.Close(t.Context())
+	require.NoError(t, svc.SetCaptureEnabled(t.Context(), true))
+	original := svc.proxy.(*ConnectProxy)
+	prior := original.opts.captureAllowed()
+	require.True(t, prior())
+	release := svc.HoldProviderTurn()
+	require.NoError(t, svc.SetCaptureEnabled(t.Context(), false))
+	require.False(t, prior())
+	// Model a stuck worker that ignores shutdown past the bounded stop.
+	original.wg.Add(1)
+	release()
+	original.wg.Done()
+	require.False(t, svc.IsEnabled())
+	require.Empty(t, os.Getenv("__FIBE_PROXY_PORT"))
+	require.NoError(t, svc.SetCaptureEnabled(t.Context(), true))
+	require.True(t, svc.proxy != original, "a closed listener cannot resume after the last turn drains")
+	require.Equal(t, 1, cleaned)
+	require.False(t, prior())
+	require.True(t, svc.IsEnabled())
+	require.Equal(t, fmt.Sprint(svc.proxy.GetPort()), os.Getenv("__FIBE_PROXY_PORT"))
+	require.True(t, svc.proxy.(*ConnectProxy).opts.captureAllowed()())
+}
