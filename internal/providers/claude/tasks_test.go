@@ -62,3 +62,39 @@ func TestClaudeTasksOutOfOrderFailuresAndDeletion(t *testing.T) {
 	require.NotNil(t, steps)
 	require.Empty(t, steps)
 }
+
+func TestClaudeTaskListCannotReinstateADeletedTaskOrReplaceANewerSnapshot(t *testing.T) {
+	tasks := NewClaudeTasks()
+	list := func(label string) map[string]any {
+		return map[string]any{"tasks": []any{map[string]any{"id": "7", "subject": label}}}
+	}
+	tasks.Start("first", "TaskList", nil)
+	_, ok := tasks.Finish("first", false, list("original"), nil)
+	require.True(t, ok)
+	tasks.Start("pending", "TaskList", nil)
+	tasks.Start("delete", "TaskUpdate", map[string]any{"taskId": "7", "status": "deleted"})
+	result, ok := tasks.Finish("delete", false, nil, nil)
+	require.True(t, ok)
+	require.Empty(t, result)
+	_, ok = tasks.Finish("pending", false, list("original"), nil)
+	require.False(t, ok)
+	require.Empty(t, tasks.steps)
+
+	tasks.Start("earlier", "TaskList", nil)
+	tasks.Start("later", "TaskList", nil)
+	result, ok = tasks.Finish("later", false, list("corrected"), nil)
+	require.True(t, ok)
+	require.Equal(t, []TaskStep{{Content: "corrected", Status: "pending"}}, result)
+	_, ok = tasks.Finish("earlier", false, list("stale"), nil)
+	require.False(t, ok)
+	require.Equal(t, "corrected", tasks.steps["7"].Content)
+
+	tasks.Start("last", "TaskList", nil)
+	tasks.Start("failure", "TaskUpdate", map[string]any{"taskId": "7", "subject": "ignored"})
+	_, ok = tasks.Finish("failure", true, nil, nil)
+	require.False(t, ok)
+	result, ok = tasks.Finish("last", false, map[string]any{"tasks": []any{}}, nil)
+	require.True(t, ok)
+	require.Empty(t, result)
+	require.Empty(t, tasks.pending)
+}

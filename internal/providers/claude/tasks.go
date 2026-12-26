@@ -16,6 +16,7 @@ type TaskStep struct {
 }
 
 type taskChange struct {
+	listID     uint64
 	name       string
 	id         string
 	subject    string
@@ -49,9 +50,11 @@ func extractTaskID(v any) string {
 // ClaudeTasks pairs TaskCreate/TaskUpdate/TaskList tool_use calls with their
 // corresponding tool_result payloads and emits insertion-ordered plan snapshots.
 type ClaudeTasks struct {
-	pending map[string]taskChange
-	steps   map[string]TaskStep
-	order   []string
+	nextList       uint64
+	appliedThrough uint64
+	pending        map[string]taskChange
+	steps          map[string]TaskStep
+	order          []string
 }
 
 // NewClaudeTasks returns an initialized ClaudeTasks tracker.
@@ -82,6 +85,10 @@ func (t *ClaudeTasks) Start(call, name string, input map[string]any) {
 		change.status = st
 		change.hasStatus = true
 	}
+	if change.name == "TaskList" {
+		t.nextList++
+		change.listID = t.nextList
+	}
 	t.pending[call] = change
 }
 
@@ -104,9 +111,10 @@ func (t *ClaudeTasks) Finish(call string, failed bool, result any, text any) ([]
 	data := provider.AsRecord(result)
 	if change.name == "TaskList" {
 		rawTasks, isArr := data["tasks"].([]any)
-		if !isArr {
+		if !isArr || change.listID <= t.appliedThrough {
 			return nil, false
 		}
+		t.appliedThrough = change.listID
 		t.steps = make(map[string]TaskStep, len(rawTasks))
 		t.order = t.order[:0]
 		for _, raw := range rawTasks {
@@ -158,6 +166,9 @@ func (t *ClaudeTasks) Finish(call string, failed bool, result any, text any) ([]
 			}
 			t.upsert(id, TaskStep{Content: content, Status: status})
 		}
+		// In-flight lists may predate the change we just applied. A new
+		// list issued after this result can reconcile the entire plan.
+		t.appliedThrough = t.nextList
 	}
 
 	out := make([]TaskStep, 0, len(t.order))

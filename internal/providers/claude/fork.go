@@ -26,13 +26,13 @@ const (
 )
 
 var (
-	forkSessionUUIDRe     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{3,4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	nonAlnumRe            = regexp.MustCompile(`[^a-zA-Z0-9]`)
-	projectDirEnvNameRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	windowsDeviceNameRe   = regexp.MustCompile(`(?i)^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$`)
-	printableASCIIRe      = regexp.MustCompile(`^[\x21-\x7e]*$`)
-	isoTimestampCheckRe   = regexp.MustCompile(`^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)$`)
-	whitespaceCollapseRe  = regexp.MustCompile(`\s+`)
+	forkSessionUUIDRe    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{3,4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	nonAlnumRe           = regexp.MustCompile(`[^a-zA-Z0-9]`)
+	projectDirEnvNameRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	windowsDeviceNameRe  = regexp.MustCompile(`(?i)^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$`)
+	printableASCIIRe     = regexp.MustCompile(`^[\x21-\x7e]*$`)
+	isoTimestampCheckRe  = regexp.MustCompile(`^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)$`)
+	whitespaceCollapseRe = regexp.MustCompile(`\s+`)
 
 	transcriptEntryTypes = map[string]bool{
 		"user":       true,
@@ -844,54 +844,32 @@ func ForkSessionOnDisk(sourceSessionID string, opts ForkOptions) (string, error)
 		})
 	}
 
+	// Only retained messages have a UUID in the fork. Resolve physical and
+	// logical links through progress entries, dropping unresolvable cycles.
+	remapParent := func(raw any) any {
+		parent, _ := raw.(string)
+		for hops := 0; parent != "" && hops < len(byOldUUID); hops++ {
+			if mapped, ok := filteredUUIDMap[parent]; ok {
+				return mapped
+			}
+			entry := byOldUUID[parent]
+			if entry["type"] != "progress" {
+				break
+			}
+			parent, _ = entry["parentUuid"].(string)
+		}
+		return nil
+	}
+
 	// Remapped transcript messages.
 	for idx, msg := range filtered {
 		oldUUID, _ := msg["uuid"].(string)
 		newUUID := uuidMap[oldUUID]
 
-		// Walk parentUuid chain skipping "progress" entries with cycle protection.
-		var newParentUUID any = nil
-		curParent, _ := msg["parentUuid"].(string)
-		var visited map[string]bool
-		for curParent != "" {
-			parentEntry, exists := byOldUUID[curParent]
-			if !exists {
-				break
-			}
-			if parentEntry["type"] != "progress" {
-				if mapped, okM := uuidMap[curParent]; okM {
-					newParentUUID = mapped
-				}
-				break
-			}
-			if visited == nil {
-				visited = make(map[string]bool)
-			}
-			pUUID, _ := parentEntry["uuid"].(string)
-			if visited[pUUID] {
-				if mapped, okM := uuidMap[pUUID]; okM {
-					newParentUUID = mapped
-				}
-				break
-			}
-			visited[pUUID] = true
-			curParent, _ = parentEntry["parentUuid"].(string)
-		}
-
+		newParentUUID := remapParent(msg["parentUuid"])
 		cloned := cloneShallowMap(msg)
-
-		if lpRaw, hasLP := msg["logicalParentUuid"]; hasLP {
-			if lpRaw == nil {
-				cloned["logicalParentUuid"] = nil
-			} else if lpStr, okStr := lpRaw.(string); okStr {
-				if mapped, okM := uuidMap[lpStr]; okM {
-					cloned["logicalParentUuid"] = mapped
-				} else {
-					cloned["logicalParentUuid"] = nil
-				}
-			} else {
-				cloned["logicalParentUuid"] = nil
-			}
+		if raw, found := msg["logicalParentUuid"]; found {
+			cloned["logicalParentUuid"] = remapParent(raw)
 		}
 
 		if msg["type"] == "system" && msg["subtype"] == "model_refusal_fallback" {

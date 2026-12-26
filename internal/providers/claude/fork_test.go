@@ -78,7 +78,7 @@ func TestForkSessionOnDiskFullRemap(t *testing.T) {
 		},
 		{
 			"type": "system", "subtype": "model_refusal_fallback", "uuid": sysRefusal,
-			"parentUuid": a1, "sessionId": sourceID, "timestamp": "2026-01-01T00:00:05.000Z",
+			"parentUuid": a1, "logicalParentUuid": progUUID, "sessionId": sourceID, "timestamp": "2026-01-01T00:00:05.000Z",
 		},
 		{
 			"type": "system", "subtype": "compact_boundary", "uuid": sysCompact,
@@ -201,6 +201,7 @@ func TestForkSessionOnDiskFullRemap(t *testing.T) {
 	forkRefusal := byOrigUUID[sysRefusal]
 	require.NotNil(t, forkRefusal)
 	require.Equal(t, true, forkRefusal["neutralizedByFork"])
+	require.Equal(t, forkU1["uuid"], forkRefusal["logicalParentUuid"])
 
 	// compactMetadata remapped and runningTurnSends removed.
 	forkCompact := byOrigUUID[sysCompact]
@@ -263,7 +264,7 @@ func TestForkSessionOnDiskTitleFallbackAndPostCompactionRepair(t *testing.T) {
 		{
 			"type": "user", "uuid": u1, "parentUuid": nil, "sessionId": sourceID,
 			"timestamp": "2026-01-01T00:00:01.000Z",
-			"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "Build   the\nwidget"}}},
+			"message":   map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "Build   the\nwidget"}}},
 		},
 		{
 			"type": "system", "subtype": "compact_boundary", "uuid": cb, "parentUuid": u1,
