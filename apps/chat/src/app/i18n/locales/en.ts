@@ -221,6 +221,8 @@ export const en = {
   'conversation.shareLink': 'Share link',
   'conversation.rename': 'Rename',
   'conversation.delete': 'Delete',
+  'conversation.createFailed': 'Could not create the conversation. Please try again.',
+  'conversation.renameFailed': 'Could not rename the conversation. Please try again.',
   'conversation.deleteFailed': 'Could not delete the conversation. Please try again.',
   'conversation.expand': 'Expand conversations',
   'conversation.collapse': 'Collapse conversations',

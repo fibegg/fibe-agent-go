@@ -918,11 +918,23 @@ export function ChatPage() {
   } : undefined;
 
   const handleConversationCreate = useCallback(async (): Promise<void> => {
-    setSearchQuery('');
-    setViewingFile(null);
-    setServicePreviewOpen(false);
-    await createConversation();
-  }, [createConversation, setSearchQuery]);
+    try {
+      if (!(await createConversation())) return;
+      setSearchQuery('');
+      setViewingFile(null);
+      setServicePreviewOpen(false);
+    } catch {
+      setToasts(prev => [...prev, {id: makeClientId('toast'), message: t('conversation.createFailed'), level: 'error'}]);
+    }
+  }, [createConversation, setSearchQuery, t]);
+
+  const handleConversationRename = useCallback(async (id: string, title: string) => {
+    try {
+      await renameConversation(id, title);
+    } catch {
+      setToasts(prev => [...prev, {id: makeClientId('toast'), message: t('conversation.renameFailed'), level: 'error'}]);
+    }
+  }, [renameConversation, t]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -1426,10 +1438,8 @@ export function ChatPage() {
                     switchConversation(id);
                     closeMobileSidebar();
                   }}
-                  onCreate={async () => {
-                    await createConversation();
-                  }}
-                  onRename={renameConversation}
+                  onCreate={handleConversationCreate}
+                  onRename={handleConversationRename}
                   onDelete={deleteConversation}
                   collapsed={conversationSidebarCollapsed}
                   onCollapsedChange={setConversationSidebarCollapsed}
@@ -1502,7 +1512,7 @@ export function ChatPage() {
             activeConversationId={activeConversationId}
             onConversationSelect={handleConversationSelect}
             onConversationCreate={handleConversationCreate}
-            onConversationRename={renameConversation}
+            onConversationRename={handleConversationRename}
             onConversationDelete={deleteConversation}
             conversationsCollapsed={conversationSidebarCollapsed}
             onConversationsCollapsedChange={setConversationSidebarCollapsed}
