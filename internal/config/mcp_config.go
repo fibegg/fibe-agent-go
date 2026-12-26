@@ -42,7 +42,7 @@ var (
 	tomlBareKeyRe          = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	piEnvVarRe             = regexp.MustCompile(`^[A-Za-z_][A-Za-z_0-9]*$`)
 
-	managedOverrideMu     sync.RWMutex
+	managedOverrideMu      sync.RWMutex
 	managedFibeMcpOverride *McpServerEntry
 )
 
@@ -426,7 +426,8 @@ func toTomlBlock(name string, entry McpServerEntry) string {
 			fmt.Sprintf(`args = [%s]`, strings.Join(quotedArgs, ", ")),
 		}
 		if name == "fibe-local" {
-			lines = append(lines, `env_vars = ["FIBE_CHAT_CONVERSATION_ID"]`)
+			lines = append(lines, `env_vars = ["FIBE_CHAT_CONVERSATION_ID"]`,
+				fmt.Sprintf("tool_timeout_sec = %d", localToolTimeoutSec()))
 		}
 		if len(entry.Env) > 0 {
 			keys := sortedMapKeys(entry.Env)
@@ -654,10 +655,20 @@ func parseAskTimeoutMs() int {
 		return DefaultAskTimeoutMs
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n == 0 {
+	if err != nil || n <= 0 || n > math.MaxInt-10_000 {
 		return DefaultAskTimeoutMs
 	}
 	return n
+}
+
+// Keep the tool transport open through the full operator response window,
+// including time to send the answer or the Agent's own timeout response.
+func localToolTimeoutMs() int {
+	return parseAskTimeoutMs() + 10_000
+}
+
+func localToolTimeoutSec() int {
+	return int(math.Ceil(float64(localToolTimeoutMs()) / 1000))
 }
 
 func fileExists(p string) bool {
@@ -681,7 +692,6 @@ func writePiMcpConfig(servers map[string]McpServerEntry, fullManifest bool) erro
 	}
 
 	native := make(map[string]any, len(servers))
-	wait := parseAskTimeoutMs()
 
 	for name, entry := range servers {
 		local := name == "fibe-local"
@@ -712,7 +722,7 @@ func writePiMcpConfig(servers map[string]McpServerEntry, fullManifest bool) erro
 				"exposure": "direct",
 			}
 			if local {
-				item["timeout"] = int(math.Ceil(float64(wait)/1000.0)) + 10
+				item["timeout"] = localToolTimeoutSec()
 			}
 			native[name] = item
 			continue
@@ -757,6 +767,9 @@ func writeOpencodeMcpConfig(servers map[string]McpServerEntry, fullManifest bool
 				"type":    "local",
 				"enabled": true,
 				"command": cmd,
+			}
+			if name == "fibe-local" {
+				item["timeout"] = localToolTimeoutMs()
 			}
 			if entry.Env != nil {
 				item["environment"] = entry.Env

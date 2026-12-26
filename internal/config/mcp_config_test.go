@@ -284,7 +284,7 @@ func TestWriteMcpConfigBasicAndProviders(t *testing.T) {
 		require.Equal(t, float64(310), local["timeout"])
 		require.Equal(t, "direct", local["exposure"])
 		require.Equal(t, map[string]any{
-			"CONVERSATION_ID":          "$FIBE_CHAT_CONVERSATION_ID",
+			"CONVERSATION_ID":           "$FIBE_CHAT_CONVERSATION_ID",
 			"FIBE_CHAT_CONVERSATION_ID": "$FIBE_CHAT_CONVERSATION_ID",
 		}, local["env"])
 
@@ -548,6 +548,40 @@ func TestPresetProviderContract(t *testing.T) {
 					require.Contains(t, args, "User-Agent:Fixture preset")
 				}
 			}
+		})
+	}
+}
+
+func TestOnlyLocalToolsReceiveOperatorResponseDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		setting      string
+		milliseconds int
+		seconds      int64
+	}{
+		{"", 310000, 310},
+		{"-1", 310000, 310},
+		{"600001", 610001, 611},
+	} {
+		t.Run(tc.setting, func(t *testing.T) {
+			setupMcpTestEnv(t)
+			t.Setenv("ASK_USER_TIMEOUT_MS", tc.setting)
+			t.Setenv("OPENCODE_CONFIG_CONTENT", "")
+			entry := McpServerEntry{Command: "agent"}
+			require.NoError(t, writeOpencodeMcpConfig(map[string]McpServerEntry{
+				"fibe-local": entry,
+				"external":   entry,
+			}, false))
+			var cfg map[string]any
+			require.NoError(t, json.Unmarshal([]byte(os.Getenv("OPENCODE_CONFIG_CONTENT")), &cfg))
+			open := cfg["mcp"].(map[string]any)
+			require.Equal(t, float64(tc.milliseconds), open["fibe-local"].(map[string]any)["timeout"])
+			require.NotContains(t, open["external"], "timeout")
+			var tomlCfg map[string]any
+			_, err := toml.Decode(toTomlBlock("fibe-local", entry)+"\n"+toTomlBlock("external", entry), &tomlCfg)
+			require.NoError(t, err)
+			codex := tomlCfg["mcp_servers"].(map[string]any)
+			require.Equal(t, tc.seconds, codex["fibe-local"].(map[string]any)["tool_timeout_sec"])
+			require.NotContains(t, codex["external"], "tool_timeout_sec")
 		})
 	}
 }
