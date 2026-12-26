@@ -264,10 +264,12 @@ type pendingSync struct {
 }
 
 type mobileJob struct {
-	url    string
-	apiKey string
-	owner  map[string]string
-	body   []byte
+	preview        *pendingSync
+	previewVersion uint64
+	url            string
+	apiKey         string
+	owner          map[string]string
+	body           []byte
 }
 
 type mobileQueue struct {
@@ -295,18 +297,19 @@ type FibeSyncService struct {
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
-	mu            sync.Mutex
-	stopped       bool
-	pendingSyncs  map[string]*pendingSync
-	synced        map[string]map[string]syncedItem
-	notBefore     map[string]time.Time
-	pendingUsage  []byte
-	syncingUsage  bool
-	mobileQueues  map[string]*mobileQueue
-	mobilePending int
-	activeUploads int
-	activeWorkers int
-	workersIdle   chan struct{}
+	mu             sync.Mutex
+	stopped        bool
+	pendingSyncs   map[string]*pendingSync
+	synced         map[string]map[string]syncedItem
+	notBefore      map[string]time.Time
+	pendingUsage   []byte
+	syncingUsage   bool
+	mobileQueues   map[string]*mobileQueue
+	mobilePending  int
+	activeUploads  int
+	uploadFinished chan struct{}
+	activeWorkers  int
+	workersIdle    chan struct{}
 
 	// stateWriter is nil without a state file. savedUnsent is what the file holds, and unsent what it held at the
 	// start until ResendUnsent has run.
@@ -504,6 +507,12 @@ func (s *FibeSyncService) NotifyMobile(kind MobileEvent, conversationID string, 
 		s.mu.Unlock()
 		return
 	}
+	if kind == MobileEventReplyReady && messageID != "" {
+		if p := s.pendingSyncs[syncKey(SyncTypeMessages, conversationID)]; p != nil {
+			job.preview = p
+			job.previewVersion = p.version
+		}
+	}
 	s.mobilePending++
 	q, exists := s.mobileQueues[conversationID]
 	if !exists {
@@ -537,6 +546,9 @@ func (s *FibeSyncService) drainMobileQueue(conversationID string, q *mobileQueue
 		q.jobs = q.jobs[1:]
 		s.mu.Unlock()
 
+		if job.preview != nil {
+			s.flushReplyPreview(job)
+		}
 		if err := s.sendMobileJob(job); err != nil {
 			// Retry once immediately.
 			_ = s.sendMobileJob(job)
@@ -545,6 +557,47 @@ func (s *FibeSyncService) drainMobileQueue(conversationID string, q *mobileQueue
 		s.mu.Lock()
 		s.mobilePending--
 		s.mu.Unlock()
+	}
+}
+
+// The API builds a reply preview from synced history. Wait for one upload
+// attempt covering this reply, including a newer edit behind an in-flight
+// version. A failed transfer keeps its retry timer and cannot suppress push.
+// This runs inside a mobile worker, so a service-wide Flush would wait on itself.
+func (s *FibeSyncService) flushReplyPreview(job mobileJob) {
+	ctx, cancel := context.WithTimeout(s.rootCtx, s.requestTimeout)
+	defer cancel()
+	p := job.preview
+	key := syncKey(SyncTypeMessages, p.conversationID)
+	for ctx.Err() == nil {
+		s.mu.Lock()
+		if s.stopped || s.pendingSyncs[key] != p || (!p.syncing && p.attemptedVersion >= job.previewVersion) {
+			s.mu.Unlock()
+			return
+		}
+		var done <-chan struct{}
+		switch {
+		case p.syncing:
+			done = p.flushed
+		case s.activeUploads >= maxParallelUploads:
+			if s.uploadFinished == nil {
+				s.uploadFinished = make(chan struct{})
+			}
+			done = s.uploadFinished
+		default:
+			if p.timer != nil {
+				p.timer.Stop()
+			}
+			s.beginFlushLocked(p)
+			done = p.flushed
+			go s.runPendingFlush(key, p)
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+		}
 	}
 }
 
@@ -946,6 +999,10 @@ func (s *FibeSyncService) runPendingFlush(key string, p *pendingSync) {
 	s.flushPending(uploadCtx, key, p)
 	s.mu.Lock()
 	s.activeUploads--
+	if s.uploadFinished != nil {
+		close(s.uploadFinished)
+		s.uploadFinished = nil
+	}
 	s.mu.Unlock()
 }
 

@@ -733,3 +733,117 @@ func TestFlushCatchesEditDuringUploadAndPreservesRetryBackoff(t *testing.T) {
 	require.Contains(t, bodies[0], "first")
 	require.Contains(t, bodies[1], "latest")
 }
+
+func TestReplyReadyWaitsForItsMessageUploadOnly(t *testing.T) {
+	for _, test := range []string{"debounced", "already sending earlier version", "upload failed"} {
+		t.Run(test, func(t *testing.T) {
+			events := make(chan string, 16)
+			unblock := make(chan struct{})
+			release := sync.OnceFunc(func() { close(unblock) })
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var body struct {
+					Kind         string
+					Conversation string `json:"conversation_id"`
+					Content      string
+				}
+				if json.Unmarshal(raw, &body) != nil {
+					events <- "bad json"
+					return
+				}
+				switch r.URL.Path {
+				case "/api/agents/agent/messages":
+					events <- body.Conversation + ":" + body.Content
+					<-unblock
+					if test == "upload failed" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+				case "/api/agents/agent/mobile-push":
+					events <- body.Conversation + ":" + body.Kind
+				default:
+					events <- r.URL.Path
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer srv.Close()
+			s := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "test", AgentID: "agent"}, fastOptions(func(o *Options) {
+				o.Debounce = time.Hour
+				o.RetryInitial = time.Hour
+				o.RetryMax = time.Hour
+			}))
+			defer s.Close()
+			defer release()
+			next := func(want string) {
+				t.Helper()
+				select {
+				case got := <-events:
+					require.Equal(t, want, got)
+				case <-time.After(3 * time.Second):
+					t.Fatalf("no %s", want)
+				}
+			}
+			s.SyncMessages(func() string { return `{"id":"other"}` }, "elsewhere")
+			s.SyncActivity(func() string { return `{"id":"activity"}` }, "chat")
+			if test == "already sending earlier version" {
+				s.SyncMessages(func() string { return `{"id":"before"}` }, "chat")
+				key := syncKey(SyncTypeMessages, "chat")
+				s.mu.Lock()
+				pending := s.pendingSyncs[key]
+				pending.timer.Stop()
+				s.mu.Unlock()
+				go s.triggerFlushFromTimer(key, pending)
+				next(`chat:{"id":"before"}`)
+			}
+			s.SyncMessages(func() string { return `{"id":"answer"}` }, "chat")
+			s.NotifyMobile(MobileEventReplyReady, "chat", "answer")
+			s.NotifyMobile(MobileEventIdle, "chat", "")
+			if test != "already sending earlier version" {
+				next(`chat:{"id":"answer"}`)
+			}
+			// A blocked preview upload cannot hold up an unrelated chat.
+			s.NotifyMobile(MobileEventWorking, "elsewhere", "")
+			next("elsewhere:working")
+			release()
+			if test == "already sending earlier version" {
+				next(`chat:{"id":"answer"}`)
+			}
+			next("chat:reply_ready")
+			next("chat:idle")
+		})
+	}
+}
+
+func TestMobilePreviewRespectsUploadLimitAndWakesWaitingChats(t *testing.T) {
+	unblock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	var uploads, pushes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/messages") {
+			uploads.Add(1)
+			<-unblock
+		} else {
+			pushes.Add(1)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	s := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "test", AgentID: "agent"}, fastOptions(func(o *Options) { o.Debounce = time.Hour }))
+	defer s.Close()
+	defer release()
+	const count = maxParallelUploads + 3
+	for i := range count {
+		id := fmt.Sprintf("chat-%d", i)
+		s.SyncMessages(func() string { return `[{"id":"answer"}]` }, id)
+		s.NotifyMobile(MobileEventReplyReady, id, "answer")
+	}
+	require.Eventually(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.uploadFinished != nil && uploads.Load() == maxParallelUploads
+	}, time.Second, time.Millisecond)
+	require.Zero(t, pushes.Load())
+	release()
+	require.Eventually(t, func() bool { return pushes.Load() == count }, time.Second, time.Millisecond)
+	require.Equal(t, int32(count), uploads.Load())
+}

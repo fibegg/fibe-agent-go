@@ -601,7 +601,10 @@ When connected to a Fibe installation, the Agent sends authenticated
 approval needed, reply ready, failed, stopped and idle transitions. The callbacks
 contain an event ID, event time, conversation ID and optionally a saved message
 ID. They carry no prompts, replies, files, tool arguments or credentials from the
-conversation. They are independent of transcript synchronization.
+conversation. They work with transcript synchronization disabled. If message
+sync is enabled and a reply is waiting to upload, the reply-ready callback
+first gives that conversation one upload attempt to supply a preview. A failed
+upload or a wait reaching the sync request timeout still allows the callback.
 
 The installation checks its notification switch and each user's current access
 before it queues delivery to enrolled devices. The app retrieves details from
