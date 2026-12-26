@@ -103,16 +103,16 @@ describe('useVoiceRecorder', () => {
   });
 
   it('can restart if the input device stops unexpectedly', async () => {
-    let recorder!: MockMediaRecorder;
+    let stopDevice!: () => void;
     vi.stubGlobal('MediaRecorder', class extends MockMediaRecorder {
       constructor() {
         super();
-        recorder = this;
+        stopDevice = this.stop;
       }
     });
     const { result, unmount } = renderHook(() => useVoiceRecorder());
     await act(async () => { await result.current.startRecording(); });
-    await act(async () => { recorder.stop(); });
+    await act(async () => { stopDevice(); });
     expect(result.current.isRecording).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
     await act(async () => { await result.current.startRecording(); });

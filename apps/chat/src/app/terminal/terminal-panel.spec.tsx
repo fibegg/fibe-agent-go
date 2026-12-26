@@ -4,7 +4,7 @@ import { TerminalPanel, buildTerminalWsUrl } from './terminal-panel';
 import * as theme from '../theme';
 
 const mockWrite = vi.fn();
-let terminalSize: { cols: number; rows: number };
+const terminalSizes: Array<{ cols: number; rows: number }> = [];
 const mockDispose = vi.fn();
 const mockOpen = vi.fn();
 const mockLoadAddon = vi.fn();
@@ -20,7 +20,7 @@ vi.mock('@xterm/xterm', () => ({
     constructor(options: { theme?: Record<string, string> }) {
       this.options = options;
       terminalOptions.push(options);
-      terminalSize = this;
+      terminalSizes.push(this);
     }
     cols = 80;
     rows = 24;
@@ -187,6 +187,7 @@ describe('TerminalPanel', () => {
     vi.stubGlobal('requestAnimationFrame', (cb: () => void) => { fit = cb; return 123; });
     render(<TerminalPanel onClose={vi.fn()} />);
     latest().onopen?.();
+    const terminalSize = terminalSizes.at(-1)!;
     terminalSize.cols = 119;
     terminalSize.rows = 31;
     act(() => fit());

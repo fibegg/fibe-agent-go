@@ -773,7 +773,7 @@ describe('ChatPage', () => {
       }
       socket.send.mockClear();
       setInputState.mockClear();
-      await act(async () => {});
+      await act(() => Promise.resolve());
       if (switched) {
         expect(socket.send).not.toHaveBeenCalled();
         expect(setInputState).not.toHaveBeenCalled();
@@ -827,7 +827,7 @@ describe('ChatPage', () => {
 
   it('sends a complete turn with Steer as its busy policy in case the reply just finished', async () => {
     const view = render(<ChatPage />, { wrapper });
-    await act(async () => {});
+    await act(() => Promise.resolve());
     const input = vi.mocked(useChatInput).mock.results.at(-1)!.value;
     const attachments = vi.mocked(useChatAttachments).mock.results.at(-1)!.value;
     const socket = vi.mocked(useChatWebSocket).mock.results.at(-1)!.value;

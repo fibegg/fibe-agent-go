@@ -9,8 +9,8 @@ afterEach(() => {
 });
 
 it.each(['transcribe', 'speak'])('retries a rejected %s pipeline on the next request', async (type) => {
-  const events = vi.spyOn(self, 'addEventListener').mockImplementation(() => undefined);
-  const post = vi.spyOn(self, 'postMessage').mockImplementation(() => undefined);
+  const events = vi.spyOn(globalThis, 'addEventListener').mockImplementation(() => undefined);
+  const post = vi.spyOn(globalThis, 'postMessage').mockImplementation(() => undefined);
   pipeline.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(
     async () => ({ audio: new Float32Array(4), sampling_rate: 16000, text: 'sample' }),
   );
