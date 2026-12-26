@@ -32,6 +32,19 @@ describe('i18n', () => {
     next.unmount();
   });
 
+  it('receives a language change while error recovery has unmounted the provider', () => {
+    const first = renderHook(useI18n, { wrapper: I18nProvider });
+    act(() => first.result.current.setLocale('en'));
+    first.unmount();
+    localStorage.setItem('chat-locale', 'uk');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'chat-locale', newValue: 'uk' }));
+    expect(translate('settings.title')).toBe('Налаштування');
+    const retry = renderHook(useI18n, { wrapper: I18nProvider });
+    expect(retry.result.current.locale).toBe('uk');
+    expect(document.documentElement.lang).toBe('uk');
+    retry.unmount();
+  });
+
   it('translates English and Ukrainian keys', () => {
     expect(translate('settings.title', {}, 'en')).toBe('Settings');
     expect(translate('settings.title', {}, 'uk')).toBe('Налаштування');

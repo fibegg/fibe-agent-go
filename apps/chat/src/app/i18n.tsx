@@ -88,6 +88,10 @@ export function setStoredLocale(locale: Locale): void {
   } catch {
     // localStorage can be unavailable in restrictive embed contexts.
   }
+  announceLocale(locale);
+}
+
+function announceLocale(locale: Locale) {
   window.__FIBE_BOOT_LOCALE__ = locale;
   applyLocale(locale);
   window.dispatchEvent(new CustomEvent(LOCALE_CHANGED_EVENT, { detail: { locale } }));
@@ -193,23 +197,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       const next = (event as CustomEvent<{ locale?: unknown }>).detail?.locale;
       if (isLocale(next)) setLocaleState(next);
     };
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY) return;
-      if (!isLocale(event.newValue)) return;
-      // Keep direct lookups and future providers in sync without writing
-      // back to the storage area that triggered this event.
-      window.__FIBE_BOOT_LOCALE__ = event.newValue;
-      setLocaleState(event.newValue);
-    };
     window.addEventListener(LOCALE_CHANGED_EVENT, handleLocaleChanged);
-    window.addEventListener('storage', handleStorage);
     const initial = getInitialLocale();
     setLocaleState(initial);
     if (urlLocale()) setStoredLocale(initial);
     scheduleFrameLocaleRequests();
     return () => {
       window.removeEventListener(LOCALE_CHANGED_EVENT, handleLocaleChanged);
-      window.removeEventListener('storage', handleStorage);
     };
   }, []);
 
@@ -233,6 +227,18 @@ export function useT(): I18nContextValue['t'] {
 export function localeLabel(locale: Locale): string {
   const labelKey = LOCALE_OPTIONS[locale].labelKey;
   return TRANSLATIONS[locale][labelKey] ?? TRANSLATIONS[DEFAULT_LOCALE][labelKey];
+}
+
+// Keep boot state and direct translations current while the outer error
+// boundary is showing and no React locale provider is mounted.
+if (typeof window !== 'undefined') {
+  if (window.__locale_storage_listener) {
+    window.removeEventListener('storage', window.__locale_storage_listener);
+  }
+  window.__locale_storage_listener = (event: StorageEvent) => {
+    if (event.key === STORAGE_KEY && isLocale(event.newValue)) announceLocale(event.newValue);
+  };
+  window.addEventListener('storage', window.__locale_storage_listener);
 }
 
 initFrameLocaleListener();

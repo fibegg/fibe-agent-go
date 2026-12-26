@@ -4,6 +4,7 @@ import { getThemeSource } from './embed-config';
 const STORAGE_KEY = 'chat-theme';
 const THEME_CHANGED_EVENT = 'fibe_theme_changed';
 let transientTheme: Theme | null = null;
+let staleStoredValue: string | null | undefined;
 
 export type Theme = 'light' | 'dark';
 export type LegacyTheme =
@@ -91,6 +92,8 @@ export function getStoredTheme(): Theme | null {
   if (typeof window === 'undefined') return null;
   try {
     const s = localStorage.getItem(STORAGE_KEY);
+    if (s === staleStoredValue) return transientTheme;
+    staleStoredValue = undefined;
     const theme = normalizeTheme(s);
     if (theme && s !== theme) localStorage.setItem(STORAGE_KEY, theme);
     return theme;
@@ -153,8 +156,14 @@ export function setStoredTheme(theme: ThemeInput): void {
   transientTheme = normalized;
   try {
     localStorage.setItem(STORAGE_KEY, normalized);
+    staleStoredValue = undefined;
   } catch {
-    // localStorage can be unavailable in restrictive embed contexts.
+    // A readable but unwritable store may still return the old selection.
+    try {
+      staleStoredValue = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      staleStoredValue = undefined;
+    }
   }
   applyTheme(normalized);
 }
@@ -180,8 +189,17 @@ export function onThemeChanged(listener: () => void): () => void {
   return () => window.removeEventListener(THEME_CHANGED_EVENT, listener);
 }
 
+function onThemeStorage(event: StorageEvent): void {
+  if (event.key !== STORAGE_KEY && event.key !== null) return;
+  if (event.newValue !== null && !normalizeTheme(event.newValue)) return;
+  staleStoredValue = undefined;
+  transientTheme = normalizeTheme(event.newValue);
+  applyTheme();
+}
+
 export function initTheme(): void {
   if (typeof window === 'undefined') return;
+  window.addEventListener('storage', onThemeStorage);
   applyTheme();
   initFrameThemeListener();
   const m =

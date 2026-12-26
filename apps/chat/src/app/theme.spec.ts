@@ -185,6 +185,36 @@ describe('setStoredTheme', () => {
     expect(document.documentElement.dataset.theme).toBe('dark');
   });
 
+  it('keeps the active page and its theme reader synchronized across storage events', () => {
+    stubMatchMedia(true);
+    setStoredTheme('light');
+    initTheme();
+    localStorage.setItem(STORAGE_KEY, 'dark');
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, newValue: 'dark' }));
+    expect(getEffectiveTheme()).toBe('dark');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(metaContent('theme-color')).toBe('#09090b');
+    localStorage.removeItem(STORAGE_KEY);
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, newValue: null }));
+    expect(document.documentElement.dataset.theme).toBe('light');
+  });
+
+  it('retains the selected theme when writes fail but the old value can still be read', () => {
+    setStoredTheme('light');
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('Storage write blocked');
+    });
+    try {
+      setStoredTheme('dark');
+      expect(localStorage.getItem(STORAGE_KEY)).toBe('light');
+      expect(getEffectiveTheme()).toBe('dark');
+      expect(document.documentElement.dataset.theme).toBe('dark');
+    } finally {
+      write.mockRestore();
+      setStoredTheme('light');
+    }
+  });
+
   it('applies an explicit selection when browser storage is blocked', () => {
     stubMatchMedia(false);
     const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
