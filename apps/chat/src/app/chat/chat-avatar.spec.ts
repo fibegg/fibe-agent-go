@@ -51,6 +51,18 @@ describe('chat-avatar', () => {
   });
 
   describe('loadAvatarConfig', () => {
+    it('loads runtime avatars through the mounted Agent prefix', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(Response.json({userAvatarUrl:'https://example.test/me.png'}));
+      vi.stubGlobal('__BASENAME__', '/agents/second%20agent');
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        expect((await loadAvatarConfig()).userAvatarUrl).toBe('https://example.test/me.png');
+        expect(fetchMock).toHaveBeenCalledWith('/agents/second%20agent/api/runtime-config');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('returns undefined values when fetch fails', async () => {
       vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network')));
       const cfg = await loadAvatarConfig();

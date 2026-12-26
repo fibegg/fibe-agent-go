@@ -1,3 +1,5 @@
+import { buildApiUrl } from '../api-url';
+
 export interface AvatarConfig {
   userAvatarUrl: string | undefined;
   assistantAvatarUrl: string | undefined;
@@ -18,7 +20,7 @@ export function resolveAvatar(
 
 export async function loadAvatarConfig(): Promise<AvatarConfig> {
   try {
-    const res = await fetch('/api/runtime-config');
+    const res = await fetch(buildApiUrl('/api/runtime-config'));
     if (!res.ok)
       return { userAvatarUrl: undefined, assistantAvatarUrl: undefined };
     const cfg = (await res.json()) as {
