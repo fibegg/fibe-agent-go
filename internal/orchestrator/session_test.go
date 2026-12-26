@@ -240,3 +240,31 @@ func TestSessionRegistry_SessionActionsAndRebind(t *testing.T) {
 	assert.Len(t, reg.SessionsForConversation("conv-2"), 1)
 	assert.Equal(t, "conv-2", s.ConversationID())
 }
+
+func TestLiveStreamRevisionMatchesEveryConcurrentChunkSnapshot(t *testing.T) {
+	reg := NewSessionRegistry(newFakeStrategyRegistry(newFakeStrategy()))
+	sess, err := reg.Create("chat", true)
+	require.NoError(t, err)
+	sess.SetProcessing(true, nil)
+	sess.BeginStreamState(isoNow())
+	const count = 512
+	sub := sess.Subscribe(count)
+	defer sub.Unsubscribe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range count {
+			reg.PublishStreamChunk(sess, "chat", "x")
+		}
+	}()
+	for i := 1; i <= count; i++ {
+		event := <-sub.Events
+		require.Equal(t, i, event.Data["revision"])
+		live := reg.LiveConversationState("chat")
+		require.Equal(t, event.Data["streamId"], live.StreamID)
+		require.GreaterOrEqual(t, live.Revision, i)
+		require.Equal(t, len(live.StreamText), live.Revision)
+	}
+	<-done
+	require.Len(t, reg.LiveConversationState("chat").StreamText, count)
+}

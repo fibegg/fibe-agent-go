@@ -3489,10 +3489,7 @@ func (o *Orchestrator) runAgentResponse(
 				return
 			}
 			accumulated += chunk
-			sess.AppendStreamText(chunk)
-			o.sessions.BroadcastToConversation(convID, types.WSEventStreamChunk, map[string]any{
-				"text": chunk,
-			})
+			o.sessions.PublishStreamChunk(sess, convID, chunk)
 		}
 
 		var execErr error

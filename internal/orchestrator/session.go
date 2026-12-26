@@ -702,6 +702,9 @@ type SessionRegistry struct {
 	strategyRegistry StrategyRegistry
 	now              func() time.Time
 
+	// streamMu orders published chunks and sequence snapshots. Always take
+	// it before acquiring registry or session locks.
+	streamMu       sync.RWMutex
 	mu             sync.RWMutex
 	sequences      map[string]*ConversationSequence
 	sessions       map[string]*SessionContext
@@ -968,6 +971,8 @@ func (r *SessionRegistry) IsConversationProcessing(conversationID string, exclud
 
 // LiveConversationState computes the current live streaming & queue state snapshot for conversationID.
 func (r *SessionRegistry) LiveConversationState(conversationID string) ConversationLiveState {
+	r.streamMu.RLock()
+	defer r.streamMu.RUnlock()
 	seq := r.sequenceSnapshot(conversationID)
 	if processing := r.ProcessingForConversation(conversationID); processing != nil {
 		processing.mu.RLock()
@@ -1205,9 +1210,26 @@ func isSequencedEvent(eventType string) bool {
 	}
 }
 
+// PublishStreamChunk makes the text and the revision visible together.
+// A reconnect must either replay this event or already have it in /live.
+func (r *SessionRegistry) PublishStreamChunk(sess *SessionContext, conversationID, text string) {
+	r.streamMu.Lock()
+	defer r.streamMu.Unlock()
+	sess.AppendStreamText(text)
+	r.broadcastToConversation(conversationID, types.WSEventStreamChunk, map[string]any{"text": text})
+}
+
 // BroadcastToConversation emits an event only to sessions bound to conversationID, attaching
 // monotonic `{streamId, revision}` sequencing for stream_start, stream_chunk, stream_end, and queue_updated.
 func (r *SessionRegistry) BroadcastToConversation(conversationID, eventType string, data map[string]any) {
+	if isSequencedEvent(eventType) {
+		r.streamMu.Lock()
+		defer r.streamMu.Unlock()
+	}
+	r.broadcastToConversation(conversationID, eventType, data)
+}
+
+func (r *SessionRegistry) broadcastToConversation(conversationID, eventType string, data map[string]any) {
 	payload := make(map[string]any, len(data)+4)
 	payload["conversationId"] = conversationID
 	for k, v := range data {
