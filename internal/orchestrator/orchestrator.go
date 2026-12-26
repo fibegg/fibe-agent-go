@@ -1582,7 +1582,7 @@ func (o *Orchestrator) SendMessageFromAPI(ctx context.Context, req SendMessageRe
 	scopedStore := scopedBundle.MessageStore
 
 	// 5. Generation & cancellation fence.
-	if req.StoreGeneration == "" || !scopedStore.CanAcceptDelivery(req.StoreGeneration) {
+	if req.StoreGeneration == "" || !scopedStore.PrepareDelivery(req.StoreGeneration) {
 		return APISendResult{Accepted: false, MessageID: requestID, Error: "STORE_GENERATION_CHANGED"}, nil
 	}
 	if scopedStore.WasRequestCancelled(requestID) {

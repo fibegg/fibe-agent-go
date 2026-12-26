@@ -1061,3 +1061,60 @@ func TestUnreadableHistorySurvivesFailedAdmissionHydrationAndShutdown(t *testing
 		})
 	}
 }
+
+func TestOnlyTheFailedWriterCanReproveAnOrdinaryWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod cannot make a temporary directory unwritable to root")
+	}
+	for _, tc := range []string{"recover", "rotated", "hard-failure", "unconfirmed"} {
+		t.Run(tc, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTestMessageStore(t, dir, "encrypted")
+			gen, err := s.DeliveryGeneration()
+			require.NoError(t, err)
+			id, _ := admitHelper(t, s, gen, "completed")
+			require.NoError(t, s.FlushRequestAdmission(gen))
+			require.NoError(t, s.MarkRequestRunning(id))
+			reply, err := s.Add(AddMessageOptions{Role: "assistant", Body: "reply", ReplyRequestID: id})
+			require.NoError(t, err)
+			require.NoError(t, s.CommitScheduledReply(id, reply.ID, func() bool { return s.MatchesGeneration(gen) }))
+			peer := openTestMessageStore(t, dir, "encrypted")
+			require.NoError(t, os.Chmod(dir, 0500))
+			defer os.Chmod(dir, 0700)
+			s.AddSimple("user", "write failed")
+			require.Error(t, s.Flush(true))
+			require.False(t, s.PrepareDelivery(gen))
+			require.NoError(t, os.Chmod(dir, 0700))
+			require.False(t, peer.PrepareDelivery(gen))
+			require.False(t, s.PrepareDelivery(uuid.NewString()))
+			require.False(t, s.CanAcceptDelivery(gen))
+			switch tc {
+			case "rotated":
+				require.NoError(t, s.InvalidateDeliveryGeneration())
+			case "hard-failure":
+				peer.LatchDeliveryLookup()
+			case "unconfirmed":
+				proof, err := s.readGenerationMetadataNoLock()
+				require.NoError(t, err)
+				proof.Unconfirmed = true
+				data, err := json.Marshal(proof)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(s.GenerationPath(), data, 0600))
+			}
+			if tc != "recover" {
+				require.False(t, s.PrepareDelivery(gen))
+				require.True(t, s.deliveryLookupLatched())
+				return
+			}
+			require.True(t, s.PrepareDelivery(gen))
+			require.True(t, s.CanAcceptDelivery(gen))
+			require.Len(t, readDurableHistory(t, dir, "encrypted"), 3)
+			state, ok := s.GetCommittedRequestState(id, gen)
+			require.True(t, ok)
+			require.Equal(t, "completed", state.ExecutionState)
+			next, _ := admitHelper(t, s, gen, "next")
+			require.NoError(t, s.FlushRequestAdmission(gen))
+			require.NoError(t, s.MarkRequestRunning(next))
+		})
+	}
+}

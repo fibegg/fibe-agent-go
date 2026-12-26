@@ -23,8 +23,16 @@ import (
 
 var (
 	unavailablePathsMu sync.RWMutex
-	unavailablePaths   = make(map[string]struct{})
+	// A nil value is a permanent proof failure. A normal snapshot failure can
+	// only be recovered by its original writer in the same directory and generation.
+	unavailablePaths = make(map[string]*snapshotFailure)
 )
+
+type snapshotFailure struct {
+	writer     string
+	directory  string
+	generation string
+}
 
 func canonicalStorePath(p string) string {
 	abs, err := filepath.Abs(p)
@@ -141,6 +149,7 @@ type MessageStore struct {
 	storePath            string
 	previousMessagesPath string
 	generationPath       string
+	writerID             string
 	log                  *logger.Logger
 	writer               *persistence.SequentialJSONWriter
 	fs                   messageStoreFSOps
@@ -202,6 +211,7 @@ func isTruthyReplyPublication(v any) bool {
 func NewMessageStore(opts MessageStoreOptions) *MessageStore {
 	s := &MessageStore{
 		opts:                 opts,
+		writerID:             uuid.NewString(),
 		storePath:            filepath.Join(opts.DataDir, "messages.json"),
 		previousMessagesPath: filepath.Join(opts.DataDir, "messages.previous.json"),
 		generationPath:       filepath.Join(opts.DataDir, "message-store-generation.json"),
@@ -229,7 +239,7 @@ func NewMessageStore(opts MessageStoreOptions) *MessageStore {
 			s.mu.Lock()
 			s.flushedSeq = 0
 			s.mu.Unlock()
-			s.LatchDeliveryLookup()
+			s.latchSnapshotFailure()
 		},
 	})
 
@@ -762,6 +772,76 @@ func (s *MessageStore) receiptDigestsLocked(generation string) []string {
 	return digests
 }
 
+func (s *MessageStore) latchSnapshotFailure() {
+	dir, err := PathIdentity(filepath.Dir(s.storePath))
+	if err != nil {
+		s.LatchDeliveryLookup()
+		return
+	}
+	gen, err := s.readGenerationNoLock()
+	if err != nil {
+		s.LatchDeliveryLookup()
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.retired {
+		return
+	}
+	key := canonicalStorePath(s.storePath)
+	unavailablePathsMu.Lock()
+	defer unavailablePathsMu.Unlock()
+	failure := snapshotFailure{s.writerID, dir, gen}
+	if prior, exists := unavailablePaths[key]; exists && (prior == nil || *prior != failure) {
+		unavailablePaths[key] = nil
+		return
+	}
+	unavailablePaths[key] = &failure
+}
+
+// PrepareDelivery retries an ordinary failed snapshot before an identified send.
+// Reads and background workers never lift a latch. A checkpoint or publication
+// failure remains closed until retirement or restart.
+func (s *MessageStore) PrepareDelivery(generation string) bool {
+	key := canonicalStorePath(s.storePath)
+	unavailablePathsMu.RLock()
+	failure := unavailablePaths[key]
+	unavailablePathsMu.RUnlock()
+	if failure == nil || failure.writer != s.writerID {
+		return s.CanAcceptDelivery(generation)
+	}
+	if failure.generation != "" && failure.generation != generation {
+		return false
+	}
+	valid := func() bool {
+		s.proofMu.Lock()
+		defer s.proofMu.Unlock()
+		s.mu.RLock()
+		blocked := s.suspended || s.closed
+		s.mu.RUnlock()
+		if blocked || !s.matchesGenerationNoLock(generation) || s.tombstoned() {
+			return false
+		}
+		dir, err := PathIdentity(filepath.Dir(s.storePath))
+		if err != nil || dir != failure.directory {
+			return false
+		}
+		meta, err := s.readGenerationMetadataNoLock()
+		return err == nil && meta != nil && !meta.Unconfirmed && meta.Generation == generation &&
+			(meta.Publication == nil || meta.Publication.Directory == dir)
+	}
+	if !valid() || s.writer.Flush(true) != nil || !valid() {
+		return false
+	}
+	unavailablePathsMu.Lock()
+	// A later failure, including a failed directory sync, supersedes this attempt.
+	if unavailablePaths[key] == failure {
+		delete(unavailablePaths, key)
+	}
+	unavailablePathsMu.Unlock()
+	return s.CanAcceptDelivery(generation)
+}
+
 // CanAcceptDelivery reports whether generation is active, confirmed, and not latched/unavailable.
 func (s *MessageStore) CanAcceptDelivery(generation string) bool {
 	s.proofMu.Lock()
@@ -875,7 +955,7 @@ func (s *MessageStore) LatchDeliveryLookup() {
 	}
 	key := canonicalStorePath(s.storePath)
 	unavailablePathsMu.Lock()
-	unavailablePaths[key] = struct{}{}
+	unavailablePaths[key] = nil
 	unavailablePathsMu.Unlock()
 }
 
@@ -892,9 +972,10 @@ func (s *MessageStore) lookupUnavailable() bool {
 	retired := s.retired
 	corrupt := s.corruptHistory
 	s.mu.RUnlock()
-	if retired || corrupt || s.deliveryLookupLatched() {
-		return true
-	}
+	return retired || corrupt || s.deliveryLookupLatched() || s.tombstoned()
+}
+
+func (s *MessageStore) tombstoned() bool {
 	dir := filepath.Dir(s.storePath)
 	parent := filepath.Dir(dir)
 	if filepath.Base(parent) != "conversations" {
