@@ -1022,3 +1022,95 @@ func TestConcurrentAccessRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Both the captured tree and the current tree fit independently. A selection
+// combining them must leave enough room for a subsequent Before Restore scan.
+func TestSelectedRestoreKeepsTheRecoveryEntryPreviewable(t *testing.T) {
+	for _, scenario := range []string{"manual", "turn-extra-after-preview"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			env := newTestEnv(t)
+			env.put("dirty", "staged")
+			paths := []string{"one", "two", "three", "four", "five", "six"}
+			for _, name := range paths {
+				env.put(name, strings.Repeat("x", maxFileBytes))
+			}
+			isTurn := scenario != "manual"
+			var end func(context.Context)
+			if isTurn {
+				end = env.svc.BeforeTurn(ctx, "default")
+				require.NotNil(t, end)
+			} else {
+				_, err := env.svc.Save(ctx, "default", "app")
+				require.NoError(t, err)
+			}
+			for _, name := range paths {
+				require.NoError(t, os.Remove(env.path(name)))
+			}
+			if isTurn {
+				end(ctx)
+			} else {
+				env.put("keep", "!")
+			}
+			history, err := env.svc.List(ctx, "default", "app")
+			require.NoError(t, err)
+			require.Len(t, history, 1)
+			id := history[0].ID
+			preview, err := env.svc.Preview(ctx, "default", "app", id)
+			require.NoError(t, err)
+			if isTurn {
+				env.put("keep", "!")
+			}
+			_, err = env.svc.RestoreFiles(ctx, "default", "app", id, preview.Revision, paths, true)
+			requireHTTPError(t, err, http.StatusConflict, "limit")
+			require.Equal(t, "!", env.read("keep"))
+			for _, name := range paths {
+				require.NoFileExists(t, env.path(name))
+			}
+			after, err := env.svc.List(ctx, "default", "app")
+			require.NoError(t, err)
+			require.Equal(t, history, after)
+
+			// A smaller selection, or deleting the extra byte in the same
+			// selection, reaches exactly the dirty limit and can be undone.
+			selected := append(append([]string(nil), paths...), "keep")
+			if isTurn {
+				env.put("keep", strings.Repeat("!", maxFileBytes))
+				selected = paths[:5]
+			}
+			restored, err := env.svc.RestoreFiles(ctx, "default", "app", id, preview.Revision, selected, true)
+			require.NoError(t, err)
+			require.Equal(t, KindRestore, restored[0].Kind)
+			undo, err := env.svc.Preview(ctx, "default", "app", restored[0].ID)
+			require.NoError(t, err)
+			require.Len(t, undo.Files, len(selected))
+			_, err = env.svc.RestoreFiles(ctx, "default", "app", restored[0].ID, undo.Revision, selected, true)
+			require.NoError(t, err)
+			for _, name := range paths {
+				require.NoFileExists(t, env.path(name))
+			}
+			require.FileExists(t, env.path("keep"))
+		})
+	}
+}
+
+func TestRestoreProjectionDistinguishesIndexedDeletionsAndUntrackedEntries(t *testing.T) {
+	clean := PresentVersion(&FileVersion{size: maxFileBytes, Blob: "existing", indexed: true})
+	dirty := PresentVersion(&FileVersion{size: 1, indexed: true})
+	newFile := PresentVersion(&FileVersion{size: 1})
+	full := &Snapshot{Files: map[string]Version{"tracked": dirty, "missing": AbsentVersion()}, Ignored: make([]string, maxEntries-2)}
+	create := FileChange{Path: "new", Current: AbsentVersion(), Target: newFile}
+	remove := FileChange{Path: "tracked", Current: dirty, Target: AbsentVersion()}
+	require.False(t, fitsAfterRestore(full, []FileChange{create, remove}), "deleting an indexed file does not free an entry")
+	require.True(t, fitsAfterRestore(full, []FileChange{{Path: "missing", Current: AbsentVersion(), Target: clean}}))
+	full.Files["tracked"] = newFile
+	remove.Current = newFile
+	require.True(t, fitsAfterRestore(full, []FileChange{create, remove}), "moving an untracked entry does not increase the count")
+	files := map[string]Version{}
+	for i := 0; i < maxTotalBytes/maxFileBytes; i++ {
+		files[fmt.Sprint(i)] = clean
+	}
+	tree := &Snapshot{Files: files}
+	require.False(t, fitsAfterRestore(tree, []FileChange{create}))
+	require.True(t, fitsAfterRestore(tree, []FileChange{create, {Path: "0", Current: clean, Target: dirty}}))
+}

@@ -69,6 +69,11 @@ type FileVersion struct {
 	Blob string `json:"blob,omitempty"`
 	// Dirty or untracked files store base64-encoded bytes in memory.
 	Data string `json:"data,omitempty"`
+
+	// In-memory scan accounting. Checkpoint JSON and revision fingerprints
+	// are independent of this metadata.
+	size    int
+	indexed bool
 }
 
 // Version represents a tri-state worktree file version (absent, excluded, or present).
@@ -652,6 +657,8 @@ func ScanWorktree(ctx context.Context, root string) (*Snapshot, error) {
 			continue
 		}
 
+		fv.size = len(data)
+		fv.indexed = ent.oid != ""
 		total += len(data)
 		if ent.oid != "" && matchesGitBlobOID(ent.oid, data) {
 			fv.Blob = ent.oid
@@ -680,6 +687,38 @@ func ScanWorktree(ctx context.Context, root string) (*Snapshot, error) {
 		Files:    files,
 		Ignored:  ignored,
 	}, nil
+}
+
+// A partial restore can combine disjoint dirty files from two individually
+// valid snapshots. Charge the proposed final tree before touching any path.
+// The identity check pins the index, so clean blobs and indexed deletions
+// have the same accounting on both sides.
+func fitsAfterRestore(now *Snapshot, changes []FileChange) bool {
+	entries := len(now.Files) + len(now.Ignored)
+	total, dirty := 0, 0
+	charge := func(v Version, sign int) {
+		if v.Kind != VersionPresent {
+			return
+		}
+		total += sign * v.File.size
+		if v.File.Blob == "" {
+			dirty += sign * v.File.size
+		}
+	}
+	for _, v := range now.Files {
+		charge(v, 1)
+	}
+	for _, ch := range changes {
+		charge(ch.Current, -1)
+		charge(ch.Target, 1)
+		if ch.Current.Kind == VersionAbsent && ch.Target.Kind == VersionPresent && !ch.Target.File.indexed {
+			entries++
+		}
+		if ch.Target.Kind == VersionAbsent && ch.Current.Kind == VersionPresent && !ch.Current.File.indexed {
+			entries--
+		}
+	}
+	return entries <= maxEntries && total <= maxTotalBytes && dirty <= maxDirtyBytes
 }
 
 func versionsMatch(actual, expected Version) bool {

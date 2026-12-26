@@ -712,6 +712,10 @@ func (s *FileCheckpointsService) HandleRequest(ctx context.Context, req *Checkpo
 		changes = append(changes, ch)
 	}
 
+	if !fitsAfterRestore(now, changes) {
+		return nil, conflictError("Selection exceeds the checkpoint limit. Select fewer files or reduce unsaved changes.")
+	}
+
 	undo := make([]FileChange, len(changes))
 	for i, ch := range changes {
 		undo[i] = FileChange{
