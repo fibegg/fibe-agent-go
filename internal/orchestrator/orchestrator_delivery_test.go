@@ -1075,3 +1075,34 @@ func TestForksDoNotShadowTheOriginalDelivery(t *testing.T) {
 	seed(otherStore, other.ID, otherGen)
 	check(send, "REQUEST_ID_CONFLICT")
 }
+
+func TestQueueReorderRequiresTheOriginalPrefix(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	a := &QueuedAgentTurn{ID: "a", MessageID: "one"}
+	b := &QueuedAgentTurn{ID: "b", MessageID: "two"}
+	c := &QueuedAgentTurn{ID: "c", MessageID: "three"}
+	sess.PushQueuedTurn(a)
+	sess.PushQueuedTurn(b)
+	before := sess.QueuedTurnsSnapshot()
+	// An unrelated enqueue may finish while the caller builds its permutation.
+	sess.PushQueuedTurn(c)
+	require.True(t, h.orch.tryLockQueuePrefix(sess, before))
+	require.False(t, h.orch.tryLockQueuedTurn(sess, b))
+	sess.ReplaceQueuedTurnsPrefix([]*QueuedAgentTurn{b, a})
+	h.orch.unlockQueueTurns(before)
+	require.Equal(t, []*QueuedAgentTurn{b, a, c}, sess.QueuedTurnsSnapshot())
+	require.False(t, h.orch.tryLockQueuePrefix(sess, before), "another reorder won")
+
+	before = sess.QueuedTurnsSnapshot()
+	require.True(t, sess.RemoveQueuedTurn(a))
+	require.False(t, h.orch.tryLockQueuePrefix(sess, before), "cannot revive a cancelled turn")
+	sess.PushQueuedTurn(&QueuedAgentTurn{ID: "a", MessageID: "one"})
+	require.False(t, h.orch.tryLockQueuePrefix(sess, before), "matching IDs do not prove identity")
+	before = sess.QueuedTurnsSnapshot()
+	require.Same(t, b, sess.ShiftQueuedTurn())
+	require.False(t, h.orch.tryLockQueuePrefix(sess, before), "cannot requeue a running turn")
+	require.True(t, h.orch.tryLockQueuedTurn(sess, c), "failed reorders must release every reservation")
+	h.orch.unlockQueueTurn(c)
+}

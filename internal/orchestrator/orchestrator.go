@@ -2361,7 +2361,7 @@ func (o *Orchestrator) ReorderQueue(ctx context.Context, conversationID string, 
 		}
 	}
 
-	if !o.tryLockQueueTurns(ordered) {
+	if !o.tryLockQueuePrefix(sess, snapshot) {
 		return QueueReorderResult{Reordered: false}, nil
 	}
 	defer func() {
@@ -4334,7 +4334,21 @@ func (o *Orchestrator) clearCheckpointCancel(sess *SessionContext) {
 func (o *Orchestrator) tryLockQueuedTurn(sess *SessionContext, turn *QueuedAgentTurn) bool {
 	o.reserveMu.Lock()
 	defer o.reserveMu.Unlock()
-	return slices.Contains(sess.QueuedTurnsSnapshot(), turn) && o.tryLockQueueTurns([]*QueuedAgentTurn{turn})
+	o.runsMu.Lock()
+	defer o.runsMu.Unlock()
+	return slices.Contains(sess.QueuedTurnsSnapshot(), turn) && o.tryLockQueueTurnsLocked([]*QueuedAgentTurn{turn})
+}
+
+// A drain checks reservations before shifting under reserveMu. Editors release
+// their reservation under runsMu after removal. Keep both fences while checking
+// the original snapshot, allowing only appends during the reorder.
+func (o *Orchestrator) tryLockQueuePrefix(sess *SessionContext, snapshot []*QueuedAgentTurn) bool {
+	o.reserveMu.Lock()
+	defer o.reserveMu.Unlock()
+	o.runsMu.Lock()
+	defer o.runsMu.Unlock()
+	live := sess.QueuedTurnsSnapshot()
+	return len(live) >= len(snapshot) && slices.Equal(live[:len(snapshot)], snapshot) && o.tryLockQueueTurnsLocked(snapshot)
 }
 
 func (o *Orchestrator) unlockQueueTurn(turn *QueuedAgentTurn) {
@@ -4343,9 +4357,7 @@ func (o *Orchestrator) unlockQueueTurn(turn *QueuedAgentTurn) {
 	o.runsMu.Unlock()
 }
 
-func (o *Orchestrator) tryLockQueueTurns(turns []*QueuedAgentTurn) bool {
-	o.runsMu.Lock()
-	defer o.runsMu.Unlock()
+func (o *Orchestrator) tryLockQueueTurnsLocked(turns []*QueuedAgentTurn) bool {
 	for _, t := range turns {
 		if _, busy := o.queueOperations[t]; busy {
 			return false
