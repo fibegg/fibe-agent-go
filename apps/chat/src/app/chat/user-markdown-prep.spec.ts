@@ -29,6 +29,26 @@ describe('recoverDenseCodeNewlines', () => {
 });
 
 describe('recoverDenseCodeNewlinesInFences', () => {
+  it.each([
+    '"Hello;const Playground"',
+    "'Hello;const Playground'",
+    String.raw`"with \"a quote\";const Playground"`,
+    '`template;const Playground`',
+    '/quoted;const Playground/',
+    '1 /* ;const Playground */',
+  ])('does not reflow a statement-like literal or comment in %s', (sample) => {
+    const source = `const example = ${sample};const other = 1;`;
+    const block = ['```js', source, '```'].join('\n');
+    expect(recoverDenseCodeNewlinesInFences(block)).toBe(
+      ['```javascript', `const example = ${sample};`, 'const other = 1;', '```'].join('\n'),
+    );
+  });
+
+  it('does not split a trailing line comment', () => {
+    const source = 'const example = 1; // Hello;const Playground';
+    expect(recoverDenseCodeNewlines(source, 1)).toBe(source);
+  });
+
   it('reflows a single-line body inside ```ts and rewrites the fence to typescript', () => {
     const fenced =
       "```ts\nimport type { X } from 'a';const y = 1;type Z = typeof y;\n```";

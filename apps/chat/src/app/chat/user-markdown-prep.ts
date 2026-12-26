@@ -18,8 +18,20 @@ export function recoverDenseCodeNewlines(
 ): string {
   if (text.includes('\n')) return text;
   if (text.length < minLength) return text;
-  let out = text;
-  out = out.replace(
+  // These are display hints, not source rewrites. Only recover breaks in
+  // code between quoted strings, templates, regex literals and comments.
+  const literals = /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|`(?:\\.|[^`\\])*(?:`|$)|\/\/.*|\/\*.*?(?:\*\/|$)|\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^[/\\])+\/[a-z]*/g;
+  let offset = 0;
+  let result = '';
+  for (const match of text.matchAll(literals)) {
+    result += recoverStatementBreaks(text.slice(offset, match.index)) + match[0];
+    offset = match.index + match[0].length;
+  }
+  return result + recoverStatementBreaks(text.slice(offset));
+}
+
+function recoverStatementBreaks(text: string): string {
+  let out = text.replace(
     /;(async\s+function|import|export|const|let|var|type|interface|function|class)\b/g,
     ';\n$1',
   );

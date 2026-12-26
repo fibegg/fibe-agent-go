@@ -1,3 +1,5 @@
+import { MarkdownCode } from './markdown-code';
+
 const MENTION_AFTER_START_OR_WHITESPACE = /(?:^|\s)(@[^\s@]+)/g;
 
 /** Single-segment @tokens that are language directives, not playground paths. */
@@ -60,11 +62,17 @@ export function isPlausibleFileMentionPath(path: string): boolean {
 }
 
 export function parseMessageBodyParts(body: string): MessageBodyPart[] {
+  if (!body.includes('@')) return [{ type: 'text', content: body }];
+  const markdown = new MarkdownCode();
+  // Mask only @ signs so every match still points into the original body.
+  const searchable = body.split('\n').map((line) =>
+    markdown.line(line).map(({ text, code }) => code ? text.replaceAll('@', ' ') : text).join('')
+  ).join('\n');
   const parts: MessageBodyPart[] = [];
   let lastEnd = 0;
   let match;
   MENTION_AFTER_START_OR_WHITESPACE.lastIndex = 0;
-  while ((match = MENTION_AFTER_START_OR_WHITESPACE.exec(body)) !== null) {
+  while ((match = MENTION_AFTER_START_OR_WHITESPACE.exec(searchable)) !== null) {
     const fullMatch = match[0];
     const path = match[1].slice(1);
     if (!isPlausibleFileMentionPath(path)) {

@@ -42,6 +42,28 @@ describe('parseAgentModeText', () => {
     expect(parseAgentModeText(list)).toEqual({ modes: [], text: list });
   });
 
+  it('keeps literal mode names in code while reading nearby prose', () => {
+    const code = [
+      'Try `[MODE:DIALOG]` or ``[MODE]BUILD[/MODE]``',
+      '~~~ts',
+      '[MODE:BUILD]',
+      '~~~',
+      '````markdown',
+      '```',
+      '[DIALOG]',
+      '```',
+      '````',
+      '',
+      '    [MODE:BROWNFIELD]',
+      '\t[MODE:EXPLORING]',
+    ].join('\n');
+    expect(parseAgentModeText(code + '\n[MODE:CASTING]\nReady')).toEqual({
+      modes: ['casting'],
+      text: code + '\nReady',
+    });
+    expect(parseAgentModeText('~~~\n[MODE:BROW', true)).toEqual({ modes: [], text: '~~~\n[MODE:BROW' });
+  });
+
   it('holds an unfinished marker while the reply streams', () => {
     expect(parseAgentModeText('[MODE]Brownf', true).text).toBe('');
     expect(parseAgentModeText('[MODE]Brownfield[/MO', true).text).toBe('');

@@ -87,6 +87,27 @@ describe('parseMessageBodyParts', () => {
     ]);
   });
 
+  it('leaves mentions inside code intact between ordinary file chips', () => {
+    const sample = [
+      'inline `see @src/inline.ts`',
+      '````ts',
+      '// @src/a.ts',
+      '```',
+      '// @src/nested.ts',
+      '````',
+      '~~~',
+      '@src/b.ts',
+      '~~~',
+      '',
+      '    @src/c.ts',
+    ].join('\n');
+    expect(parseMessageBodyParts(`@before.js\n${sample}\n@after.js`)).toEqual([
+      { type: 'mention', path: 'before.js' },
+      { type: 'text', content: `\n${sample}\n` },
+      { type: 'mention', path: 'after.js' },
+    ]);
+  });
+
   it('treats @ at start of string as mention', () => {
     expect(parseMessageBodyParts('@foo/bar')).toEqual([{ type: 'mention', path: 'foo/bar' }]);
   });

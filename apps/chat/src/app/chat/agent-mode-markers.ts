@@ -1,3 +1,5 @@
+import { MarkdownCode } from './markdown-code';
+
 /**
  * Work modes agents announce in their replies. The Fibe skills ask an agent to map each request to one mode
  * and announce it (`[MODE:BROWNFIELD]`, `[DIALOG]`). The prompt frame `[MODE]Exploring...[/MODE]` is often
@@ -77,22 +79,17 @@ export function parseAgentModeText(raw: string, streaming = false): AgentModeTex
   if (!raw.includes('[')) return { modes: [], text: raw };
   const found: AgentWorkMode[] = [];
   const lines: string[] = [];
-  let inFence = false;
+  const markdown = new MarkdownCode();
   const source = raw.split('\n');
   source.forEach((original, index) => {
-    if (original.trim().startsWith('```')) {
-      inFence = !inFence;
-      lines.push(original);
-      return;
-    }
-    if (inFence) {
-      lines.push(original);
-      return;
-    }
-    if (streaming && index === source.length - 1 && PARTIAL.test(original)) return;
-    let line = strip(original, FRAMED, found);
-    line = strip(line, BARE, found);
-    line = strip(line, PREFIXED, found);
+    const parts = markdown.line(original);
+    if (streaming && index === source.length - 1 && !parts[0]?.code && PARTIAL.test(original)) return;
+    const line = parts.map(({ text, code }, partIndex) => {
+      if (code) return text;
+      let visible = strip(text, FRAMED, found);
+      if (partIndex === 0) visible = strip(visible, BARE, found);
+      return strip(visible, PREFIXED, found);
+    }).join('');
     if (line !== original && line.trim() === '') return;
     lines.push(line);
   });
