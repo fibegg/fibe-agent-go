@@ -551,10 +551,10 @@ func mergeEnvironment(overrides map[string]string) (envMap map[string]string, en
 	}
 	envSlice = make([]string, 0, len(envMap))
 	for k, v := range envMap {
-		// Preset inputs are script arguments. The server's aggregate settings,
-		// storage key and private provider configuration are not.
+		// Preserve promoted script inputs, including MCP_CONFIG_JSON, while
+		// keeping aggregate settings and the storage key private.
 		switch k {
-		case "ENCRYPTION_KEY", "MCP_CONFIG_JSON", "FIBE_SETTINGS_JSON", "OPENCODE_CONFIG_CONTENT":
+		case "ENCRYPTION_KEY", "FIBE_SETTINGS_JSON", "OPENCODE_CONFIG_CONTENT":
 			continue
 		}
 		envSlice = append(envSlice, k+"="+v)
@@ -594,10 +594,16 @@ func extractSecrets(envMap map[string]string) []string {
 		}
 		switch k {
 		case "MCP_CONFIG_JSON", "FIBE_SETTINGS_JSON", "OPENCODE_CONFIG_CONTENT":
-			secrets = append(secrets, v)
 			var parsed any
+			before := len(secrets)
 			if json.Unmarshal([]byte(v), &parsed) == nil {
 				collectConfigSecrets(parsed, false, &secrets)
+			} else {
+				secrets = append(secrets, v)
+				continue
+			}
+			if k != "MCP_CONFIG_JSON" || len(secrets) != before {
+				secrets = append(secrets, v)
 			}
 		}
 		if strings.HasPrefix(k, "FIBE_PRESET_INPUT_") || secretEnvKeyRe.MatchString(k) {
