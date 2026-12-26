@@ -627,3 +627,45 @@ func TestExplicitAuthorizationNeverFallsBackToAmbientCredentials(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestLoginLimitRetainsWindowsAtCapacity(t *testing.T) {
+	now := time.Now()
+	rl := NewRateLimiter(RateLimiterOptions{MaxEntries: 2, Now: func() time.Time { return now }})
+	require.True(t, rl.AllowLogin("client"))
+	for i := 1; i < RateLimitLogin; i++ {
+		require.True(t, rl.AllowLogin("client"))
+	}
+	now = now.Add(time.Second)
+	require.True(t, rl.AllowDefault("route", "first"))
+	require.True(t, rl.AllowDefault("route", "second"))
+	require.False(t, rl.AllowLogin("client"))
+	require.True(t, rl.AllowLogin("other"))
+	ok, _, retry := rl.Allow(loginBucket, "new", RateLimitLogin, RateLimitWindow)
+	require.False(t, ok)
+	require.Equal(t, 2, rl.Len())
+	now = retry
+	require.True(t, rl.AllowLogin("new"))
+}
+
+func TestLoginForwardingTrustIsExplicit(t *testing.T) {
+	for _, trusted := range []string{"", "172.18.0.2/32"} {
+		t.Setenv("TRUSTED_PROXY_CIDRS", trusted)
+		rl := NewRateLimiter()
+		handler := rl.Middleware(loginBucket, 1, RateLimitWindow, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+		check := func(client string) int {
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+			req.RemoteAddr = "172.18.0.2:5012"
+			req.Header.Set("X-Forwarded-For", client)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			return response.Code
+		}
+		require.Equal(t, http.StatusNoContent, check("192.0.2.1"))
+		expected := http.StatusTooManyRequests
+		if trusted != "" {
+			expected = http.StatusNoContent
+		}
+		require.Equal(t, expected, check("192.0.2.2"))
+		require.Equal(t, http.StatusTooManyRequests, check("192.0.2.1"))
+	}
+}

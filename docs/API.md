@@ -70,7 +70,7 @@ The default tool list is unchanged.
 
 ## REST endpoints
 
-All paths below include the `/api` global prefix. Requests are rate limited to 100 per minute per client.
+All paths below include the `/api` global prefix. Requests are rate limited to 100 per minute per client. The login limiter only trusts forwarded client addresses from proxies explicitly listed in `TRUSTED_PROXY_CIDRS`. Configure each trusted proxy hop to keep separate login budgets for proxied clients.
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |

@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 )
@@ -17,6 +18,7 @@ const (
 	RateLimitPolling = 600
 	// RateLimitLogin is the strict limit for POST /api/auth/login per 60s window.
 	RateLimitLogin = 10
+	loginBucket    = "POST:/api/auth/login"
 
 	defaultMaxRateLimitEntries = 10_000
 	defaultSweepInterval       = 60 * time.Second
@@ -50,6 +52,7 @@ type RateLimiter struct {
 	lastSweep     time.Time
 	now           func() time.Time
 	clientIPFunc  func(*http.Request) string
+	loginIPFunc   func(*http.Request) string
 }
 
 // NewRateLimiter creates a memory-bounded RateLimiter.
@@ -67,8 +70,13 @@ func NewRateLimiter(opts ...RateLimiterOptions) *RateLimiter {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	loginIP := o.ClientIPFunc
 	if o.ClientIPFunc == nil {
 		o.ClientIPFunc = ClientIP
+		// Containers sharing a private bridge are not automatically trusted
+		// to choose the identity of a password attempt.
+		trusted := ParseTrustedProxyCIDRs(os.Getenv("TRUSTED_PROXY_CIDRS"))
+		loginIP = func(r *http.Request) string { return ClientIPWithTrusted(r, trusted) }
 	}
 	return &RateLimiter{
 		entries:       make(map[rateKey]rateWindow),
@@ -77,6 +85,7 @@ func NewRateLimiter(opts ...RateLimiterOptions) *RateLimiter {
 		lastSweep:     o.Now(),
 		now:           o.Now,
 		clientIPFunc:  o.ClientIPFunc,
+		loginIPFunc:   loginIP,
 	}
 }
 
@@ -101,10 +110,12 @@ func (rl *RateLimiter) Allow(bucket, clientIP string, limit int, ttl time.Durati
 
 	win, exists := rl.entries[key]
 	if !exists || !now.Before(win.expiresAt) {
-		// If map is still at hard cap after sweeping expired keys, evict the soonest-to-expire entry
-		// so memory remains strictly bounded even under spoofed-IP floods.
+		// Do not reset a login budget by admitting a different key. At
+		// capacity, recycle only unprotected windows or wait for expiry.
 		if !exists && len(rl.entries) >= rl.maxEntries {
-			rl.evictOldestLocked()
+			if retryAt := rl.evictOldestLocked(); !retryAt.IsZero() {
+				return false, 0, retryAt
+			}
 		}
 		win = rateWindow{
 			count:     1,
@@ -137,7 +148,7 @@ func (rl *RateLimiter) AllowPolling(routeKey, clientIP string) bool {
 
 // AllowLogin applies the 10 req / 60s login bucket (POST /api/auth/login).
 func (rl *RateLimiter) AllowLogin(clientIP string) bool {
-	ok, _, _ := rl.Allow("POST:/api/auth/login", clientIP, RateLimitLogin, RateLimitWindow)
+	ok, _, _ := rl.Allow(loginBucket, clientIP, RateLimitLogin, RateLimitWindow)
 	return ok
 }
 
@@ -179,7 +190,11 @@ func (rl *RateLimiter) Middleware(routeKey string, limit int, ttl time.Duration,
 		if key == "" {
 			key = r.Method + ":" + r.URL.Path
 		}
-		ip := rl.clientIPFunc(r)
+		resolve := rl.clientIPFunc
+		if key == loginBucket {
+			resolve = rl.loginIPFunc
+		}
+		ip := resolve(r)
 		allowed, _, _ := rl.Allow(key, ip, limit, ttl)
 		if !allowed {
 			WriteRateLimitExceeded(w)
@@ -206,18 +221,27 @@ func (rl *RateLimiter) sweepLocked(now time.Time) int {
 	return removed
 }
 
-func (rl *RateLimiter) evictOldestLocked() {
+func (rl *RateLimiter) evictOldestLocked() time.Time {
+	var firstExpiry time.Time
 	var oldestKey rateKey
 	var oldestExp time.Time
 	first := true
 	for k, v := range rl.entries {
+		if k.bucket == loginBucket {
+			if firstExpiry.IsZero() || v.expiresAt.Before(firstExpiry) {
+				firstExpiry = v.expiresAt
+			}
+			continue
+		}
 		if first || v.expiresAt.Before(oldestExp) {
 			oldestKey = k
 			oldestExp = v.expiresAt
 			first = false
 		}
 	}
-	if !first {
-		delete(rl.entries, oldestKey)
+	if first {
+		return firstExpiry
 	}
+	delete(rl.entries, oldestKey)
+	return time.Time{}
 }
