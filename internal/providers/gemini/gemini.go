@@ -1008,7 +1008,7 @@ func (s *Strategy) ExecutePromptStreaming(
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	cmd := exec.CommandContext(streamCtx, "gemini", geminiArgs...)
+	cmd := provider.NewStreamCommand(streamCtx, "gemini", geminiArgs...)
 	cmd.Dir = workspaceDir
 	cmd.Env = envMapToSlice(envMap)
 	cmd.Stdin = nil

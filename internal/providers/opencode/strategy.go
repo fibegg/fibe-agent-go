@@ -1828,7 +1828,7 @@ func (s *OpencodeStrategy) executePromptStreamingRun(
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, getOpencodeCommand(), opencodeArgs...)
+	cmd := provider.NewStreamCommand(runCtx, getOpencodeCommand(), opencodeArgs...)
 	cmd.Dir = workspaceDir
 	cmd.Env = envMapToSlice(env)
 

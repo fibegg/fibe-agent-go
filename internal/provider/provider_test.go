@@ -3,8 +3,10 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/fibegg/fibe-agent-go/internal/types"
 	"github.com/stretchr/testify/require"
@@ -162,4 +164,42 @@ func TestClaudeMultipleAnswersDistinguishLiteralDelimiters(t *testing.T) {
 		require.Equal(t, "allow", result["behavior"])
 		require.Equal(t, tc.want, result["updatedInput"].(map[string]any)["answers"].(map[string]string)["Colors?"])
 	}
+}
+
+func TestCancellationOnlyClosesThePrivateTurnGroup(t *testing.T) {
+	otherCtx, stopOther := context.WithCancel(context.Background())
+	defer stopOther()
+	other := NewStreamCommand(otherCtx, "/bin/sh", "-c", "read value && echo \"$value\"")
+	input, err := other.StdinPipe()
+	require.NoError(t, err)
+	output, err := other.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, other.Start())
+	defer func() { stopOther(); _ = other.Wait() }()
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	cmd := NewStreamCommand(ctx, "/bin/sh", "-c", "sleep 2 & printf x; wait")
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	first := make([]byte, 1)
+	_, err = io.ReadFull(stdout, first)
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { _, _ = io.Copy(io.Discard, stdout); done <- cmd.Wait() }()
+	stop()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(750 * time.Millisecond):
+		t.Fatal("the helper retained stdout after context cancellation")
+	}
+
+	_, err = io.WriteString(input, "still-active\n")
+	require.NoError(t, err)
+	require.NoError(t, input.Close())
+	remaining, err := io.ReadAll(output)
+	require.NoError(t, err)
+	require.Equal(t, "still-active\n", string(remaining))
 }

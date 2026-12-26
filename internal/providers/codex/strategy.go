@@ -1604,7 +1604,7 @@ func (s *OpenaiCodexStrategy) executePromptStreamingExec(
 	overrides := s.GetProviderRuntimeEnv()
 	overrides["CODEX_HOME"] = s.getCodexHomeForSession()
 
-	cmd := exec.CommandContext(runCtx, getCodexCommand(), args...)
+	cmd := provider.NewStreamCommand(runCtx, getCodexCommand(), args...)
 	cmd.Dir = playgroundDir
 	cmd.Env = provider.MergeEnv(os.Environ(), overrides)
 

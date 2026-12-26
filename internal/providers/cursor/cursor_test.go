@@ -378,3 +378,30 @@ func TestRestartingLoginRetiresOnlyTheSupersededProcess(t *testing.T) {
 	s.CancelAuth()
 	require.Eventually(t, func() bool { return next.Signal(syscall.Signal(0)) != nil }, 2*time.Second, 10*time.Millisecond)
 }
+
+func TestStopReleasesOutputHeldByCLIChild(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "cursor")
+	// The wrapper can exit immediately on a signal while a helper still
+	// holds both output pipes. Bound the helper's life even on regression.
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nsleep 2 &\nprintf ready > \"$0.ready\"\nwait\n"), 0700))
+	t.Setenv("SESSION_DIR", root)
+	t.Setenv("CURSOR_AGENT_BIN", bin)
+	t.Setenv("CURSOR_API_KEY", "")
+	t.Setenv("CURSOR_AUTH_TOKEN", "")
+	t.Setenv("CURSOR_CONFIG_HOME", "")
+	s := New(false, provider.StaticDataDirProvider{DataDir: root})
+	finished := make(chan error, 1)
+	go func() {
+		finished <- s.ExecutePromptStreaming(context.Background(), "test", "auto", func(string) {}, nil, "", nil)
+	}()
+	require.Eventually(t, func() bool { _, err := os.Stat(bin + ".ready"); return err == nil }, time.Second, 5*time.Millisecond)
+	s.InterruptAgent()
+	select {
+	case err := <-finished:
+		require.ErrorIs(t, err, provider.ErrInterrupted)
+	case <-time.After(750 * time.Millisecond):
+		<-finished
+		t.Fatal("Stop waited on an inherited output pipe")
+	}
+}

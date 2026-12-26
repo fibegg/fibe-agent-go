@@ -341,6 +341,25 @@ func (b *BaseCLI) BuildPromptWithPending(prompt, systemPrompt string) string {
 	return final
 }
 
+// NewStreamCommand gives each CLI turn a private process group. Its
+// stdout/stderr readers run until EOF before Wait. A helper inheriting
+// either pipe must therefore stop with the wrapper on cancellation.
+func NewStreamCommand(ctx context.Context, executable string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil || cmd.Process.Pid <= 0 {
+			return os.ErrProcessDone
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	return cmd
+}
+
 func (b *BaseCLI) SetStreamProcess(cmd *exec.Cmd, cancel context.CancelFunc) {
 	b.mu.Lock()
 	b.currentStreamCmd = cmd

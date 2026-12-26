@@ -639,7 +639,7 @@ func (s *Strategy) ExecutePromptStreaming(
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	cmd := exec.CommandContext(streamCtx, getAntigravityCommand(), args...)
+	cmd := provider.NewStreamCommand(streamCtx, getAntigravityCommand(), args...)
 	cmd.Dir = s.GetWorkingDir()
 	cmd.Env = s.getAntigravityProcessEnv(nil)
 	cmd.Stdin = nil

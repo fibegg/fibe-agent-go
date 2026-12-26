@@ -944,7 +944,7 @@ func (s *Strategy) ExecutePromptStreaming(
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	cmd := exec.CommandContext(streamCtx, getCursorCommand(), args...)
+	cmd := provider.NewStreamCommand(streamCtx, getCursorCommand(), args...)
 	cmd.Dir = playgroundDir
 	cmd.Env = s.buildCursorEnv()
 	cmd.Stdin = nil
