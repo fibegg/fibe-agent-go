@@ -1181,10 +1181,10 @@ export function ChatPage() {
       if (!isQueuing && state !== CHAT_STATES.AUTHENTICATED) return;
 
       send({
-        action: isQueuing
-          ? busyPolicy === 'steer'
-            ? WS_ACTION.STEER_MESSAGE
-            : WS_ACTION.QUEUE_MESSAGE
+        // Send the whole turn with a Steer preference. The server may
+        // finish the current reply before this frame arrives.
+        action: isQueuing && busyPolicy === 'queue'
+          ? WS_ACTION.QUEUE_MESSAGE
           : WS_ACTION.SEND_CHAT_MESSAGE,
         text: currentInput || '',
         ...(isQueuing ? { busyPolicy } : {}),

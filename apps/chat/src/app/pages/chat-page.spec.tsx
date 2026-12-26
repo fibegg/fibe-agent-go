@@ -18,6 +18,7 @@ import { useChatWebSocket } from '../chat/use-chat-websocket';
 import { useConversations } from '../chat/use-conversations';
 import { useVoiceRecorder } from '../chat/use-voice-recorder';
 import { useLocalStt } from '../chat/use-local-stt';
+import { useChatAttachments } from '../chat/use-chat-attachments';
 import { useChatInput } from '../chat/use-chat-input';
 import { useAgentFiles } from '../chat/use-agent-files';
 import { consumeGreeting } from '../postmessage-greeting';
@@ -330,12 +331,13 @@ vi.mock('../chat/chat-header-menus', () => ({
 }));
 
 vi.mock('../chat/chat-input-area', () => ({
-  ChatInputArea: (props: { workingElapsedMs?: number; modelMenu?: React.ReactNode; onSend: () => void; onVoiceToggle: () => void }) => (
+  ChatInputArea: (props: { workingElapsedMs?: number; modelMenu?: React.ReactNode; onSend: () => void; onSteer: () => void; onVoiceToggle: () => void }) => (
     <div
       data-testid="chat-input-area"
       data-working-elapsed-ms={String(props.workingElapsedMs ?? 0)}
     >
       {props.modelMenu}
+      <button data-testid="steer" onClick={props.onSteer} />
       <button data-testid="speech-send" onClick={() => props.onSend()} />
       <button data-testid="speech-toggle" onClick={() => props.onVoiceToggle()} />
     </div>
@@ -820,6 +822,40 @@ describe('ChatPage', () => {
       vi.mocked(useVoiceRecorder).mockReturnValue(recorder);
       vi.mocked(useLocalStt).mockReturnValue(stt);
       vi.mocked(useChatInput).mockReturnValue(input);
+    }
+  });
+
+  it('sends a complete turn with Steer as its busy policy in case the reply just finished', async () => {
+    const view = render(<ChatPage />, { wrapper });
+    await act(async () => {});
+    const input = vi.mocked(useChatInput).mock.results.at(-1)!.value;
+    const attachments = vi.mocked(useChatAttachments).mock.results.at(-1)!.value;
+    const socket = vi.mocked(useChatWebSocket).mock.results.at(-1)!.value;
+    const send = vi.fn();
+    vi.mocked(useChatWebSocket).mockReturnValue({ ...socket, state: CHAT_STATES.AWAITING_RESPONSE, send });
+    vi.mocked(useChatInput).mockReturnValue({ ...input, inputValue: 'Please use these files' });
+    vi.mocked(useChatAttachments).mockReturnValue({
+      ...attachments,
+      pendingImages: [{ filename: 'diagram.png', url: 'blob:diagram' }],
+      pendingAttachments: [{ filename: 'instructions.txt', name: 'instructions' }],
+      pendingVoiceFilename: 'clip.webm',
+    });
+    try {
+      view.rerender(<ChatPage />);
+      send.mockClear();
+      await act(async () => { fireEvent.click(screen.getByTestId('steer')); });
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        action: 'send_chat_message',
+        busyPolicy: 'steer',
+        text: 'Please use these files',
+        images: ['diagram.png'],
+        attachmentFilenames: ['instructions.txt'],
+        audioFilename: 'clip.webm',
+      });
+    } finally {
+      vi.mocked(useChatInput).mockReturnValue(input);
+      vi.mocked(useChatAttachments).mockReturnValue(attachments);
+      vi.mocked(useChatWebSocket).mockReturnValue(socket);
     }
   });
 

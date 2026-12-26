@@ -1437,3 +1437,41 @@ func TestQueueReservationLostBetweenLookupAndPreparation(t *testing.T) {
 		})
 	}
 }
+
+func TestChatSteerPolicyCrossesEndOfTurnExactlyOnce(t *testing.T) {
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		once := sync.Once{}
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			once.Do(func() { close(started); <-release })
+			onChunk("answer")
+			return nil
+		}
+	})
+	defer finish()
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	go func() { done <- h.orch.HandleWSMessage(sess, []byte(`{"action":"send_chat_message","text":"first"}`)) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first turn did not start")
+	}
+	require.NoError(t, h.orch.HandleWSMessage(sess, []byte(`{"action":"send_chat_message","busyPolicy":"steer","text":"during"}`)))
+	steers := h.strat.getSteerCalls()
+	require.Len(t, steers, 1)
+	require.Equal(t, "during", steers[0].Text)
+	finish()
+	require.NoError(t, <-done)
+	require.NoError(t, h.orch.HandleWSMessage(sess, []byte(`{"action":"send_chat_message","busyPolicy":"steer","text":"just after"}`)))
+	require.Len(t, h.strat.getSteerCalls(), 1)
+	calls := h.strat.getExecuteCalls()
+	require.Len(t, calls, 2)
+	require.Contains(t, calls[1].Prompt, "just after")
+	require.Zero(t, sess.QueuedTurnsCount())
+	require.False(t, sess.IsProcessing())
+}
