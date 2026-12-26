@@ -7,6 +7,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+
+	"github.com/fibegg/fibe-agent-go/internal/trustedfs"
 )
 
 // PlaygroundsHandler exposes HTTP handlers matching PlaygroundsController (`/api/playgrounds/*`).
@@ -118,7 +120,9 @@ func (h *PlaygroundsHandler) HandleGitStage(w http.ResponseWriter, r *http.Reque
 		Confirm bool     `json:"confirm"`
 		Repo    string   `json:"repo"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
+		return
+	}
 	res, err := h.service.StageGitFiles(r.Context(), body.Files, body.Confirm, body.Repo)
 	if err != nil {
 		WriteErrorJSON(w, NewBadRequestError(err.Error()))
@@ -133,7 +137,9 @@ func (h *PlaygroundsHandler) HandleGitUnstage(w http.ResponseWriter, r *http.Req
 		Confirm bool     `json:"confirm"`
 		Repo    string   `json:"repo"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
+		return
+	}
 	res, err := h.service.UnstageGitFiles(r.Context(), body.Files, body.Confirm, body.Repo)
 	if err != nil {
 		WriteErrorJSON(w, NewBadRequestError(err.Error()))
@@ -148,7 +154,9 @@ func (h *PlaygroundsHandler) HandleGitCommit(w http.ResponseWriter, r *http.Requ
 		Confirm bool   `json:"confirm"`
 		Repo    string `json:"repo"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
+		return
+	}
 	res, err := h.service.CommitGit(r.Context(), body.Message, body.Confirm, body.Repo)
 	if err != nil {
 		WriteErrorJSON(w, NewBadRequestError(err.Error()))
@@ -162,7 +170,9 @@ func (h *PlaygroundsHandler) HandleGitBranch(w http.ResponseWriter, r *http.Requ
 		Create string `json:"create"`
 		Repo   string `json:"repo"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
+		return
+	}
 	res, err := h.service.BranchGit(r.Context(), body.Create, body.Repo)
 	if err != nil {
 		WriteErrorJSON(w, NewBadRequestError(err.Error()))
@@ -178,7 +188,9 @@ func (h *PlaygroundsHandler) HandleGitPush(w http.ResponseWriter, r *http.Reques
 		Confirm bool   `json:"confirm"`
 		Repo    string `json:"repo"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
+		return
+	}
 	res, err := h.service.PushGit(r.Context(), body.Confirm, body.Remote, body.Branch, body.Repo)
 	if err != nil {
 		WriteErrorJSON(w, NewBadRequestError(err.Error()))
@@ -194,7 +206,9 @@ func (h *PlaygroundsHandler) HandleGitPR(w http.ResponseWriter, r *http.Request)
 		Confirm bool   `json:"confirm"`
 		Repo    string `json:"repo"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
+		return
+	}
 	res, err := h.service.CreateDraftPRWithGh(r.Context(), body.Confirm, body.Title, body.Body, body.Repo)
 	if err != nil {
 		WriteErrorJSON(w, NewBadRequestError(err.Error()))
@@ -238,7 +252,9 @@ func (h *PlaygroundsHandler) HandleSaveFile(w http.ResponseWriter, r *http.Reque
 		Content *string `json:"content"`
 		Version string  `json:"version"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxFileMutationBytes) {
+		return
+	}
 	if body.Path == nil || *body.Path == "" {
 		WriteErrorJSON(w, NewNotFoundError("Invalid path"))
 		return
@@ -284,7 +300,9 @@ func (h *PlaygroundsHandler) HandleLink(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Path *string `json:"path"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
+		return
+	}
 	if body.Path == nil || *body.Path == "" {
 		WriteErrorJSON(w, NewNotFoundError("Invalid path"))
 		return
@@ -301,7 +319,9 @@ func (h *PlaygroundsHandler) HandleUnlink(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Confirm bool `json:"confirm"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
+		return
+	}
 	if err := h.browser.UnlinkPlayground(r.Context(), body.Confirm); err != nil {
 		WriteErrorJSON(w, err)
 		return
@@ -393,7 +413,9 @@ func (h *AgentFilesHandler) HandleSaveFile(w http.ResponseWriter, r *http.Reques
 		Content *string `json:"content"`
 		Version string  `json:"version"`
 	}
-	_ = decodeOptionalJSON(r, &body)
+	if !decodeOptionalJSON(w, r, &body, maxFileMutationBytes) {
+		return
+	}
 	if body.Path == nil || *body.Path == "" {
 		WriteErrorJSON(w, NewNotFoundError("Invalid path"))
 		return
@@ -441,15 +463,44 @@ func serveRawFile(w http.ResponseWriter, r *http.Request, relPath string, raw *R
 	http.ServeContent(w, r, relPath, raw.ModTime, raw.File)
 }
 
-func decodeOptionalJSON(r *http.Request, dst any) error {
+const (
+	maxActionBytes = 1 << 20
+	// Each byte of an allowed text file can expand to six bytes in a JSON
+	// Unicode escape. Reserve separate space for the path and version.
+	maxFileMutationBytes = 6*trustedfs.MaxFileBytes + maxActionBytes
+)
+
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
 	if r.Body == nil {
-		return nil
+		return true
 	}
-	err := json.NewDecoder(r.Body).Decode(dst)
+	tooLarge := func() bool {
+		WriteErrorJSON(w, NewPayloadTooLargeError("Request body is too large"))
+		return false
+	}
+	if r.ContentLength > limit {
+		return tooLarge()
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dec := json.NewDecoder(r.Body)
+	err := dec.Decode(dst)
 	if errors.Is(err, io.EOF) {
-		return nil
+		return true
 	}
-	return err
+	if err == nil {
+		// Enforce the limit even when the first object is followed by more
+		// bytes. A mutation can never use a partially decoded request.
+		err = dec.Decode(new(struct{}))
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+	}
+	var overflow *http.MaxBytesError
+	if errors.As(err, &overflow) {
+		return tooLarge()
+	}
+	WriteErrorJSON(w, NewBadRequestError("Invalid request body"))
+	return false
 }
 
 func readFirstMultipartFile(r *http.Request) (*multipart.Part, error) {

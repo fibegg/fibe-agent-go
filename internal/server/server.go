@@ -249,6 +249,7 @@ func NewApp(opts Options) (*App, error) {
 	})
 
 	terminalMgr := terminal.NewManager(terminal.ManagerOptions{
+		MaxSessions:       cfg.GetWebsocketMaxConnections(),
 		GetPlaygroundsDir: cfg.GetPlaygroundsDir,
 		GetAgentPassword:  cfg.GetAgentPassword,
 	})
@@ -482,13 +483,13 @@ func (a *App) Shutdown(ctx context.Context) error {
 
 // --- Accessors for tests and diagnostics ---
 
-func (a *App) Config() *config.ConfigService               { return a.cfg }
-func (a *App) Orchestrator() *orchestrator.Orchestrator    { return a.orch }
-func (a *App) SessionRegistry() *orchestrator.SessionRegistry { return a.sessions }
+func (a *App) Config() *config.ConfigService                          { return a.cfg }
+func (a *App) Orchestrator() *orchestrator.Orchestrator               { return a.orch }
+func (a *App) SessionRegistry() *orchestrator.SessionRegistry         { return a.sessions }
 func (a *App) ConversationManager() *conversation.ConversationManager { return a.conversations }
-func (a *App) LocalMCP() *mcp.LocalMCPService              { return a.localMCP }
-func (a *App) Terminal() *terminal.Manager                 { return a.terminal }
-func (a *App) Checkpoints() *checkpoints.FileCheckpointsService { return a.checkpoints }
+func (a *App) LocalMCP() *mcp.LocalMCPService                         { return a.localMCP }
+func (a *App) Terminal() *terminal.Manager                            { return a.terminal }
+func (a *App) Checkpoints() *checkpoints.FileCheckpointsService       { return a.checkpoints }
 
 // --- Cross-package wiring adapters ---
 

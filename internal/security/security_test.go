@@ -582,6 +582,13 @@ func TestRenderIndexHTMLAndIndexServer(t *testing.T) {
 	rr = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/chat", nil)
 	req.Header.Set("X-Forwarded-Prefix", "/agent-1")
+	t.Setenv("TRUSTED_PROXY_CIDRS", "")
+	req.RemoteAddr = "192.0.2.1:8000"
+	req.Header.Set("X-Forwarded-For", "127.0.0.1")
+	srv.ServeIndex(rr, req, nil)
+	require.NotContains(t, rr.Body.String(), "/agent-1")
+	rr = httptest.NewRecorder()
+	t.Setenv("TRUSTED_PROXY_CIDRS", "192.0.2.1")
 	srv.ServeIndex(rr, req, nil)
 	require.Equal(t, http.StatusOK, rr.Code)
 	require.Equal(t, "text/html", rr.Header().Get("Content-Type"))

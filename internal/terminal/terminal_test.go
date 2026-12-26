@@ -345,3 +345,22 @@ func TestConcurrentTerminalResizeAndKill(t *testing.T) {
 	require.NoError(t, s.Resize(80, 24))
 	require.Zero(t, mgr.SessionCount())
 }
+
+func TestTerminalCapacityReservesBeforeStartingProcess(t *testing.T) {
+	mgr := NewManager(ManagerOptions{MaxSessions: 1})
+	defer mgr.CloseAll()
+	dir := t.TempDir()
+	results := make(chan *Session, 2)
+	for _, id := range []string{"one", "two"} {
+		go func() { s, _ := mgr.Create(id, 80, 24, dir); results <- s }()
+	}
+	a, b := <-results, <-results
+	require.NotEqual(t, a == nil, b == nil)
+	require.Equal(t, 1, mgr.SessionCount())
+	if a == nil {
+		a = b
+	}
+	mgr.Kill(a.ID)
+	_, err := mgr.Create("three", 80, 24, dir)
+	require.NoError(t, err)
+}

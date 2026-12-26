@@ -2,6 +2,7 @@ package security
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -221,4 +222,21 @@ func appendVary(h http.Header, token string) {
 		}
 	}
 	h.Set("Vary", existing+", "+token)
+}
+
+// WebSocketOrigins allows additional browser origins only when explicitly
+// named. The HTTP wildcard does not grant cross-site shell access. The
+// WebSocket library always accepts the request host and non-browser clients
+// without Origin independently of this list.
+func WebSocketOrigins() []string {
+	var origins []string
+	for _, origin := range GetCORSOriginFromEnv().Origins {
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Scheme+"://"+u.Host != origin || strings.ContainsAny(origin, "*?") {
+			continue
+		}
+		// AcceptOptions interprets square brackets as glob operators.
+		origins = append(origins, strings.NewReplacer("[", `\[`, "]", `\]`).Replace(origin))
+	}
+	return origins
 }

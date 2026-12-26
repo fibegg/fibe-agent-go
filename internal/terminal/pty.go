@@ -139,6 +139,7 @@ func (s *Session) Kill() error {
 
 // ManagerOptions configures a terminal Manager.
 type ManagerOptions struct {
+	MaxSessions       int
 	GetPlaygroundsDir func() string
 	GetAgentPassword  func() string
 	FlushInterval     time.Duration
@@ -191,6 +192,13 @@ func (m *Manager) Create(id string, cols, rows int, cwd string) (*Session, error
 	}
 	sessionCwd := ResolveCwd(cwd)
 
+	// Reserve capacity before starting a process. Concurrent upgrades must
+	// not both claim the last slot, or outlive CloseAll while spawning.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, replacing := m.sessions[id]; !replacing && m.opts.MaxSessions > 0 && len(m.sessions) >= m.opts.MaxSessions {
+		return nil, errors.New("terminal session limit reached")
+	}
 	cmd := exec.Command(shell)
 	cmd.Dir = sessionCwd
 	cmd.Env = BuildEnv(m.opts.BaseEnv)
@@ -223,13 +231,11 @@ func (m *Manager) Create(id string, cols, rows int, cwd string) (*Session, error
 		close(sess.done)
 	}()
 
-	m.mu.Lock()
 	if existing, exists := m.sessions[id]; exists {
 		delete(m.sessions, id)
 		go func() { _ = existing.Kill() }()
 	}
 	m.sessions[id] = sess
-	m.mu.Unlock()
 
 	return sess, nil
 }

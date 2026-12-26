@@ -138,7 +138,11 @@ func (s *IndexServer) ServeIndex(w http.ResponseWriter, r *http.Request, next ht
 		return
 	}
 
-	rendered := RenderIndexHTML(raw, r.Header.Get("X-Forwarded-Prefix"))
+	var prefix string
+	if peer, ok := parseAddrFromHostPort(r.RemoteAddr); ok && isAddrInPrefixes(peer.Unmap(), TrustedProxiesFromEnv()) {
+		prefix = r.Header.Get("X-Forwarded-Prefix")
+	}
+	rendered := RenderIndexHTML(raw, prefix)
 	w.Header().Set("Content-Type", "text/html")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(rendered)

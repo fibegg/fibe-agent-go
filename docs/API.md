@@ -34,7 +34,7 @@ Several values that look like env vars are Fibe settings first:
 | `systemPrompt` | `SYSTEM_PROMPT` | Inline prompt content from `fibe.yml` or `FIBE_SETTINGS_JSON`; settings promotion exposes it to child processes. A bare process env value is not a direct API input. If absent, the API uses the embedded `assets/SYSTEM_PROMPT.md` (`internal/config/system_prompt.go`). |
 | `hostRoot` | `HOST_ROOT` | Host root, default `/opt/fibe`; the local playground CLI receives `<hostRoot>/playgrounds` as `HOST_ROOT`. |
 | `postInitScript` | `POST_INIT_SCRIPT` | Shell command run once after startup; state is exposed at `GET /api/init-status`. |
-| `websocketMaxConnections` | `WEBSOCKET_MAX_CONNECTIONS` | Maximum connected chat WebSockets before oldest-client eviction; default `5`. |
+| `websocketMaxConnections` | `WEBSOCKET_MAX_CONNECTIONS` | Maximum connected chat WebSockets before oldest-client eviction. Also limits concurrent terminal shells separately. Defaults to `5`. |
 
 Direct process inputs include `PORT`, `PLAYGROUNDS_DIR`, `LOG_LEVEL`, `AGENT_PROVIDER`, `AGENT_AUTH_MODE`, provider keys, `FIBE_API_KEY`, `FIBE_API_URL`, `FIBE_DOMAIN`, `FIBE_AGENT_ID`, `CONVERSATION_ID`, CORS and frame settings, and provider runtime values such as `SESSION_DIR`.
 
@@ -383,6 +383,8 @@ Chat detects standalone and embedded modes. Unless set, `VITE_THEME_SOURCE` and 
 
 **Path:** `/ws` on the same host/port as the API, with no `/api` prefix.
 
+Both `/ws` and `/ws-terminal` check browser origins at upgrade. A browser on another host must be listed explicitly in `CORS_ORIGINS` using an HTTP or HTTPS origin including any port. A wildcard for the HTTP API does not grant browser WebSocket access. Native clients may omit Origin. The token check applies independently.
+
 **Query params:**
 
 | Param | Description |
@@ -493,6 +495,8 @@ workspace data. These events require no client action or approval.
 ## WebSocket `/ws-terminal`
 
 **Path:** `/ws-terminal` on the same host/port as the API, with no `/api` prefix.
+
+At the terminal limit, a new shell is refused. Existing shells stay connected.
 
 **Auth:** same `?token=<password>` behavior as `/ws`.
 

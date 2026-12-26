@@ -771,3 +771,24 @@ func TestLocalToolCallRequiresLoopbackPeerEvenWithCredentials(t *testing.T) {
 	h.app.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusForbidden, rec.Code)
 }
+
+func TestBrowserWebSocketOriginAndTokenAreIndependent(t *testing.T) {
+	h := newTestHarness(t, map[string]string{"AGENT_PASSWORD": "required", "CORS_ORIGINS": "https://chat.example.test"}, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, endpoint := range []string{"/ws", "/ws-terminal"} {
+		for _, origin := range []string{"https://other.example.test", "http://chat.example.test", "null", "https://chat.example.test", strings.Replace(h.wsBaseURL, "ws:", "http:", 1)} {
+			conn, res, err := websocket.Dial(ctx, h.wsBaseURL+endpoint, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": []string{origin}}})
+			if origin == "https://chat.example.test" || origin == strings.Replace(h.wsBaseURL, "ws:", "http:", 1) {
+				require.NoError(t, err)
+				_, _, err = conn.Read(ctx)
+				require.Equal(t, websocket.StatusCode(types.WSCloseUnauthorized), websocket.CloseStatus(err))
+				_ = conn.CloseNow()
+			} else {
+				require.Error(t, err)
+				require.NotNil(t, res)
+				require.Equal(t, http.StatusForbidden, res.StatusCode)
+			}
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fibegg/fibe-agent-go/internal/logger"
+	"github.com/fibegg/fibe-agent-go/internal/security"
 	"github.com/fibegg/fibe-agent-go/internal/types"
 )
 
@@ -67,7 +68,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // handles text input + JSON resize control frames, and cleans up the PTY on disconnect or exit.
 func (m *Manager) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		OriginPatterns: security.WebSocketOrigins(),
 	})
 	if err != nil {
 		return

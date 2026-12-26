@@ -161,3 +161,30 @@ func TestHTTPHandlersPlaygroundsAndAgentFiles(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 	require.Equal(t, "Invalid path", errEnv.Message)
 }
+
+func TestMutationBodyLimits(t *testing.T) {
+	const input = `{"ok":true}`
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{"", 200}, {input, 200}, {input + " ", 413}, {input + "\n{}", 413}, {`{"ok":!`, 400},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(tc.body))
+		req.ContentLength = -1
+		response := httptest.NewRecorder()
+		var value struct{ OK bool }
+		ok := decodeOptionalJSON(response, req, &value, int64(len(input)))
+		require.Equal(t, tc.status == 200, ok, tc.body)
+		require.Equal(t, tc.status, response.Code, tc.body)
+	}
+	for _, mutate := range []http.HandlerFunc{
+		(&PlaygroundsHandler{}).HandleSaveFile, (&AgentFilesHandler{}).HandleSaveFile, (&PlaygroundsHandler{}).HandleGitCommit,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString("{}"))
+		req.ContentLength = maxFileMutationBytes + 1
+		response := httptest.NewRecorder()
+		mutate(response, req)
+		require.Equal(t, http.StatusRequestEntityTooLarge, response.Code)
+	}
+}

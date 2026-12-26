@@ -13,14 +13,15 @@ import (
 
 	"github.com/fibegg/fibe-agent-go/internal/conversation"
 	"github.com/fibegg/fibe-agent-go/internal/logger"
+	"github.com/fibegg/fibe-agent-go/internal/security"
 	"github.com/fibegg/fibe-agent-go/internal/types"
 )
 
 const (
-	wsReadLimitBytes   = 25 * 1024 * 1024 // 25 MiB: accommodates 20 MiB base64 media attachments over WS
-	wsWriteTimeout     = 10 * time.Second
-	wsMessageLimit     = 60
-	wsRateLimitWindow  = 60 * time.Second
+	wsReadLimitBytes  = 25 * 1024 * 1024 // 25 MiB: accommodates 20 MiB base64 media attachments over WS
+	wsWriteTimeout    = 10 * time.Second
+	wsMessageLimit    = 60
+	wsRateLimitWindow = 60 * time.Second
 )
 
 type wsClient struct {
@@ -141,7 +142,7 @@ func (a *App) closeAllChatWebSockets() {
 
 func (a *App) handleChatWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		OriginPatterns: security.WebSocketOrigins(),
 	})
 	if err != nil {
 		return
