@@ -4,6 +4,8 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"io"
 )
 
 //go:embed assets/SYSTEM_PROMPT.md
@@ -47,7 +49,7 @@ func marshalJSONIndent(v any) ([]byte, error) {
 	return b, nil
 }
 
-// decodeJSONNumber decodes JSON preserving numeric precision as json.Number.
+// decodeJSONAny decodes JSON preserving numeric precision as json.Number.
 func decodeJSONAny(data []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -57,8 +59,8 @@ func decodeJSONAny(data []byte) (any, error) {
 	}
 	// Ensure no trailing non-whitespace garbage.
 	var extra any
-	if err := dec.Decode(&extra); err == nil {
-		return nil, &json.SyntaxError{}
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after JSON value")
 	}
 	return v, nil
 }

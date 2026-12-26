@@ -362,3 +362,50 @@ func TestProviderArgsPreservesKeyOrder(t *testing.T) {
 		)
 	})
 }
+
+func TestSettingsJSONRequiresOneCompleteValue(t *testing.T) {
+	const doc = `{"websocketMaxConnections":9007199254740991}`
+	parsed, err := decodeJSONAny([]byte(doc + " \n\t"))
+	require.NoError(t, err)
+	require.Equal(t, json.Number("9007199254740991"), parsed.(map[string]any)["websocketMaxConnections"])
+	for _, suffix := range []string{" {}", " false", " !", " {", "\ntrailing", " /* comment */"} {
+		t.Run(suffix, func(t *testing.T) {
+			raw := doc + suffix
+			_, err := decodeJSONAny([]byte(raw))
+			require.Error(t, err)
+			t.Setenv("FIBE_SETTINGS_JSON", raw)
+			require.Empty(t, readJSONSettings())
+			require.Empty(t, jsonRecordFromAny(raw))
+		})
+	}
+}
+
+func TestSettingsNumericBoundariesBeforeAndAfterPromotion(t *testing.T) {
+	const limit = 9007199254740991
+	for _, value := range []json.Number{"9007199254740991", "9007199254740992", "9223372036854775807"} {
+		t.Run(value.String(), func(t *testing.T) {
+			clearManagedEnv(t, allSettingsEnvKeys...)
+			withTempCwd(t)
+			cfg := newConfigWithJSON(t, map[string]any{
+				"websocketMaxConnections":     value,
+				"ocrConversionMaxBytes":       value,
+				"ocrConversionMaxOutputBytes": value,
+			})
+			limits := func() []int {
+				return []int{cfg.GetWebsocketMaxConnections(), cfg.GetOCRConversionMaxBytes(), cfg.GetOCRConversionMaxOutputBytes()}
+			}
+			want := []int{5, 10 * 1024 * 1024, 25 * 1024 * 1024}
+			if value == "9007199254740991" {
+				want = []int{limit, limit, limit}
+			}
+			require.Equal(t, want, limits())
+			require.NoError(t, ApplyFibeSettings())
+			require.Equal(t, want, limits())
+			t.Setenv("WEBSOCKET_MAX_CONNECTIONS", "11")
+			t.Setenv("FIBE_OCR_CONVERSION_MAX_BYTES", "12")
+			t.Setenv("FIBE_OCR_CONVERSION_MAX_OUTPUT_BYTES", "13")
+			require.NoError(t, ApplyFibeSettings())
+			require.Equal(t, []int{11, 12, 13}, limits())
+		})
+	}
+}
