@@ -20,6 +20,8 @@ export function useLocalStt() {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [progress, setProgress] = useState<LocalSttProgress[]>([]);
   const workerRef = useRef<Worker | null>(null);
+  const nextId = useRef(0);
+  const pendingRef = useRef(new Map<string, () => void>());
 
   useEffect(() => {
     workerRef.current = new Worker(
@@ -58,73 +60,71 @@ export function useLocalStt() {
       }
     };
 
-    workerRef.current.addEventListener('message', onMessageReceived);
-
+    const worker = workerRef.current;
+    const pending = pendingRef.current;
+    worker.addEventListener('message', onMessageReceived);
     return () => {
-      if (workerRef.current) {
-        workerRef.current.terminate();
-        workerRef.current = null;
-      }
+      workerRef.current = null;
+      worker.removeEventListener('message', onMessageReceived);
+      for (const cancel of pending.values()) cancel();
+      worker.terminate();
     };
   }, []);
 
   const transcribe = useCallback(
     (audioUrlOrBlob: string | Blob): Promise<string> => {
       return new Promise((resolve, reject) => {
-        if (!workerRef.current) {
-          reject(new Error('Worker not initialized'));
-          return;
-        }
-
-        setIsTranscribing(true);
-        const id = Date.now().toString();
-
-        const onMessage = (e: MessageEvent) => {
-          if (e.data.id === id) {
-            if (e.data.type === 'complete') {
-              workerRef.current?.removeEventListener('message', onMessage);
-              setIsTranscribing(false);
-              resolve(e.data.text);
-            } else if (e.data.type === 'error') {
-              workerRef.current?.removeEventListener('message', onMessage);
-              setIsTranscribing(false);
-              reject(new Error(e.data.error));
-            }
-          }
+        const worker = workerRef.current;
+        if (!worker) return reject(new Error('Worker not initialized'));
+        const pending = pendingRef.current;
+        const id = String(++nextId.current);
+        const request = new AbortController();
+        let context: AudioContext | undefined;
+        const closeAudio = () => {
+          if (!context) return;
+          void context.close().catch(console.error);
+          context = undefined;
         };
-
-        workerRef.current.addEventListener('message', onMessage);
+        const finish = (text: string, error?: unknown) => {
+          if (!pending.delete(id)) return;
+          worker.removeEventListener('message', onMessage);
+          if (workerRef.current === worker) setIsTranscribing(pending.size > 0);
+          if (error) reject(error);
+          else resolve(text);
+        };
+        const onMessage = (e: MessageEvent) => {
+          if (e.data.id !== id) return;
+          if (e.data.type === 'complete') finish(e.data.text);
+          if (e.data.type === 'error') finish('', new Error(e.data.error));
+        };
+        pending.set(id, () => {
+          request.abort();
+          closeAudio();
+          finish('', new DOMException('Transcription canceled', 'AbortError'));
+        });
+        setIsTranscribing(true);
+        worker.addEventListener('message', onMessage);
 
         const processAudio = async () => {
           try {
-            let arrayBuffer: ArrayBuffer;
-            if (typeof audioUrlOrBlob === 'string') {
-              const res = await fetch(audioUrlOrBlob);
-              arrayBuffer = await res.arrayBuffer();
-            } else {
-              arrayBuffer = await audioUrlOrBlob.arrayBuffer();
-            }
-
-            const audioContext = new (window.AudioContext ||
-              window.webkitAudioContext)({
+            const audio = typeof audioUrlOrBlob === 'string'
+              ? await fetch(audioUrlOrBlob, { signal: request.signal })
+              : audioUrlOrBlob;
+            const data = await audio.arrayBuffer();
+            if (request.signal.aborted) return;
+            context = new (window.AudioContext || window.webkitAudioContext)({
               sampleRate: 16000,
             });
-            const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-            const float32Data = audioBuffer.getChannelData(0);
-
-            workerRef.current?.postMessage({
-              type: 'transcribe',
-              id,
-              audio: float32Data,
-            });
-          } catch (err) {
-            workerRef.current?.removeEventListener('message', onMessage);
-            setIsTranscribing(false);
-            reject(err);
+            const buffer = await context.decodeAudioData(data);
+            if (request.signal.aborted) return;
+            worker.postMessage({ type: 'transcribe', id, audio: buffer.getChannelData(0) });
+          } catch (error) {
+            finish('', error);
+          } finally {
+            closeAudio();
           }
         };
-
-        processAudio();
+        void processAudio();
       });
     },
     [],

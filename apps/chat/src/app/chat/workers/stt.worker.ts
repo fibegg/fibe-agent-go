@@ -13,8 +13,12 @@ class PipelineSingleton {
 
   static async getInstance(progress_callback?: any) {
     if (this.instance === null) {
-      this.instance = pipeline(this.task, this.model, { 
-        progress_callback 
+      this.instance = pipeline(this.task, this.model, {
+        progress_callback,
+      }).catch((error: unknown) => {
+        // A failed download must not poison future attempts in this worker.
+        this.instance = null;
+        throw error;
       });
     }
     return this.instance;

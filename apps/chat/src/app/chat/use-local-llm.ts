@@ -23,18 +23,20 @@ export function useLocalLlm({ enabled = false }: { enabled?: boolean } = {}) {
   const engineRef = useRef<MLCEngineInterface | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setIsReady(false);
+      setIsGenerating(false);
+      setProgress([]);
+      return;
+    }
 
     let active = true;
 
+    const worker = new Worker(
+      new URL('./workers/llm.worker.ts', import.meta.url),
+      { type: 'module' },
+    );
     const initializeEngine = async () => {
-      const worker = new Worker(
-        new URL('./workers/llm.worker.ts', import.meta.url),
-        {
-          type: 'module',
-        },
-      );
-
       const selectedModel = 'Phi-3-mini-4k-instruct-q4f16_1-MLC';
 
       try {
@@ -57,9 +59,14 @@ export function useLocalLlm({ enabled = false }: { enabled?: boolean } = {}) {
         if (active) {
           engineRef.current = engine;
           setIsReady(true);
+        } else {
+          await engine.unload();
         }
       } catch (err) {
-        console.error('Failed to load WebLLM Engine:', err);
+        if (active) {
+          worker.terminate();
+          console.error('Failed to load WebLLM Engine:', err);
+        }
       }
     };
 
@@ -68,8 +75,10 @@ export function useLocalLlm({ enabled = false }: { enabled?: boolean } = {}) {
     return () => {
       active = false;
       if (engineRef.current) {
-        engineRef.current.unload().catch(console.error);
+        void engineRef.current.unload().catch(console.error).finally(() => worker.terminate());
         engineRef.current = null;
+      } else {
+        worker.terminate();
       }
     };
   }, [enabled]);

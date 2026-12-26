@@ -102,3 +102,29 @@ describe('useLocalLlm', () => {
     expect(result.current.progress[0].file).toBe('loading weights');
   });
 });
+
+it.each([true, false])('disposes late local engine startup, pending=%s', async (pending) => {
+  const unload = vi.fn().mockResolvedValue(undefined);
+  const terminate = vi.fn();
+  vi.stubGlobal('Worker', class { terminate = terminate; });
+  let finish!: () => void;
+  vi.mocked(webllm.CreateWebWorkerMLCEngine).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ unload } as unknown as Awaited<ReturnType<typeof webllm.CreateWebWorkerMLCEngine>>);
+    }),
+  );
+  try {
+    const { result, rerender } = renderHook((enabled) => useLocalLlm({ enabled }), { initialProps: true });
+    if (!pending) {
+      await act(async () => finish());
+      expect(result.current.isReady).toBe(true);
+    }
+    rerender(false);
+    await act(async () => { if (pending) finish(); });
+    expect(result.current.isReady).toBe(false);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(unload).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
