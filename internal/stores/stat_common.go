@@ -14,6 +14,19 @@ type FileIdentity struct {
 	Size        int64
 }
 
+// Some Linux filesystems omit creation time entirely. Use an explicit
+// unavailable marker instead of ctime, which changes when publishing an
+// atomic rename or creating another file in the parent directory. Device,
+// inode and the file's modification time and size remain part of the proof.
+const birthTimeUnavailable int64 = -1
+
+func stableBirthTime(ns int64) int64 {
+	if ns == 0 {
+		return birthTimeUnavailable
+	}
+	return ns
+}
+
 // IdentityString formats "dev:ino:birthtimeNs", returning an error if ino or birthtimeNs is zero.
 func IdentityString(dev, ino uint64, birthtimeNs int64) (string, error) {
 	if ino == 0 || birthtimeNs == 0 {

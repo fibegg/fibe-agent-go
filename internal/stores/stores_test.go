@@ -415,3 +415,21 @@ func TestModeFlushRetriesFailedWriteAndRejectsLateSet(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, value, s.Get())
 }
+
+func TestUnavailableBirthTimeKeepsFileVersionFences(t *testing.T) {
+	version := func(dev, ino uint64, birth, mtime, size int64) string {
+		t.Helper()
+		value, err := FileVersionString(dev, ino, stableBirthTime(birth), mtime, size)
+		require.NoError(t, err)
+		return value
+	}
+	before := version(3, 5, 0, 10, 9)
+	require.Equal(t, before, version(3, 5, 0, 10, 9))
+	require.NotEqual(t, before, version(4, 5, 0, 10, 9))
+	require.NotEqual(t, before, version(3, 6, 0, 10, 9))
+	require.NotEqual(t, before, version(3, 5, 0, 11, 9))
+	require.NotEqual(t, before, version(3, 5, 0, 10, 10))
+	require.NotEqual(t, before, version(3, 5, 7, 10, 9))
+	_, err := FileVersionString(3, 0, birthTimeUnavailable, 10, 9)
+	require.Error(t, err)
+}
