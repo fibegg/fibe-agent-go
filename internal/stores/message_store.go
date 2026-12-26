@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,14 @@ type snapshotFailure struct {
 	writer     string
 	directory  string
 	generation string
+	admission  *failedAdmission
+}
+
+// A new request never reached the provider. Recovery must first prove the
+// request was removed, without changing any prior receipt or cancellation.
+type failedAdmission struct {
+	requestID string
+	guard     *generationMetadata
 }
 
 func canonicalStorePath(p string) string {
@@ -113,6 +122,7 @@ type generationMetadata struct {
 }
 
 type checkpointOptions struct {
+	newRequestID       string
 	cancelID           string
 	requirePublication bool
 }
@@ -783,6 +793,10 @@ func (s *MessageStore) latchSnapshotFailure() {
 		s.LatchDeliveryLookup()
 		return
 	}
+	s.rememberFailure(snapshotFailure{writer: s.writerID, directory: dir, generation: gen})
+}
+
+func (s *MessageStore) rememberFailure(failure snapshotFailure) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.retired {
@@ -791,17 +805,21 @@ func (s *MessageStore) latchSnapshotFailure() {
 	key := canonicalStorePath(s.storePath)
 	unavailablePathsMu.Lock()
 	defer unavailablePathsMu.Unlock()
-	failure := snapshotFailure{s.writerID, dir, gen}
-	if prior, exists := unavailablePaths[key]; exists && (prior == nil || *prior != failure) {
-		unavailablePaths[key] = nil
-		return
+	if prior, exists := unavailablePaths[key]; exists {
+		if prior == nil || prior.writer != failure.writer || prior.directory != failure.directory ||
+			prior.generation != failure.generation || failure.admission != nil {
+			unavailablePaths[key] = nil
+			return
+		}
+		// A failed retry still needs the original admission guard.
+		failure.admission = prior.admission
 	}
 	unavailablePaths[key] = &failure
 }
 
-// PrepareDelivery retries an ordinary failed snapshot before an identified send.
-// Reads and background workers never lift a latch. A checkpoint or publication
-// failure remains closed until retirement or restart.
+// PrepareDelivery retries a failed snapshot or rolled-back new admission.
+// Reads and background workers never lift a latch. Failures after acceptance
+// remain closed until retirement or restart.
 func (s *MessageStore) PrepareDelivery(generation string) bool {
 	key := canonicalStorePath(s.storePath)
 	unavailablePathsMu.RLock()
@@ -813,11 +831,11 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 	if failure.generation != "" && failure.generation != generation {
 		return false
 	}
-	valid := func() bool {
+	valid := func(restore bool) bool {
 		s.proofMu.Lock()
 		defer s.proofMu.Unlock()
 		s.mu.RLock()
-		blocked := s.suspended || s.closed
+		blocked := s.suspended || s.closed || (failure.admission != nil && s.indexByID[failure.admission.requestID] != nil)
 		s.mu.RUnlock()
 		if blocked || !s.matchesGenerationNoLock(generation) || s.tombstoned() {
 			return false
@@ -827,10 +845,35 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 			return false
 		}
 		meta, err := s.readGenerationMetadataNoLock()
-		return err == nil && meta != nil && !meta.Unconfirmed && meta.Generation == generation &&
-			(meta.Publication == nil || meta.Publication.Directory == dir)
+		if err != nil || meta == nil || meta.Generation != generation || (meta.Publication != nil && meta.Publication.Directory != dir) {
+			return false
+		}
+		if failure.admission == nil {
+			return !meta.Unconfirmed
+		}
+
+		// The phase-one guard may or may not have reached disk. The generation,
+		// receipt proofs and cancellation fence must match the pre-send state.
+		expected := *failure.admission.guard
+		expected.Unconfirmed = meta.Unconfirmed
+		if !reflect.DeepEqual(&expected, meta) {
+			return false
+		}
+		unavailablePathsMu.RLock()
+		current := unavailablePaths[key] == failure
+		unavailablePathsMu.RUnlock()
+		if !current || !restore || !meta.Unconfirmed {
+			return current
+		}
+		meta.Unconfirmed = false
+		data, err := marshalCompactNoEscape(meta)
+		if err != nil {
+			return false
+		}
+		_, err = s.writeDurably(s.generationPath, string(data), false, true)
+		return err == nil
 	}
-	if !valid() || s.writer.Flush(true) != nil || !valid() {
+	if !valid(false) || s.writer.Flush(true) != nil || !valid(true) {
 		return false
 	}
 	unavailablePathsMu.Lock()
@@ -1626,6 +1669,14 @@ func (s *MessageStore) Flush(strict bool) error {
 	return s.writer.Drain(strict)
 }
 
+// FlushNewRequestAdmission is only for a newly inserted request, before
+// acceptance or dispatch. The caller must remove that request on failure.
+func (s *MessageStore) FlushNewRequestAdmission(generation, requestID string) error {
+	return s.checkpoint(generation, nil, checkpointOptions{
+		requirePublication: true, newRequestID: requestID,
+	})
+}
+
 // FlushRequestAdmission durably checkpoints an admitted identified request under generation.
 func (s *MessageStore) FlushRequestAdmission(generation string) error {
 	return s.checkpoint(generation, nil, checkpointOptions{
@@ -1778,7 +1829,7 @@ func (s *MessageStore) AdmitScheduledRequest(req ScheduledRequestAdmission) (typ
 	if !ok {
 		return types.StoredMessage{}, errors.New("Invalid requestId")
 	}
-	if req.StoreGeneration == "" || !s.CanAcceptDelivery(req.StoreGeneration) {
+	if req.StoreGeneration == "" || !s.PrepareDelivery(req.StoreGeneration) {
 		return types.StoredMessage{}, &DeliveryError{Err: ErrStoreGenerationChanged, MessageID: id}
 	}
 	if s.WasRequestCancelled(id) {
@@ -1830,7 +1881,7 @@ func (s *MessageStore) AdmitScheduledRequest(req ScheduledRequestAdmission) (typ
 	if err != nil {
 		return types.StoredMessage{}, err
 	}
-	if err := s.FlushRequestAdmission(req.StoreGeneration); err != nil {
+	if err := s.FlushNewRequestAdmission(req.StoreGeneration, id); err != nil {
 		_, _ = s.RemoveByID(id, false)
 		return types.StoredMessage{}, err
 	}
@@ -2067,6 +2118,7 @@ func (s *MessageStore) checkpoint(
 
 		var rollback func()
 		var recoveryGuard *generationMetadata
+		var directory string
 
 		fail := func(err error, holdingProofMu bool) error {
 			if rollback != nil {
@@ -2075,6 +2127,13 @@ func (s *MessageStore) checkpoint(
 				s.mu.Unlock()
 			}
 			if errors.Is(err, ErrStoreGenerationChanged) && rollback == nil {
+				return err
+			}
+			if holdingProofMu && opts.newRequestID != "" && rollback == nil && recoveryGuard != nil {
+				s.rememberFailure(snapshotFailure{
+					writer: s.writerID, directory: directory, generation: generation,
+					admission: &failedAdmission{requestID: opts.newRequestID, guard: recoveryGuard},
+				})
 				return err
 			}
 			s.LatchDeliveryLookup()
@@ -2090,7 +2149,6 @@ func (s *MessageStore) checkpoint(
 					}
 				}
 			}
-			_ = holdingProofMu
 			return err
 		}
 

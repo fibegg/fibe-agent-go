@@ -1516,3 +1516,44 @@ func TestDeliveryValidatesEveryUploadBeforeRecordingOrStarting(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedNewAdmissionRetryRunsOnceAfterStorageRecovers(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod cannot make a temporary directory unwritable to root")
+	}
+	calls := make(chan string, 4)
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			calls <- prompt
+			onChunk("answer")
+			return nil
+		}
+	})
+	const conv = conversation.InboxConversationID
+	scope := h.orch.ResolveDeliveryScope(conv, true)
+	require.True(t, scope.Accepted)
+	store := h.convMgr.Get(conv).MessageStore
+	dir := filepath.Dir(store.StorePath())
+	req := SendMessageRequest{Text: "test", ConversationID: conv, RequestID: uuid.NewString(), StoreGeneration: scope.StoreGeneration}
+	require.NoError(t, os.Chmod(dir, 0500))
+	defer os.Chmod(dir, 0700)
+	result, err := h.orch.SendMessageFromAPI(context.Background(), req)
+	require.True(t, err != nil || !result.Accepted)
+	require.Empty(t, calls)
+	_, ok := store.GetByID(req.RequestID)
+	require.False(t, ok)
+	require.False(t, store.PrepareDelivery(scope.StoreGeneration))
+	require.NoError(t, os.Chmod(dir, 0700))
+	retry, err := h.orch.SendMessageFromAPI(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, retry.Accepted, "%+v", retry)
+	waitForCondition(t, 5*time.Second, "request completed", func() bool {
+		state, ok := store.GetCommittedRequestState(req.RequestID, req.StoreGeneration)
+		return ok && state.ExecutionState == "completed" && !h.orch.IsProcessing()
+	})
+	replay, err := h.orch.SendMessageFromAPI(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, replay.Accepted)
+	require.Equal(t, "completed", replay.ExecutionState)
+	require.Len(t, calls, 1)
+}

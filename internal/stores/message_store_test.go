@@ -1136,3 +1136,74 @@ func TestHydrationOrdersMissingRemoteHistoryAndPreservesLocalAuthority(t *testin
 	require.Equal(t, []types.StoredMessage{remote[3], remote[2], remote[0], local}, readDurableHistory(t, dir))
 	require.Equal(t, "last", remote[0].ID)
 }
+
+func TestFailedNewAdmissionRequiresRollbackAndOriginalProof(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		phase int
+	}{
+		{"guard", 1}, {"history", 2}, {"confirmation", 3}, {"fence added", 3}, {"another failure", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTestMessageStore(t, dir, "encrypted")
+			gen, err := s.DeliveryGeneration()
+			require.NoError(t, err)
+			id, _ := admitHelper(t, s, gen, "completed")
+			require.NoError(t, s.FlushRequestAdmission(gen))
+			require.NoError(t, s.MarkRequestRunning(id))
+			reply, err := s.Add(AddMessageOptions{Role: "assistant", Body: "answer", ReplyRequestID: id})
+			require.NoError(t, err)
+			require.NoError(t, s.CommitScheduledReply(id, reply.ID, func() bool { return s.MatchesGeneration(gen) }))
+			peer := openTestMessageStore(t, dir, "encrypted")
+			req := ScheduledRequestAdmission{RequestID: uuid.NewString(), Text: "retry", Fingerprint: "retry", StoreGeneration: gen}
+			var calls int
+			rename := s.fs.rename
+			s.fs.rename = func(oldPath, newPath string) error {
+				calls++
+				if calls == tc.phase {
+					return errors.New("injected rename fault")
+				}
+				return rename(oldPath, newPath)
+			}
+			_, err = s.AdmitScheduledRequest(req)
+			require.ErrorContains(t, err, "injected rename fault")
+			s.fs.rename = rename
+			_, ok := s.GetByID(req.RequestID)
+			require.False(t, ok)
+			require.False(t, s.CanAcceptDelivery(gen))
+			require.False(t, peer.PrepareDelivery(gen))
+			require.False(t, s.PrepareDelivery(uuid.NewString()))
+			switch tc.name {
+			case "history":
+				s.fs.rename = func(oldPath, newPath string) error { return errors.New("proof unavailable") }
+				require.False(t, s.PrepareDelivery(gen))
+				require.False(t, s.CanAcceptDelivery(gen))
+				s.fs.rename = rename
+			case "fence added":
+				meta, err := s.readGenerationMetadataNoLock()
+				require.NoError(t, err)
+				meta.Cancelled = []string{req.RequestID}
+				data, err := json.Marshal(meta)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(s.GenerationPath(), data, 0600))
+				require.False(t, s.PrepareDelivery(gen))
+				require.True(t, s.WasRequestCancelled(req.RequestID))
+				return
+			case "another failure":
+				peer.LatchDeliveryLookup()
+				require.False(t, s.PrepareDelivery(gen))
+				return
+			}
+			require.True(t, s.PrepareDelivery(gen))
+			require.Len(t, readDurableHistory(t, dir, "encrypted"), 2)
+			prior, ok := s.GetCommittedRequestState(id, gen)
+			require.True(t, ok)
+			require.Equal(t, "completed", prior.ExecutionState)
+			msg, err := s.AdmitScheduledRequest(req)
+			require.NoError(t, err)
+			require.Equal(t, req.RequestID, msg.ID)
+			require.Len(t, readDurableHistory(t, dir, "encrypted"), 3)
+		})
+	}
+}

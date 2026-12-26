@@ -3078,7 +3078,9 @@ func (o *Orchestrator) addUserMessageAndEmit(
 	}
 
 	var flushErr error
-	if admission != nil {
+	if admission != nil && admission.existing == nil {
+		flushErr = msgStore.FlushNewRequestAdmission(admission.delivery.generation, userMsg.ID)
+	} else if admission != nil {
 		flushErr = msgStore.FlushRequestAdmission(admission.delivery.generation)
 	} else {
 		flushErr = msgStore.Flush(true)
