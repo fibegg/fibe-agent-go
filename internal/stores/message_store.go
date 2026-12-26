@@ -1508,7 +1508,7 @@ func (s *MessageStore) Reset() error {
 	return nil
 }
 
-// MergeHydratedHistory prepends missing remote non-attributed messages and strictly flushes.
+// MergeHydratedHistory merges missing unattributed messages in chronological order and strictly flushes.
 func (s *MessageStore) MergeHydratedHistory(messages []types.StoredMessage) error {
 	if len(messages) == 0 {
 		return nil
@@ -1538,14 +1538,30 @@ func (s *MessageStore) MergeHydratedHistory(messages []types.StoredMessage) erro
 		s.mu.Unlock()
 		return nil
 	}
-	// The API returns recent messages first. Preserve tie order and the
-	// local suffix, which includes this process's delivery receipts.
+	// The API returns recent messages first, without a boundary at the
+	// oldest local entry. A restored volume can lag behind the remote copy.
 	sort.SliceStable(missing, func(i, j int) bool {
 		a, _ := time.Parse(time.RFC3339Nano, missing[i].CreatedAt)
 		b, _ := time.Parse(time.RFC3339Nano, missing[j].CreatedAt)
 		return a.Before(b)
 	})
-	s.messages = append(missing, s.messages...)
+	// Preserve the relative order and identity of local rows, including
+	// receipts. For ties or unknown dates keep remote rows before local ones.
+	local := s.messages
+	merged := make([]*types.StoredMessage, 0, len(local)+len(missing))
+	for _, remote := range missing {
+		remoteAt, _ := time.Parse(time.RFC3339Nano, remote.CreatedAt)
+		for len(local) > 0 {
+			localAt, err := time.Parse(time.RFC3339Nano, local[0].CreatedAt)
+			if err != nil || !localAt.Before(remoteAt) {
+				break
+			}
+			merged = append(merged, local[0])
+			local = local[1:]
+		}
+		merged = append(merged, remote)
+	}
+	s.messages = append(merged, local...)
 	s.rebuildIndexLocked()
 	s.mu.Unlock()
 

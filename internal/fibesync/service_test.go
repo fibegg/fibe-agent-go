@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fibegg/fibe-agent-go/internal/provider"
+	"github.com/fibegg/fibe-agent-go/internal/stores"
 	"github.com/fibegg/fibe-agent-go/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -846,4 +847,59 @@ func TestMobilePreviewRespectsUploadLimitAndWakesWaitingChats(t *testing.T) {
 	release()
 	require.Eventually(t, func() bool { return pushes.Load() == count }, time.Second, time.Millisecond)
 	require.Equal(t, int32(count), uploads.Load())
+}
+
+func TestHydrationMergesRecentRemoteRowsAcrossLocalPageBoundaries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/api/agents/agent-1/messages", r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"content":[
+			{"id":"newest","role":"assistant","body":"remote","created_at":"2026-03-19T10:02:00Z"},
+			{"id":"newest","role":"assistant","body":"duplicate","created_at":"2026-03-19T10:02:00Z"},
+			{"id":"local","role":"user","body":"stale","created_at":"2026-03-19T10:01:00Z"},
+			{"id":"foreign","role":"assistant","replyRequestId":"other","created_at":"2026-03-19T10:01:00Z"},
+			{"id":"between","role":"user","created_at":"2026-03-19T10:00:00.002Z"},
+			{"id":"same","role":"user","created_at":"2026-03-19T12:00:00+02:00"},
+			{"id":"oldest","role":"user","created_at":"2026-03-19T09:59:00Z"}
+		]}`)
+	}))
+	defer srv.Close()
+	svc := NewService(StaticConfig{
+		SyncEnabled: true, HydrateEnabled: true, APIURL: srv.URL, APIKey: "key", AgentID: "agent-1",
+	}, fastOptions())
+	defer svc.Close()
+	opts := stores.MessageStoreOptions{DataDir: t.TempDir(), EncryptionKey: "encrypted"}
+	store := stores.NewMessageStore(opts)
+	defer store.Close()
+	store.Hydrate([]types.StoredMessage{
+		{ID: "local", Role: "user", Body: "authoritative", CreatedAt: "2026-03-19T10:00:00Z"},
+		{ID: "reply", Role: "assistant", ReplyRequestID: "local", CreatedAt: "2026-03-19T10:01:00Z"},
+	})
+	for range 2 {
+		raw, ok := svc.Hydrate(t.Context(), SyncTypeMessages)
+		require.True(t, ok)
+		var remote []types.StoredMessage
+		require.NoError(t, json.Unmarshal([]byte(raw), &remote))
+		require.NoError(t, store.MergeHydratedHistory(remote))
+	}
+	require.NoError(t, store.Close())
+	reopened := stores.NewMessageStore(opts)
+	defer reopened.Close()
+	var before *string
+	limit := 1
+	for i, id := range []string{"newest", "reply", "between", "local", "same", "oldest"} {
+		page, more, ok := reopened.Page(&limit, before)
+		require.True(t, ok)
+		require.Len(t, page, 1)
+		require.Equal(t, id, page[0].ID)
+		require.Equal(t, i < 5, more)
+		before = &page[0].ID
+	}
+	local, ok := reopened.GetByID("local")
+	require.True(t, ok)
+	require.Equal(t, "authoritative", local.Body)
+	reply, ok := reopened.GetByID("reply")
+	require.True(t, ok)
+	require.Equal(t, "local", reply.ReplyRequestID)
 }
