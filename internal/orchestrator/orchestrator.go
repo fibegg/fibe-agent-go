@@ -295,6 +295,10 @@ type Orchestrator struct {
 
 	usageBroadcastSeq atomic.Uint64
 
+	// Serialize changes and broadcasts so a slow write cannot announce an
+	// older preference after a newer one has already been applied.
+	preferenceMu sync.Mutex
+
 	unsubMu      sync.Mutex
 	unsubscribes []func()
 
@@ -685,6 +689,8 @@ func (o *Orchestrator) GetAgentMode() string {
 
 // SetAgentMode validates, persists, and broadcasts a new agent mode. Returns "" if invalid.
 func (o *Orchestrator) SetAgentMode(mode string) string {
+	o.preferenceMu.Lock()
+	defer o.preferenceMu.Unlock()
 	if o.agentModeStore == nil {
 		resolved := types.ResolveAgentMode(mode)
 		if resolved == "" {
@@ -697,8 +703,21 @@ func (o *Orchestrator) SetAgentMode(mode string) string {
 	if !ok || resolved == "" {
 		return ""
 	}
+	err := o.agentModeStore.Flush()
 	o.sessions.Broadcast(types.WSEventAgentModeUpdated, map[string]any{"mode": resolved})
+	o.reportPreferenceWrite("Agent mode", err)
 	return resolved
+}
+
+// A preference still takes effect in memory following a failed write. Keep
+// clients in sync and warn them without forwarding disk paths or raw errors.
+func (o *Orchestrator) reportPreferenceWrite(label string, err error) {
+	if err != nil {
+		o.sessions.Broadcast(types.WSEventNotify, map[string]any{
+			"level":   "warning",
+			"message": label + " changed but could not be saved. Try again before restarting the Agent.",
+		})
+	}
 }
 
 // modelStore and effortStore ask for the store on each use, because erasing the default conversation replaces it.
@@ -3939,22 +3958,30 @@ func syncActivity(target *fibesync.FibeSyncService, store *stores.ActivityStore,
 }
 
 func (o *Orchestrator) handleSetModel(model string) error {
+	o.preferenceMu.Lock()
+	defer o.preferenceMu.Unlock()
+	var err error
 	value := strings.TrimSpace(model)
 	if store := o.modelStore(); store != nil {
 		value = store.Set(model)
-		_ = store.Flush()
+		err = store.Flush()
 	}
 	o.sessions.Broadcast(types.WSEventModelUpdated, map[string]any{"model": value})
+	o.reportPreferenceWrite("Model", err)
 	return nil
 }
 
 func (o *Orchestrator) handleSetEffort(effort string) error {
+	o.preferenceMu.Lock()
+	defer o.preferenceMu.Unlock()
+	var err error
 	value := types.ResolveEffort(effort)
 	if store := o.effortStore(); store != nil {
 		value = store.Set(effort)
-		_ = store.Flush()
+		err = store.Flush()
 	}
 	o.sessions.Broadcast(types.WSEventEffortUpdated, map[string]any{"effort": value})
+	o.reportPreferenceWrite("Effort", err)
 	return nil
 }
 

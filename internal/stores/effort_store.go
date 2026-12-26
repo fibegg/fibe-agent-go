@@ -144,12 +144,13 @@ func (s *EffortStore) Set(effort string) string {
 	defer s.schedMu.Unlock()
 
 	s.mu.Lock()
+	if s.closed {
+		previous := s.cached
+		s.mu.Unlock()
+		return previous
+	}
 	s.cached = value
 	s.loaded = true
-	if s.closed {
-		s.mu.Unlock()
-		return value
-	}
 	s.writeSeq++
 	s.mu.Unlock()
 
@@ -167,16 +168,15 @@ func (s *EffortStore) Flush() error {
 		return nil
 	}
 	if dirty {
-		return s.writer.Flush(false)
+		return s.writer.Flush(true)
 	}
-	return s.writer.Drain(false)
+	return s.writer.Drain(true)
 }
 
 // Close flushes pending effort writes and stops the background writer goroutine.
 func (s *EffortStore) Close() error {
-	_ = s.Flush()
-
 	s.schedMu.Lock()
+	err := s.Flush()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -189,5 +189,5 @@ func (s *EffortStore) Close() error {
 	s.schedMu.Unlock()
 
 	s.writer.Close()
-	return nil
+	return err
 }

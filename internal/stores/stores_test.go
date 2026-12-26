@@ -10,6 +10,7 @@ import (
 
 	"github.com/fibegg/fibe-agent-go/internal/crypto"
 	"github.com/fibegg/fibe-agent-go/internal/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -432,4 +433,45 @@ func TestUnavailableBirthTimeKeepsFileVersionFences(t *testing.T) {
 	require.NotEqual(t, before, version(3, 5, 7, 10, 9))
 	_, err := FileVersionString(3, 0, birthTimeUnavailable, 10, 9)
 	require.Error(t, err)
+}
+
+func TestPreferencesRetryAWriteAfterStorageIsRepairedWithoutReediting(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state")
+	require.NoError(t, os.WriteFile(root, []byte("temporarily unavailable"), 0o600))
+	type setting interface {
+		Get() string
+		Flush() error
+		Close() error
+	}
+	model := func() *ModelStore { return NewModelStore(ModelStoreOptions{DataDir: root, DefaultModel: "baseline"}) }
+	effort := func() *EffortStore { return NewEffortStore(EffortStoreOptions{DataDir: root, DefaultEffort: "medium"}) }
+	mode := func() *AgentModeStore { return NewAgentModeStore(AgentModeStoreOptions{DataDir: root}) }
+	m, e, a := model(), effort(), mode()
+	defer m.Close()
+	defer e.Close()
+	defer a.Close()
+	m.Set("  next-model  ")
+	e.Set(" HIGH ")
+	label, ok := a.Set("casting")
+	require.True(t, ok)
+	active := []setting{m, e, a}
+	want := []string{"next-model", "high", label}
+	for i, store := range active {
+		assert.Error(t, store.Flush())
+		require.Equal(t, want[i], store.Get())
+	}
+	require.NoError(t, os.Remove(root))
+	require.NoError(t, os.Mkdir(root, 0o700))
+	for _, store := range active {
+		require.NoError(t, store.Flush())
+		require.NoError(t, store.Close())
+	}
+	m.Set("late")
+	e.Set("low")
+	a.Set("exploring")
+	for i, store := range []setting{model(), effort(), mode()} {
+		defer store.Close()
+		assert.Equal(t, want[i], active[i].Get())
+		assert.Equal(t, want[i], store.Get())
+	}
 }

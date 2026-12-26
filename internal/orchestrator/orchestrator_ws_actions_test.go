@@ -1124,3 +1124,44 @@ func TestWSQueueAfterReplyStartsExactlyOnceAndSteerStillRequiresRun(t *testing.T
 	require.Len(t, calls, 1)
 	require.Contains(t, calls[0].Prompt, "next question")
 }
+
+func TestPreferencePersistenceFailuresNotifyWithoutExposingPathsOrDiscardingActiveChoices(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sub := sess.Subscribe(16)
+	defer sub.Unsubscribe()
+
+	type preference interface {
+		Get() string
+		Path() string
+		Flush() error
+	}
+	for _, tc := range []struct {
+		setting preference
+		msg     WSClientMessage
+		want    string
+		event   string
+	}{
+		{h.orch.modelStore(), WSClientMessage{Action: types.WSActionSetModel, Model: "next-model"}, "next-model", types.WSEventModelUpdated},
+		{h.orch.effortStore(), WSClientMessage{Action: types.WSActionSetEffort, Effort: " HIGH "}, "high", types.WSEventEffortUpdated},
+		{h.orch.agentModeStore, WSClientMessage{Action: types.WSActionSetAgentMode, Mode: "casting"}, types.AgentModes["casting"], types.WSEventAgentModeUpdated},
+	} {
+		t.Run(tc.msg.Action, func(t *testing.T) {
+			dest := tc.setting.Path()
+			require.NoError(t, os.Mkdir(dest, 0o700))
+			require.NoError(t, h.orch.HandleClientMessage(sess, tc.msg))
+			assert.Equal(t, tc.want, tc.setting.Get())
+			events := drainEvents(sub, 10*time.Millisecond)
+			require.NoError(t, os.Remove(dest))
+			require.NoError(t, tc.setting.Flush())
+			require.FileExists(t, dest)
+			require.Len(t, events, 2)
+			require.Equal(t, tc.event, events[0].Type)
+			require.Equal(t, types.WSEventNotify, events[1].Type)
+			assert.Equal(t, "warning", events[1].Data["level"])
+			assert.Contains(t, events[1].Data["message"], "could not be saved")
+			assert.NotContains(t, events[1].Data["message"], filepath.Dir(dest))
+		})
+	}
+}
