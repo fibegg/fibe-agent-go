@@ -29,7 +29,7 @@ export function QuestionCard({
   const handleSubmit = useCallback(() => {
     if (!answer.trim() || submitted) return;
     setSubmitted(true);
-    onAnswer(questionId, answer.trim());
+    onAnswer(questionId, answer);
   }, [answer, questionId, onAnswer, submitted]);
 
   const handleKeyDown = useCallback(

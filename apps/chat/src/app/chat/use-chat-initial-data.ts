@@ -86,6 +86,15 @@ export function useChatInitialData(
     [conversationId],
   );
 
+  const resetHistory = useCallback((resetAt: string) => {
+    // A reconnect may start before a pre-reset response arrives. Invalidate
+    // both initial and background reads before accepting any new history.
+    ++loadSeqRef.current;
+    setMessages([{ kind: 'reset_separator', resetAt }]);
+    setMessagesLoadError(false);
+    setMessagesLoaded(true);
+  }, [setMessages]);
+
   const loadMessages = useCallback(async () => {
     const loadSeq = loadSeqRef.current + 1;
     loadSeqRef.current = loadSeq;
@@ -193,6 +202,7 @@ export function useChatInitialData(
     modelOptions,
     refreshingModels,
     loadMessages,
+    resetHistory,
     refreshMessages,
     refreshModelOptions,
     agentProvider,

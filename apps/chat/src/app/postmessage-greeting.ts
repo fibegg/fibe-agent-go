@@ -3,6 +3,7 @@ import { isParentMessage } from './parent-message';
 /** Buffers the parent's initial greeting until ChatPage consumes it. */
 
 let pendingGreeting: string | null = null;
+let consumed = false;
 
 function onMessage(event: MessageEvent): void {
   if (!isParentMessage(event)) return;
@@ -10,12 +11,13 @@ function onMessage(event: MessageEvent): void {
   if (
     !data ||
     data.action !== 'initial_greeting' ||
-    typeof data.text !== 'string'
+    typeof data.text !== 'string' ||
+    !data.text.trim()
   )
     return;
 
   // The parent retries, so only keep the first greeting.
-  if (pendingGreeting === null) {
+  if (!consumed && pendingGreeting === null) {
     pendingGreeting = data.text;
   }
 }
@@ -23,6 +25,7 @@ function onMessage(event: MessageEvent): void {
 /** Returns and clears the pending greeting. */
 export function consumeGreeting(): string | null {
   const text = pendingGreeting;
+  if (text !== null) consumed = true;
   pendingGreeting = null;
   return text;
 }

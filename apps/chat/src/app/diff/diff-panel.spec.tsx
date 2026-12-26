@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { diffLines, type DiffComment } from './diff-comments';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -213,4 +213,39 @@ it('keeps an empty selection on refresh and commits only explicitly checked file
     expect(url).toMatch(/git-(stage|commit)$/);
     expect(JSON.parse(options.body).files).toEqual(['one.txt']);
   }
+});
+
+it.each([200, 409])('keeps a late operation (%i) from replacing another Repository', async (status) => {
+  mockApiRequest.mockReset();
+  let finish!: () => void;
+  const refreshes: string[] = [];
+  mockApiRequest.mockImplementation(async (url: string) => {
+    if (url === API_PATHS.PLAYGROUNDS_REPOS) {
+      return Response.json({ repos: [{ service: 'a' }, { service: 'b' }] });
+    }
+    if (url.endsWith('git-stage')) return Response.json({ ok: true });
+    if (url.endsWith('git-commit')) return new Promise((resolve) => {
+      finish = () => resolve(Response.json({ message: 'A finished' }, { status }));
+    });
+    const repo = new URL(url, 'http://localhost').searchParams.get('repo') ?? '';
+    refreshes.push(repo);
+    return Response.json({
+      isGitRepo: true, hasDiff: true, diff: '',
+      files: [{ path: repo + '.txt', index: 'M', worktree: ' ' }],
+    });
+  });
+  render(<DiffPanel />);
+  const selector = await screen.findByRole('combobox');
+  fireEvent.change(selector, { target: { value: 'a' } });
+  await screen.findByText('a.txt');
+  fireEvent.change(screen.getByPlaceholderText('Commit message'), { target: { value: 'on A' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Commit selected files' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  fireEvent.change(selector, { target: { value: 'b' } });
+  await screen.findByText('b.txt');
+  await act(async () => { finish(); });
+  expect(refreshes).toEqual(['a', 'b']);
+  expect(screen.queryByText('A finished')).toBeNull();
+  expect(screen.queryByText('a.txt')).toBeNull();
+  expect(screen.getByText('b.txt')).toBeTruthy();
 });

@@ -93,6 +93,21 @@ describe('postmessage-greeting', () => {
     expect(consumeGreeting()).toBe('first');
   });
 
+  it('ignores empty greetings and retries after a page consumed the first one', async () => {
+    vi.stubGlobal('parent', {} as Window);
+    const { consumeGreeting, peekGreeting } = await import('./postmessage-greeting');
+    const deliver = (text: string) => window.dispatchEvent(
+      messageFromParent({ data: { action: 'initial_greeting', text } }),
+    );
+    expect(consumeGreeting()).toBeNull();
+    deliver('');
+    deliver('  first  ');
+    expect(consumeGreeting()).toBe('  first  ');
+    deliver('  first  ');
+    expect(peekGreeting()).toBeNull();
+    expect(consumeGreeting()).toBeNull();
+  });
+
   it('ignores messages with wrong action', async () => {
     const fakeParent = {} as Window;
     vi.stubGlobal('parent', fakeParent);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   FileMinus,
@@ -196,6 +196,17 @@ export function DiffPanel({
   const onlyRepo = repos.length === 1 ? repos[0] : undefined;
   const repoSelector = selectedRepo || (onlyRepo ? repoKey(onlyRepo) : '');
 
+  // An operation may outlive this selection. Its callback must never
+  // abort a newer Repository's read or display its result in another view.
+  const currentRepo = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentRepo.current = repoSelector;
+    return () => {
+      currentRepo.current = null;
+      abortRef.current?.abort();
+    };
+  }, [repoSelector]);
+
   const fetchRepos = useCallback(async () => {
     setReposLoaded(false);
     try {
@@ -219,7 +230,7 @@ export function DiffPanel({
   }, []);
 
   const fetchDiff = useCallback(async () => {
-    if (!reposLoaded) return;
+    if (!reposLoaded || currentRepo.current !== repoSelector) return;
     if (repos.length === 0) {
       setError(null);
       setResult({ files: [], diff: '', hasDiff: false, isGitRepo: false });
@@ -254,7 +265,7 @@ export function DiffPanel({
         return initialSelection ? known : kept;
       });
     } catch (e) {
-      if ((e as Error).name === 'AbortError') return;
+      if (ac.signal.aborted || (e as Error).name === 'AbortError') return;
       setError(e instanceof Error ? e.message : t('diff.failedLoad'));
     } finally {
       if (!ac.signal.aborted) setLoading(false);
@@ -263,9 +274,6 @@ export function DiffPanel({
 
   useEffect(() => {
     void fetchRepos();
-    return () => {
-      abortRef.current?.abort();
-    };
   }, [fetchRepos]);
 
   useEffect(() => {
@@ -313,12 +321,14 @@ export function DiffPanel({
           throw new Error(await responseErrorMessage(res));
         }
         const data = (await res.json()) as { message?: string };
+        if (currentRepo.current !== repoSelector) return;
         setOperationResult({
           ok: true,
           message: data.message ?? t('diff.gitOperationSuccess'),
         });
         void fetchDiff();
       } catch (err) {
+        if (currentRepo.current !== repoSelector) return;
         setOperationResult({
           ok: false,
           message:
@@ -328,7 +338,7 @@ export function DiffPanel({
         setBusyAction(null);
       }
     },
-    [fetchDiff, t],
+    [fetchDiff, repoSelector, t],
   );
 
   const handleCommit = useCallback(
@@ -487,6 +497,7 @@ export function DiffPanel({
                 abortRef.current?.abort();
                 setLoading(false);
                 setResult(null);
+                setOperationResult(null);
                 setSelectedRepo(event.currentTarget.value);
               }}
               className="max-w-40 rounded border border-primary/15 bg-black/20 px-1.5 py-0.5 text-[10px] text-foreground outline-none"

@@ -200,6 +200,7 @@ export function ChatPage() {
     modelOptions,
     refreshingModels,
     refreshMessages,
+    resetHistory,
     refreshModelOptions,
     agentProvider,
   } = useChatInitialData(authenticated, activeConversationId);
@@ -375,14 +376,10 @@ export function ChatPage() {
 
   const handleConversationReset = useCallback(
     (resetAt: string) => {
-      const separator: ConversationResetSeparator = {
-        kind: 'reset_separator',
-        resetAt,
-      };
-      setMessages(() => [separator]);
+      resetHistory(resetAt);
       setTimeout(() => messageListRef.current?.scrollToBottom('auto'), 50);
     },
-    [setMessages],
+    [resetHistory],
   );
 
   const handleAnswerQuestion = useCallback(
@@ -536,6 +533,7 @@ export function ChatPage() {
   const messageListRef = useRef<MessageListHandle | null>(null);
   const activeConversationIdRef = useRef(activeConversationId);
   const conversationsRef = useRef(conversations);
+  const attemptedFocus = useRef<PendingMessageFocus | null>(null);
   const [pendingMessageFocus, setPendingMessageFocus] =
     useState<PendingMessageFocus | null>(null);
   const [workingStartedAt, setWorkingStartedAt] = useState<number | null>(null);
@@ -1003,6 +1001,11 @@ export function ChatPage() {
     }
 
     if (activeConversationId !== pendingMessageFocus.conversationId) {
+      // Do not switch a user back after they left a still-loading target.
+      if (attemptedFocus.current === pendingMessageFocus) {
+        setPendingMessageFocus(null);
+        return;
+      }
       switchConversation(pendingMessageFocus.conversationId);
       return;
     }
@@ -1013,15 +1016,17 @@ export function ChatPage() {
     }
     if (!messagesLoaded) return;
 
-    messageListRef.current?.scrollToMessage({
+    attemptedFocus.current = pendingMessageFocus;
+    const focused = messageListRef.current?.scrollToMessage({
       messageId: pendingMessageFocus.messageId,
       timestamp: pendingMessageFocus.timestamp,
     });
-    setPendingMessageFocus(null);
+    if (focused) setPendingMessageFocus(null);
   }, [
     activeConversationId,
     conversations,
     conversationsLoading,
+    messages,
     messagesLoaded,
     messagesLoadError,
     pendingMessageFocus,
@@ -1676,8 +1681,11 @@ export function ChatPage() {
           )}
         </div>
         {/* Local MCP tool cards: rendered below message list, above input */}
-        {!servicePreviewOpen && localToolItems.length > 0 && (
-          <div className="mx-auto w-full max-w-[808px] max-h-[min(45dvh,50%)] shrink-0 overflow-y-auto overscroll-contain px-3 sm:px-4 md:px-6 flex flex-col gap-1">
+        {localToolItems.length > 0 && (
+          <div
+            hidden={servicePreviewOpen}
+            className={servicePreviewOpen ? 'hidden' : 'mx-auto w-full max-w-[808px] max-h-[min(45dvh,50%)] shrink-0 overflow-y-auto overscroll-contain px-3 sm:px-4 md:px-6 flex flex-col gap-1'}
+          >
             {localToolItems.map((item) => {
               if (item.kind === 'ask') {
                 if (item.questions?.length) return (

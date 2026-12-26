@@ -85,6 +85,7 @@ vi.mock('../chat/use-chat-initial-data', () => ({
     modelOptions: ['claude-3'],
     refreshingModels: false,
     refreshMessages: vi.fn(),
+    resetHistory: vi.fn(),
     refreshModelOptions: vi.fn(),
   }),
 }));
@@ -313,10 +314,17 @@ vi.mock('../chat/chat-settings-modal', () => ({
 }));
 
 vi.mock('../chat/chat-header', () => ({
-  ChatHeader: (props: { agentProviderLabel: string }) => (
+  ChatHeader: (props: { agentProviderLabel: string; onTogglePreview: () => void }) => (
     <header data-testid="chat-header">
+      <button data-testid="open-preview" onClick={props.onTogglePreview} />
       {props.agentProviderLabel}
     </header>
+  ),
+}));
+
+vi.mock('../playground-preview/playground-service-preview-panel', () => ({
+  PlaygroundServicePreviewPanel: ({ onClose }: { onClose: () => void }) => (
+    <button data-testid="close-preview" onClick={onClose} />
   ),
 }));
 
@@ -461,6 +469,7 @@ describe('ChatPage', () => {
       modelOptions: ['claude-3'],
       refreshingModels: false,
       refreshMessages: vi.fn(),
+      resetHistory: vi.fn(),
       refreshModelOptions: vi.fn(),
       loadMessages: vi.fn(),
       agentProvider: 'claude-code',
@@ -688,6 +697,62 @@ describe('ChatPage', () => {
     }
   });
 
+  it('forwards a live reset through the history invalidation hook', () => {
+    render(<ChatPage />, { wrapper });
+    const onReset = vi.mocked(useChatWebSocket).mock.calls.at(-1)?.[7];
+    const resetHistory = vi.mocked(useChatInitialData).mock.results.at(-1)?.value.resetHistory;
+    act(() => onReset?.('2026-01-02'));
+    expect(resetHistory).toHaveBeenCalledWith('2026-01-02');
+  });
+
+  it('keeps separate question drafts while preview is open and sends code verbatim', async () => {
+    render(<ChatPage />, { wrapper });
+    const onTool = vi.mocked(useChatWebSocket).mock.calls.at(-1)?.[6];
+    const send = vi.mocked(useChatWebSocket).mock.results.at(-1)?.value.send;
+    if (!onTool) throw new Error('Missing local tool handler');
+    act(() => {
+      onTool({ type: 'ask_user_prompt', questionId: 'one', question: 'Code?', placeholder: 'Code answer' });
+      onTool({ type: 'ask_user_prompt', questionId: 'two', question: 'Name?', placeholder: 'Name answer' });
+    });
+    const code = '    print(1)\n    print(2)  ';
+    fireEvent.change(screen.getByPlaceholderText('Code answer'), { target: { value: code } });
+    fireEvent.change(screen.getByPlaceholderText('Name answer'), { target: { value: 'Alice' } });
+    fireEvent.click(screen.getByTestId('open-preview'));
+    expect(screen.queryByRole('textbox', { name: 'Your answer' })).toBeNull();
+    fireEvent.click(await screen.findByTestId('close-preview'));
+    const first = screen.getByPlaceholderText('Code answer') as HTMLTextAreaElement;
+    expect(first.value).toBe(code);
+    expect((screen.getByPlaceholderText('Name answer') as HTMLTextAreaElement).value).toBe('Alice');
+    fireEvent.keyDown(first, { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ questionId: 'one', answer: code }));
+    expect(screen.queryByPlaceholderText('Code answer')).toBeNull();
+    expect((screen.getByPlaceholderText('Name answer') as HTMLTextAreaElement).value).toBe('Alice');
+  });
+
+  it('retries focus on new history until the requested message can be shown', async () => {
+    vi.stubGlobal('parent', { postMessage: vi.fn() });
+    mockScrollToMessage.mockReturnValueOnce(false).mockReturnValue(true);
+    const { rerender } = render(<ChatPage />, { wrapper });
+    const initial = vi.mocked(useChatInitialData).mock.results.at(-1)?.value;
+    await act(async () => {
+      window.dispatchEvent(frameMessage({
+        type: 'fibe_focus_message_by_timestamp', conversationId: 'default', messageId: 'late',
+      }));
+    });
+    expect(mockScrollToMessage).toHaveBeenCalledTimes(1);
+    const publish = (id: string) => {
+      vi.mocked(useChatInitialData).mockReturnValue({
+        ...initial,
+        messages: [{ id, role: 'assistant', body: 'reply', created_at: '2026-01-01' }],
+      });
+      rerender(<ChatPage />);
+    };
+    publish('late');
+    expect(mockScrollToMessage).toHaveBeenCalledTimes(2);
+    publish('later');
+    expect(mockScrollToMessage).toHaveBeenCalledTimes(2);
+  });
+
   it('focuses a posted message id in the active conversation', async () => {
     vi.mocked(useConversations).mockReturnValue({
       conversations: [
@@ -887,6 +952,7 @@ describe('ChatPage', () => {
       modelOptions: ['claude-3'],
       refreshingModels: false,
       refreshMessages: vi.fn(),
+      resetHistory: vi.fn(),
       refreshModelOptions: vi.fn(),
       loadMessages: vi.fn(),
       agentProvider: 'claude-code',
@@ -939,6 +1005,7 @@ describe('ChatPage', () => {
       modelOptions: ['claude-3'],
       refreshingModels: false,
       refreshMessages: vi.fn(),
+      resetHistory: vi.fn(),
       refreshModelOptions: vi.fn(),
       loadMessages: vi.fn(),
       agentProvider: 'claude-code',
@@ -1040,6 +1107,7 @@ describe('ChatPage', () => {
       modelOptions: ['claude-3'],
       refreshingModels: false,
       refreshMessages: vi.fn(),
+      resetHistory: vi.fn(),
       refreshModelOptions: vi.fn(),
       loadMessages: vi.fn(),
       agentProvider: 'claude-code',

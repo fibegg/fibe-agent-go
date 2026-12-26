@@ -126,6 +126,23 @@ describe('ModelSelector', () => {
     expect(onSelect).toHaveBeenCalledWith('');
   });
 
+  it('selects a literal model name matching the translated reset option', () => {
+    const onSelect = vi.fn();
+    render(
+      <ModelSelector
+        currentModel="other"
+        options={['other', 'Model (default)']}
+        onSelect={onSelect}
+        onInputChange={vi.fn()}
+        visible
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Select model' }));
+    const [, literal] = screen.getAllByRole('option', { name: 'Model (default)' });
+    fireEvent.click(literal);
+    expect(onSelect).toHaveBeenCalledWith('Model (default)');
+  });
+
   it('shows Custom model option and calls onInputChange when entering custom value', () => {
     const onInputChange = vi.fn();
     const onSelect = vi.fn();

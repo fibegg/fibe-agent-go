@@ -276,6 +276,36 @@ describe('useChatInitialData', () => {
       expect(result.current.messages).toEqual([corrected]);
     });
 
+    it.each(['initial', 'reconnect'])('fences the pre-reset %s read before an empty refresh', async (source) => {
+      const first = row('old', 'assistant', 'Previous history');
+      const live = row('new', 'user', 'After reset');
+      const result = await renderHistory([first]);
+      let finishOld!: () => void;
+      let finishNew!: () => void;
+      mockApiRequest
+        .mockImplementationOnce(() => new Promise(resolve => {
+          finishOld = () => resolve(response([first]));
+        }))
+        .mockImplementationOnce(() => new Promise(resolve => {
+          finishNew = () => resolve(response([]));
+        }));
+      let old!: Promise<void>;
+      let fresh!: Promise<void>;
+      act(() => {
+        old = source === 'initial' ? result.current.loadMessages() : result.current.refreshMessages();
+      });
+      act(() => { result.current.resetHistory('2026-01-02'); });
+      expect(shown(result.current.messages)).toEqual(['reset_separator']);
+      expect(result.current.messagesLoaded).toBe(true);
+      act(() => { fresh = result.current.refreshMessages(); });
+      await act(async () => { finishOld(); await old; });
+      expect(shown(result.current.messages)).toEqual(['reset_separator']);
+      act(() => { result.current.setMessages(prev => [...prev, live]); });
+      await act(async () => { finishNew(); await fresh; });
+      expect(result.current.messages).toEqual([live]);
+      expect(result.current.messagesLoadError).toBe(false);
+    });
+
     it('keeps what arrives while the history is read', async () => {
       const result = await renderHistory([row('u1', 'user', 'First')]);
       await refreshWhile(

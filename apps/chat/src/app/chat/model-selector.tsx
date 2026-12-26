@@ -191,7 +191,7 @@ export function ModelSelector({
   }, [isInline, open, customMode]);
 
   const handleSelect = (value: string) => {
-    onSelect(value === defaultLabel ? '' : value);
+    onSelect(value);
     setOpen(false);
     setCustomMode(false);
   };
@@ -295,7 +295,7 @@ export function ModelSelector({
           type="button"
           role="option"
           aria-selected={!trimmed}
-          onClick={() => handleSelect(defaultLabel)}
+          onClick={() => handleSelect('')}
           className={`${OPTION_CLASS_BASE} ${!trimmed ? MODEL_OPTION_SELECTED : 'text-foreground hover:bg-primary/10'}`}
         >
           <span className="truncate flex-1">{defaultLabel}</span>
