@@ -3263,7 +3263,6 @@ func (o *Orchestrator) runAgentResponse(
 	var replyMessage *types.StoredMessage
 	interrupted := false
 	accumulated := ""
-	rawReply := ""
 
 	settleRun := func() {
 		o.waitRetirement(convID)
@@ -3359,15 +3358,6 @@ func (o *Orchestrator) runAgentResponse(
 			"anyProcessing": o.IsProcessing(),
 		})
 		o.sessions.DestroyIfDetachedAndIdle(sess.SessionID)
-	}
-
-	finalizePlainText := func() {
-		reply := types.StripLeadingModeMarkers(rawReply)
-		if reply == rawReply {
-			return
-		}
-		accumulated = types.StripAgentModeTriggers(reply, nil)
-		sess.SetStreamTextAccumulated(accumulated)
 	}
 
 	const syntheticStepID = "generating-response"
@@ -3558,7 +3548,7 @@ func (o *Orchestrator) runAgentResponse(
 			})
 		}
 
-		modeTriggerStream := types.NewModeTriggerStream(func(mode string) {
+		modeTriggerStream := types.NewReplyModeStream(func(mode string) {
 			o.SetAgentMode(mode)
 		})
 		emitVisibleChunk := func(chunk string) {
@@ -3609,7 +3599,6 @@ func (o *Orchestrator) runAgentResponse(
 					if compiled != nil || !isCurrent() {
 						return
 					}
-					rawReply += chunk
 					emitVisibleChunk(modeTriggerStream.Push(chunk))
 				},
 				callbacks,
@@ -3654,7 +3643,6 @@ func (o *Orchestrator) runAgentResponse(
 			bcastConv(types.WSEventStructuredOutput, map[string]any{"output": val})
 		} else {
 			emitVisibleChunk(modeTriggerStream.Flush())
-			finalizePlainText()
 		}
 
 		savedMsg := FinishAgentStream(
@@ -3682,7 +3670,6 @@ func (o *Orchestrator) runAgentResponse(
 
 		if provider.IsInterrupted(runErr) {
 			interrupted = true
-			finalizePlainText()
 			if strings.TrimSpace(accumulated) != "" {
 				savedMsg := FinishAgentStream(
 					finishDeps(),

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -180,5 +181,43 @@ func TestModeTriggersInCodeAreLiteralAtEveryChunkBoundary(t *testing.T) {
 				require.Equalf(t, []string{"Casting..."}, seen, "mode %q width %d offset %d", raw, width, start)
 			}
 		}
+	}
+}
+
+func TestReplyModeAnnouncementAtEveryByteBoundary(t *testing.T) {
+	for _, raw := range []string{
+		"[MODE:BUILDING] Ready", "**[MODE]Exploring...[/MODE]**\r\n\nReady",
+		"[MODE:BUILD]  \n[MODE:CASTING] Answer", "[MODE:BUILD] \n    [MODE:CASTING]",
+		"[MODE:BUILD] Use RAM", "[MODE]Overseeing…[/MODE]\nStart",
+		"[MODE:UNKNOWN] Ready", "    [MODE:BUILD]", "[MODE]literal",
+		"prefix [MODE:BUILD] end", "**[MO", "  [m", "Build", "",
+	} {
+		body := StripLeadingModeMarkers(raw)
+		want := StripAgentModeTriggers(body, nil)
+		for cut := 0; cut <= len(raw); cut++ {
+			stream := NewReplyModeStream(nil)
+			got := stream.Push(raw[:cut]) + stream.Push(raw[cut:]) + stream.Flush()
+			require.Equal(t, want, got, "raw %q, cut %d", raw, cut)
+		}
+	}
+	var updates []string
+	stream := NewReplyModeStream(func(mode string) { updates = append(updates, mode) })
+	require.Empty(t, stream.Push("[MODE:BUILD]"))
+	require.Equal(t, []string{"Building..."}, updates)
+	require.Empty(t, stream.Push("\n[MODE:CASTING]"))
+	require.Equal(t, "Ready", stream.Push(" Ready"))
+	require.Empty(t, stream.Flush())
+	require.Equal(t, []string{"Building...", "Casting..."}, updates)
+}
+
+func TestReplyModeUnterminatedPrefixHasBoundedLookahead(t *testing.T) {
+	raw := "[MODE]" + strings.Repeat(" ", 5000) + "Overseeing[/MODE] Answer"
+	for _, cut := range []int{0, 120, 4095, 4096, 4097, len(raw)} {
+		stream := NewReplyModeStream(nil)
+		first := stream.Push(raw[:cut])
+		if cut >= 4096 {
+			require.NotEmpty(t, first)
+		}
+		require.Equal(t, raw, first+stream.Push(raw[cut:])+stream.Flush())
 	}
 }

@@ -826,6 +826,7 @@ func TestModeTriggerStreaming_InlineAndLeadingStrip(t *testing.T) {
 	last := msgs[len(msgs)-1]
 	assert.Equal(t, "assistant", last.Role)
 	assert.Equal(t, "Plan ready.  Starting work.", last.Body)
+	assert.Equal(t, last.Body, combinedChunks)
 }
 
 func TestModeExamplesRemainInStreamAndHistoryWithoutSwitchingAgent(t *testing.T) {
@@ -1266,6 +1267,10 @@ func TestModeChunkSettlementPublishesAndStoresTheSameText(t *testing.T) {
 		name, first, second, want string
 		interrupt                 bool
 	}{
+		{"leading marker", "[MODE:BUILD", "ING] Ready", "Ready", false},
+		{"interrupted with announcement", "[MODE:BUILD]", " Use RAM", "Use RAM", true},
+		{"wrapped leading announcement", "**[MODE]Exploring...", "[/MODE]**\n\nReady", "Ready", false},
+		{"several announcements", "[MODE:BUILD]  \n[M", "ODE:CASTING] Answer", "Answer", false},
 		{"longer marker", "Now [MODE:BUILD", "ING] Ready", "Now  Ready", false},
 		{"interrupted with partial marker", "Use RAM and [MO", "", "Use RAM and [MO", true},
 		{"interrupted word", "Use RAM", "", "Use RAM", true},

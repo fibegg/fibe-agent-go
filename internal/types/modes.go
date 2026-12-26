@@ -76,6 +76,86 @@ func StripAgentModeTriggers(text string, onMode func(string)) string {
 	return NewModeTriggerStream(onMode).consume(text)
 }
 
+// ReplyModeStream normalizes leading announcements before publishing
+// the first reply bytes. Once ordinary text starts, only inline triggers
+// need buffering. The visible stream is also the text kept in history.
+type ReplyModeStream struct {
+	inline    *ModeTriggerStream
+	prefix    string
+	announced int
+	started   bool
+}
+
+func NewReplyModeStream(onMode func(string)) *ReplyModeStream {
+	return &ReplyModeStream{inline: NewModeTriggerStream(onMode)}
+}
+
+func (s *ReplyModeStream) Push(chunk string) string {
+	if s.started {
+		return s.inline.Push(chunk)
+	}
+	// Resolve an unterminated prefix at the same byte boundary regardless
+	// of provider callback sizes. Never buffer the whole reply.
+	const maxPrefixBytes = 4096
+	if remaining := maxPrefixBytes - len(s.prefix); len(chunk) >= remaining {
+		s.prefix += chunk[:remaining]
+		return s.begin(true) + s.inline.Push(chunk[remaining:])
+	}
+	s.prefix += chunk
+	return s.begin(false)
+}
+
+func (s *ReplyModeStream) Flush() string {
+	var first string
+	if !s.started {
+		first = s.begin(true)
+	}
+	return first + s.inline.Flush()
+}
+
+func (s *ReplyModeStream) begin(final bool) string {
+	body := StripLeadingModeMarkers(s.prefix)
+	consumed := len(s.prefix) - len(body)
+	if consumed > s.announced {
+		// Publish a mode as soon as its marker closes, even if the body
+		// starts in a later callback. Never re-announce a buffered marker.
+		StripAgentModeTriggers(s.prefix[s.announced:consumed], s.inline.onMode)
+		s.announced = consumed
+	}
+	if !final && possibleModePrefix(body) {
+		return ""
+	}
+	s.started = true
+	s.prefix = ""
+	return s.inline.Push(body)
+}
+
+func possibleModePrefix(raw string) bool {
+	text := strings.TrimLeft(raw, " \t\n\r\f")
+	if text == "" || text == "*" || text == "_" {
+		return true
+	}
+	if strings.HasPrefix(text, "**") || strings.HasPrefix(text, "__") {
+		text = text[2:]
+	}
+	if text == "" {
+		return true
+	}
+	if text[0] != '[' {
+		return false
+	}
+	mode := strings.TrimLeft(text[1:], " \t\n\r\f")
+	if len(mode) < 4 {
+		return strings.EqualFold(mode, "MODE"[:len(mode)])
+	}
+	if !strings.EqualFold(mode[:4], "MODE") {
+		return false
+	}
+	rest := strings.TrimLeft(mode[4:], " \t\n\r\f")
+	// [MODE:...] and [MODE]...[/MODE] each need one last closing bracket.
+	return rest == "" || ((rest[0] == ':' || rest[0] == ']') && !strings.Contains(rest[1:], "]"))
+}
+
 // ModeTriggerStream buffers partial trailing MODE:* prefixes across streaming chunks.
 type ModeTriggerStream struct {
 	code         modeCode
