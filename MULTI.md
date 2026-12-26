@@ -16,11 +16,11 @@ Per conversation: messages, activity log, raw provider traffic, uploads, pending
 
 ## Paths
 
-`ProviderConversationPaths` (Codex, OpenCode, Gemini, Antigravity; Claude SDK follows the same layout) takes the workspace from `getDefaultConversationDataDir()` and the session marker from `getConversationDataDir()`. Shared workspaces live under the default conversation data dir (for example `DATA_DIR/default/codex_workspace`). Only `default` may read a legacy marker from the workspace; UUID conversations never inherit one.
+`ProviderConversationPaths` (Codex, OpenCode, Gemini, Antigravity; Claude Code follows the same layout) takes the workspace from `getDefaultConversationDataDir()` and the session marker from `getConversationDataDir()`. Shared workspaces live under the default conversation data dir (for example `DATA_DIR/default/codex_workspace`). Only `default` may read a legacy marker from the workspace; UUID conversations never inherit one.
 
 | Provider | Workspace | Marker |
 | --- | --- | --- |
-| Claude SDK | `claude_workspace` | `.claude_session` |
+| Claude Code | `claude_workspace` | `.claude_session` |
 | Codex | `codex_workspace` | `.codex_session` (app-server thread id) |
 | Pi | `pi_workspace` | `.pi-session.jsonl` (native transcript) |
 | OpenCode | `opencode_workspace` | `.opencode_session` (`ses_...` id) |
@@ -32,27 +32,47 @@ The file browser shows the shared workspace whatever the conversation. Deleting 
 
 ## Send semantics
 
-One active turn per conversation; different conversations run in parallel, each with its own `SessionContext` and strategy instance. A busy same-conversation send follows `busyPolicy`:
+Each conversation runs one turn at a time. Different conversations can run
+in parallel. When a conversation is busy, the caller chooses a `busyPolicy`.
 
-- `reject`: busy/conflict, the message is not appended.
-- `queue`: append now, run as the next turn (`drainQueuedTurns()` drains serially).
-- `steer`: append now, call the strategy's `steerAgent` with the text, then queue an empty follow-up turn. Strategies that only store the text as pending input (OpenCode, Gemini, Antigravity, Claude SDK) deliver it through that empty turn. Presence of `steerAgent` is reported as `resolvedPolicy: "steer"`, which therefore means "accepted through the steer path", not necessarily injected into the running turn; `resolution` and `fallbackReason` in `docs/API.md` give the precise outcome.
+- `reject` returns a conflict and leaves the message out of history.
+- `queue` appends the user message and schedules a separate turn. The Agent
+  drains queued turns serially.
+- `steer` asks the provider to handle the message in the current turn when
+  possible. Only a handled steer returns `resolution: "steered"`. Structured
+  output, unsupported content or a provider that needs a new turn can instead
+  return `resolution: "queued"` with a `fallbackReason`. The queue retains the
+  full message and its attachments. Use `resolution` to tell which happened.
+  A provider attempt can leave `resolvedPolicy` set to `"steer"` in either case.
+
+For an identified request, a steer with an uncertain delivery outcome can
+return `REQUEST_OUTCOME_UNKNOWN`. Check the original request before sending
+more work. See the [request state contract](contracts/mobile-client.md).
+
+## Forking
+
+Fork requires an available provider session and an idle, writable source
+conversation with no unsettled requests. The Agent creates a separate
+provider session, clones the message history, activity and referenced uploads,
+and copies saved model and effort overrides. Delivery receipts, reply request
+IDs and the active turn marker stay with the source. Both conversations still
+use the same provider workspace where supported.
 
 ## Providers
 
 | Provider | Transport | Native isolation | True steer | Shared workspace |
 | --- | --- | --- | --- | --- |
-| Claude Code | `claude` CLI stdio `stream-json` + control protocol | yes | no: interrupt, text folded into next turn | yes |
+| Claude Code | `claude` CLI stdio `stream-json` + control protocol | yes | no, queues a new turn and interrupts a prompted turn | yes |
 | Codex | `codex app-server` (default) or `codex exec` | yes | yes, `turn/steer` | yes |
 | Pi | `pi --mode rpc` | yes | no, Fibe queue | yes |
-| OpenCode | `opencode serve` (default) or `opencode run --format json` | yes | no, queued pending input | yes |
+| OpenCode | `opencode serve` (default) or `opencode run --format json` | yes | no, queued | yes |
 | Gemini | headless `gemini -p` / `--resume` | best effort | no, queued | yes |
 | Antigravity | headless `agy` / `--conversation` | best effort | no, queued | yes |
 | Cursor | CLI resume | partial | no | no |
 
 **Claude Code** (`internal/providers/claude`): each user turn starts a fresh `claude` CLI control session over stdio `stream-json` that resumes the marker's session; the process lives only while the turn runs. With no marker and a UUID conversation, the Fibe UUID is passed as `sessionId`; if Claude already has a session with that id, it chooses a new one. The marker is saved as soon as Claude reports the session id, so the next message continues the session also after a failed turn. Native session support is reported only when a marker exists; otherwise Fibe history is injected. Inline stdio MCP servers, including `fibe-local`, are recreated with each turn: keep needed state in files, Fibe APIs or the provider session.
 
-**Codex** (`internal/providers/codex`): `codex app-server --listen stdio://` JSON-RPC; starts or resumes the conversation's thread and stores its id (Codex owns thread ids, Fibe UUIDs are not used). Steer calls `turn/steer` with `threadId`, `expectedTurnId` and text; on failure the text is queued for the next turn. Interrupt calls `turn/interrupt`. Native session support is reported only when a marker exists; otherwise Fibe history is injected. Transport overrides: `CODEX_AGENT_TRANSPORT=app-server|appserver|exec|cli`, `CODEX_USE_APP_SERVER=0|false|no`; `exec` cannot steer.
+**Codex** (`internal/providers/codex`): `codex app-server --listen stdio://` JSON-RPC; starts or resumes the conversation's thread and stores its id (Codex owns thread ids, Fibe UUIDs are not used). Steer calls `turn/steer` with `threadId`, `expectedTurnId` and text; a declined steer queues a new turn. An uncertain reply to an identified request follows the request state contract above. Interrupt calls `turn/interrupt`. Native session support is reported only when a marker exists; otherwise Fibe history is injected. Transport overrides: `CODEX_AGENT_TRANSPORT=app-server|appserver|exec|cli`, `CODEX_USE_APP_SERVER=0|false|no`; `exec` cannot steer.
 
 **Pi** ([provider setup](docs/providers/runtime-contracts.md#pi)) shares a warm
 process across connections to the same conversation. Each conversation owns
@@ -66,7 +86,7 @@ receipts. Fork clones the current leaf into an independent session.
 
 ## Lifecycle
 
-Delete (user-created only, allowed while processing): broadcast deletion, destroy attached sessions, interrupt provider work (Claude SDK closes its query, Codex interrupts and closes the app-server, OpenCode aborts the session and closes SSE, Gemini kills the CLI), remove the entry from `index.json`, remove the state directory; a failed removal is recorded in `DATA_DIR/conversations/tombstones.json` and retried after startup and on a timer.
+Delete (user-created only, allowed while processing): broadcast deletion, destroy attached sessions, interrupt provider work (Claude Code stops its CLI process, Codex interrupts and closes the app-server, OpenCode aborts the session and closes SSE, Gemini kills the CLI), remove the entry from `index.json`, remove the state directory; a failed removal is recorded in `DATA_DIR/conversations/tombstones.json` and retried after startup and on a timer.
 
 Restart: conversations, messages, activity and markers reload from disk and tombstones are retried; providers resume from their markers (Codex and OpenCode start a new app-server and resume the stored thread/session). In-memory sessions and provider processes are lost. A turn cut off by a restart gets an interrupted notice; persisted REST requests (sent with `requestId`) are re-admitted, and running ones become `outcome_unknown`; other queued turns are in memory only and are lost, though their user messages stay in history (`docs/API.md`, scheduled delivery identities).
 

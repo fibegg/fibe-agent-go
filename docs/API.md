@@ -456,7 +456,7 @@ Structured error payloads may include `code: "NEED_AUTH"`, `code: "AGENT_BUSY"`,
 ### Native session controls
 
 When `GET /api/runtime-config` advertises `sessionActions: true`, check availability
-for the current conversation. Claude SDK, Codex app-server, Pi RPC and OpenCode serve
+for the current conversation. Claude Code, Codex app-server, Pi RPC and OpenCode serve
 support both actions. A saved provider session and Chat history are required.
 Empty, read-only, busy and queued conversations and those awaiting input do
 not offer actions. The mock provider simulates both operations for tests.
