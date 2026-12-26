@@ -27,15 +27,16 @@ type ActivityStore struct {
 	log          *logger.Logger
 	writer       *persistence.SequentialJSONWriter
 
-	schedMu    sync.Mutex
-	mu         sync.RWMutex
-	activities []*types.StoredActivityEntry
-	indexByID  map[string]*types.StoredActivityEntry
-	writeSeq   uint64
-	flushedSeq uint64
-	suspended  bool
-	retired    bool
-	closed     bool
+	schedMu        sync.Mutex
+	mu             sync.RWMutex
+	activities     []*types.StoredActivityEntry
+	indexByID      map[string]*types.StoredActivityEntry
+	writeSeq       uint64
+	flushedSeq     uint64
+	suspended      bool
+	retired        bool
+	closed         bool
+	corruptHistory bool
 }
 
 func dedupeStoryByID(story []types.StoredStoryEntry) []types.StoredStoryEntry {
@@ -82,7 +83,10 @@ func NewActivityStore(opts ActivityStoreOptions) *ActivityStore {
 			return snap
 		},
 	})
-	s.load()
+	if err := s.load(); err != nil {
+		s.corruptHistory = true
+		s.log.Error(fmt.Sprintf("Cannot load activity.json: %v", err))
+	}
 	s.rebuildIndexLocked()
 	return s
 }
@@ -92,27 +96,25 @@ func (s *ActivityStore) Path() string {
 	return s.activityPath
 }
 
-func (s *ActivityStore) load() {
+func (s *ActivityStore) load() error {
 	raw, err := os.ReadFile(s.activityPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		if !os.IsNotExist(err) {
-			s.log.Error(fmt.Sprintf("Failed to read activity.json: %v", err))
-		}
-		return
+		return err
 	}
 	decrypted, err := crypto.DecryptData(string(raw), s.opts.EncryptionKey)
 	if err != nil {
-		s.log.Error(fmt.Sprintf("Failed to decrypt activity.json: %v", err))
-		return
+		return err
 	}
 	data := []byte(decrypted)
 	if !isJSONArray(data) {
-		return
+		return ErrHistoryUnavailable
 	}
 	var loaded []types.StoredActivityEntry
 	if err := json.Unmarshal(data, &loaded); err != nil {
-		s.log.Error(fmt.Sprintf("Failed to parse activity.json: %v", err))
-		return
+		return err
 	}
 	s.activities = make([]*types.StoredActivityEntry, 0, len(loaded))
 	for _, entry := range loaded {
@@ -120,6 +122,7 @@ func (s *ActivityStore) load() {
 		cp.Story = dedupeStoryByID(cp.Story)
 		s.activities = append(s.activities, &cp)
 	}
+	return nil
 }
 
 func (s *ActivityStore) rebuildIndexLocked() {
@@ -134,7 +137,7 @@ func (s *ActivityStore) scheduleWrite() {
 	defer s.schedMu.Unlock()
 
 	s.mu.Lock()
-	if s.retired || s.suspended || s.closed {
+	if s.retired || s.suspended || s.closed || s.corruptHistory {
 		s.mu.Unlock()
 		return
 	}
@@ -195,6 +198,10 @@ func (s *ActivityStore) Append(story []types.StoredStoryEntry) types.StoredActiv
 		Story:     dedupeStoryByID(story),
 	}
 	s.mu.Lock()
+	if s.corruptHistory {
+		s.mu.Unlock()
+		return types.StoredActivityEntry{}
+	}
 	s.activities = append(s.activities, entry)
 	s.indexByID[entry.ID] = entry
 	cp := CloneStoredActivity(*entry)
@@ -212,6 +219,10 @@ func (s *ActivityStore) CreateWithEntry(firstEntry types.StoredStoryEntry) types
 		Story:     []types.StoredStoryEntry{firstEntry},
 	}
 	s.mu.Lock()
+	if s.corruptHistory {
+		s.mu.Unlock()
+		return types.StoredActivityEntry{}
+	}
 	s.activities = append(s.activities, entry)
 	s.indexByID[entry.ID] = entry
 	cp := CloneStoredActivity(*entry)
@@ -304,6 +315,7 @@ func (s *ActivityStore) UpdateUsage(activityID string, usage types.TokenUsage) {
 // Clear removes all stored activities and schedules persistence.
 func (s *ActivityStore) Clear() {
 	s.mu.Lock()
+	s.corruptHistory = false
 	s.activities = make([]*types.StoredActivityEntry, 0)
 	s.indexByID = make(map[string]*types.StoredActivityEntry)
 	s.mu.Unlock()
@@ -317,6 +329,10 @@ func (s *ActivityStore) Hydrate(activities []types.StoredActivityEntry) {
 		return
 	}
 	s.mu.Lock()
+	if s.corruptHistory {
+		s.mu.Unlock()
+		return
+	}
 	next := make([]*types.StoredActivityEntry, 0, len(activities))
 	for _, a := range activities {
 		cp := CloneStoredActivity(a)
@@ -337,6 +353,10 @@ func (s *ActivityStore) MergeHydratedActivities(remote []types.StoredActivityEnt
 		return
 	}
 	s.mu.Lock()
+	if s.corruptHistory {
+		s.mu.Unlock()
+		return
+	}
 	missing := make([]*types.StoredActivityEntry, 0)
 	changed := false
 	for _, entry := range remote {

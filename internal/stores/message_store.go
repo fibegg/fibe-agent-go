@@ -233,7 +233,7 @@ func NewMessageStore(opts MessageStoreOptions) *MessageStore {
 		},
 	})
 
-	if _, err := os.Stat(s.storePath); err == nil {
+	if _, err := os.Stat(s.storePath); err == nil || !os.IsNotExist(err) {
 		if err := s.loadInitial(); err != nil {
 			s.messages = make([]*types.StoredMessage, 0)
 			s.indexByID = make(map[string]*types.StoredMessage)
@@ -291,7 +291,7 @@ func (s *MessageStore) scheduleWrite() {
 	defer s.schedMu.Unlock()
 
 	s.mu.Lock()
-	if s.retired || s.suspended || s.closed {
+	if s.retired || s.suspended || s.closed || s.corruptHistory {
 		s.mu.Unlock()
 		return
 	}
@@ -1077,6 +1077,10 @@ func (s *MessageStore) invalidateDeliveryGenerationNoLock() error {
 // Add appends a new message to the store and schedules debounced persistence.
 func (s *MessageStore) Add(opts AddMessageOptions) (types.StoredMessage, error) {
 	s.mu.Lock()
+	if s.corruptHistory {
+		s.mu.Unlock()
+		return types.StoredMessage{}, ErrHistoryUnavailable
+	}
 	if opts.Request != nil {
 		if _, exists := s.indexByID[opts.Request.ID]; exists {
 			s.mu.Unlock()
@@ -1420,6 +1424,10 @@ func (s *MessageStore) Hydrate(messages []types.StoredMessage) {
 		return
 	}
 	s.mu.Lock()
+	if s.corruptHistory {
+		s.mu.Unlock()
+		return
+	}
 	localOrder := make([]*types.StoredMessage, 0)
 	localRequests := make(map[string]*types.StoredMessage)
 	for _, m := range s.messages {
@@ -1929,6 +1937,10 @@ func (s *MessageStore) checkpoint(
 	opts checkpointOptions,
 ) error {
 	s.mu.RLock()
+	if s.corruptHistory {
+		s.mu.RUnlock()
+		return ErrHistoryUnavailable
+	}
 	closedOrSuspended := s.retired || s.suspended || s.closed
 	s.mu.RUnlock()
 	if closedOrSuspended {

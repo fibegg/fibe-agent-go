@@ -1022,3 +1022,42 @@ func TestMessagePagingAndUsageEnrichment(t *testing.T) {
 		require.Nil(t, pub[2].Usage)
 	})
 }
+
+func TestUnreadableHistorySurvivesFailedAdmissionHydrationAndShutdown(t *testing.T) {
+	for _, wrong := range []string{"", "wrong"} {
+		t.Run("reader-"+wrong, func(t *testing.T) {
+			dir := t.TempDir()
+			const key = "original-key"
+			writer := openTestMessageStore(t, dir, key)
+			m := writer.AddSimple("user", "private")
+			require.NoError(t, writer.Close())
+			activity := NewActivityStore(ActivityStoreOptions{DataDir: dir, EncryptionKey: key})
+			entry := activity.Append([]types.StoredStoryEntry{{ID: "event", Message: "private"}})
+			require.NoError(t, activity.Close())
+			before, err := os.ReadFile(writer.StorePath())
+			require.NoError(t, err)
+			events, err := os.ReadFile(activity.Path())
+			require.NoError(t, err)
+			reader := openTestMessageStore(t, dir, wrong)
+			_, err = reader.Add(AddMessageOptions{Role: "user", Body: "overwrite"})
+			require.ErrorIs(t, err, ErrHistoryUnavailable)
+			reader.Hydrate([]types.StoredMessage{{ID: "other", Role: "user"}})
+			require.ErrorIs(t, reader.FlushCompletedTurn(), ErrHistoryUnavailable)
+			require.NoError(t, reader.Close())
+			unreadable := NewActivityStore(ActivityStoreOptions{DataDir: dir, EncryptionKey: wrong})
+			unreadable.Append(nil)
+			unreadable.Hydrate([]types.StoredActivityEntry{{ID: "other"}})
+			require.NoError(t, unreadable.Close())
+			after, err := os.ReadFile(writer.StorePath())
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			after, err = os.ReadFile(activity.Path())
+			require.NoError(t, err)
+			require.Equal(t, events, after)
+			require.Equal(t, []types.StoredMessage{m}, openTestMessageStore(t, dir, key).All())
+			reopened := NewActivityStore(ActivityStoreOptions{DataDir: dir, EncryptionKey: key})
+			defer reopened.Close()
+			require.Equal(t, []types.StoredActivityEntry{entry}, reopened.All())
+		})
+	}
+}
