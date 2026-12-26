@@ -68,20 +68,16 @@ func (a *App) handleStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 		if a.tryServeStaticFile(w, r, urlPath) {
 			return
 		}
+		indexReq := r
 		if path.Clean("/"+urlPath) == "/index.html" {
-			indexReq := r.Clone(r.Context())
-			u := *r.URL
-			u.Path = "/"
-			indexReq.URL = &u
-			a.indexServer.ServeIndex(w, indexReq, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				security.WriteNotFound(w, r.Method, urlPath)
-			}))
-			return
+			indexReq = r.Clone(r.Context())
+			indexReq.URL.Path = "/"
 		}
-		if security.ShouldServeIndex(urlPath) {
-			a.indexServer.ServeIndex(w, r, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				security.WriteNotFound(w, r.Method, urlPath)
-			}))
+		if security.ShouldServeIndex(indexReq.URL.Path) {
+			// A running Agent can receive a new Chat bundle. Scope the raw
+			// index cache to this navigation so it cannot outlive its assets.
+			w.Header().Set("Cache-Control", "no-cache")
+			security.NewIndexServer(a.chatDir).ServeIndex(w, indexReq, nil)
 			return
 		}
 	}

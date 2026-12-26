@@ -76,7 +76,6 @@ type App struct {
 	authGuard   *security.AuthGuard
 	audit       *security.AuditService
 	rateLimiter *security.RateLimiter
-	indexServer *security.IndexServer
 
 	httpHandler http.Handler
 	httpServer  *http.Server
@@ -311,7 +310,6 @@ func NewApp(opts Options) (*App, error) {
 		authGuard:            security.NewAuthGuard(cfg.GetAgentPassword),
 		audit:                security.NewAuditService(cfg.GetConversationDataDir),
 		rateLimiter:          security.NewRateLimiter(),
-		indexServer:          security.NewIndexServer(chatDir),
 		bgCtx:                bgCtx,
 		bgCancel:             bgCancel,
 		wsClients:            make(map[string]*wsClient),

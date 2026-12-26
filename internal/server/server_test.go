@@ -868,3 +868,34 @@ func TestChatCannotRegisterAfterShutdownDrain(t *testing.T) {
 	h.app.wsMu.Unlock()
 	require.Zero(t, remaining)
 }
+
+func TestStaticPageTracksCurrentChatBundle(t *testing.T) {
+	h := newTestHarness(t, nil, nil)
+	read := func(url string, status int) string {
+		t.Helper()
+		res := h.doJSON(t, http.MethodGet, url, nil, "")
+		defer res.Body.Close()
+		require.Equal(t, status, res.StatusCode, url)
+		body, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return string(body)
+	}
+	require.Equal(t, "Not Found", read("/", http.StatusNotFound))
+	t.Setenv("AGENT_BASE_PATH", "/work/agent")
+	for _, name := range []string{"old", "new"} {
+		bundle := name + ".js"
+		require.NoError(t, os.WriteFile(filepath.Join(h.chatDir, bundle), []byte(name), 0600))
+		document := `<html><head><script type="module" src="./` + bundle + `"></script></head></html>`
+		require.NoError(t, os.WriteFile(filepath.Join(h.chatDir, "index.html"), []byte(document), 0600))
+		if name == "new" {
+			require.NoError(t, os.Remove(filepath.Join(h.chatDir, "old.js")))
+			read("/old.js", http.StatusNotFound)
+		}
+		for _, url := range []string{"/", "/index.html", "/c/chat"} {
+			page := read(url, http.StatusOK)
+			require.Contains(t, page, `<base href="/work/agent/" />`)
+			require.Contains(t, page, `src="./`+bundle+`"`, url)
+		}
+		require.Equal(t, name, read("/"+bundle, http.StatusOK))
+	}
+}
