@@ -52,6 +52,51 @@ describe('ConversationSidebar', () => {
     window.history.replaceState(null, '', '/');
   });
 
+  it.each([
+    ['Original', 'Enter', null],
+    ['  Original  ', 'Enter', null],
+    ['Remote', 'Enter', null],
+    ['  ', 'Enter', null],
+    ['Edited', 'Escape', null],
+    ['  Edited  ', 'Enter', 'Edited'],
+  ])('keeps a refreshed title unless the draft really changed (%s, %s)', (draft, key, expected) => {
+    const row = { ...conversations[0], id: 'thread', title: 'Original' };
+    const { rerender } = render(<ConversationSidebar {...props} conversations={[row]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    const input = screen.getByRole('textbox');
+    if (draft !== row.title) fireEvent.change(input, { target: { value: draft } });
+    const refreshed = { ...row, title: 'Remote', lastMessageAt: new Date().toISOString() };
+    rerender(<ConversationSidebar {...props} conversations={[refreshed]} />);
+    expect(screen.getByRole('textbox')).toBe(input);
+    expect((input as HTMLInputElement).value).toBe(draft);
+    fireEvent.keyDown(input, { key });
+    expect(props.onRename.mock.calls).toEqual(expected ? [['thread', expected]] : []);
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByText('Remote')).toBeTruthy();
+
+    // A deliberate later edit can restore the old name.
+    props.onRename.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    const next = screen.getByDisplayValue('Remote');
+    fireEvent.change(next, { target: { value: 'Original' } });
+    fireEvent.keyDown(next, { key: 'Enter' });
+    expect(props.onRename.mock.calls).toEqual([['thread', 'Original']]);
+  });
+
+  it('trims title search padding without changing the query or matching unrelated conversations', () => {
+    const rows = [...conversations, { ...conversations[0], id: 'thread', title: 'Remote notes' }];
+    render(<ConversationSidebar {...props} conversations={rows} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Search conversations' }));
+    const search = screen.getByPlaceholderText('Search...');
+    fireEvent.change(search, { target: { value: '  rEMote  ' } });
+    expect((search as HTMLInputElement).value).toBe('  rEMote  ');
+    expect(screen.getByText('Remote notes')).toBeTruthy();
+    expect(screen.queryByText('Default')).toBeNull();
+    fireEvent.change(search, { target: { value: '   ' } });
+    expect(screen.getByText('Default')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Rename' })).toHaveLength(1);
+  });
+
   it('renders collapsed header without the conversation list', () => {
     const onCollapsedChange = vi.fn();
     render(

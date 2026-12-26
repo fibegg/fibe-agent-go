@@ -59,6 +59,7 @@ const ConversationItem = memo(function ConversationItem({
   const t = useT();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(conv.title);
+  const originalTitle = useRef(conv.title);
   const [copied, setCopied] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const isProtected = conv.id === 'default' || conv.id === 'inbox';
@@ -66,6 +67,7 @@ const ConversationItem = memo(function ConversationItem({
   const startEdit = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
+      originalTitle.current = conv.title;
       setDraft(conv.title);
       setEditing(true);
       setTimeout(() => inputRef.current?.select(), 50);
@@ -75,7 +77,8 @@ const ConversationItem = memo(function ConversationItem({
 
   const commitEdit = useCallback(() => {
     const trimmed = draft.trim();
-    if (trimmed && trimmed !== conv.title) onRename(trimmed);
+    // A refresh may have renamed the row while the editor was open.
+    if (trimmed && trimmed !== originalTitle.current.trim() && trimmed !== conv.title) onRename(trimmed);
     setEditing(false);
   }, [draft, conv.title, onRename]);
 
@@ -229,10 +232,9 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     ? t('conversation.expand')
     : t('conversation.collapse');
 
-  const filtered = searchQuery.trim()
-    ? conversations.filter((c) =>
-        c.title.toLowerCase().includes(searchQuery.toLowerCase()),
-      )
+  const query = searchQuery.trim().toLowerCase();
+  const filtered = query
+    ? conversations.filter((c) => c.title.toLowerCase().includes(query))
     : conversations;
 
   const handleDelete = async (id: string) => {
