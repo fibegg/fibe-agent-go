@@ -1036,6 +1036,12 @@ func TestForksDoNotShadowTheOriginalDelivery(t *testing.T) {
 		require.Empty(t, h.strat.getExecuteCalls())
 	}
 	check(send, "")
+	implicit := send
+	implicit.ConversationID = ""
+	check(implicit, "")
+	invalidGeneration := implicit
+	invalidGeneration.StoreGeneration = uuid.NewString()
+	check(invalidGeneration, "STORE_GENERATION_CHANGED")
 	parent := original.ID
 	for range 2 {
 		fork, err := h.orch.ForkConversation(ctx, parent)
@@ -1194,4 +1200,28 @@ func TestScheduledDeliveryTabClosesDuringAuthentication(t *testing.T) {
 			waitForCondition(t, 5*time.Second, "detached session released", tab.IsDestroyed)
 		})
 	}
+}
+
+func TestImplicitQueueRejectsRetiringConversationBeforePreparation(t *testing.T) {
+	h := newTestHarness(t)
+	conv, err := h.convMgr.Create("retiring")
+	require.NoError(t, err)
+	sess, err := h.orch.sessions.Create(conv.ID, true)
+	require.NoError(t, err)
+	sess.SetProcessing(true, nil)
+	defer sess.SetProcessing(false, nil)
+	var result APISendResult
+	var sendErr error
+	called := false
+	deleted := h.convMgr.Delete(conv.ID, func() {
+		called = true
+		result, sendErr = h.orch.SendMessageFromAPI(t.Context(), SendMessageRequest{Text: "follow up", BusyPolicy: BusyPolicyQueue})
+	})
+	require.True(t, deleted)
+	require.True(t, called)
+	require.NoError(t, sendErr)
+	require.False(t, result.Accepted)
+	require.Equal(t, "Conversation not found", result.Error)
+	require.Zero(t, sess.QueuePreparations())
+	require.Empty(t, h.convMgr.Get(conversation.InboxConversationID).MessageStore.All())
 }

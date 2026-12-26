@@ -1593,8 +1593,19 @@ func (o *Orchestrator) SendMessageFromAPI(ctx context.Context, req SendMessageRe
 		return APISendResult{Accepted: false, Error: "Invalid requestId"}, nil
 	}
 
-	// 4. Resolve scope without creating a generation.
-	scope := o.ResolveDeliveryScope(req.ConversationID, false)
+	// A retry without a conversation must follow its original receipt even
+	// when that conversation is idle or a different conversation is busy.
+	// Keep the generation, cancellation and fingerprint fences below.
+	targetID := strings.TrimSpace(req.ConversationID)
+	if targetID == "" {
+		if owner, found := o.findMessageByIDAcrossConversations(requestID); found {
+			if owner == nil {
+				return APISendResult{Accepted: false, Error: "REQUEST_ID_CONFLICT"}, nil
+			}
+			targetID = owner.conversationID
+		}
+	}
+	scope := o.ResolveDeliveryScope(targetID, false)
 	if !scope.Accepted {
 		return APISendResult{Accepted: false, Error: scope.Error}, nil
 	}
@@ -4210,6 +4221,17 @@ func (o *Orchestrator) resolveControlTarget(conversationID string, action AgentC
 
 	active := o.processingSessions()
 	if len(active) == 1 {
+		id := active[0].ConversationID()
+		// During deletion the session can outlive its store. Never redirect
+		// that message into the Inbox or attempt a write on the retired store.
+		if o.conversations == nil || o.conversations.Get(id) == nil || o.conversations.IsRetiring(id) {
+			return nil, AgentControlResult{
+				Action:         action,
+				ConversationID: id,
+				Error:          "Conversation not found",
+				Reason:         "Conversation not found",
+			}
+		}
 		return active[0], AgentControlResult{}
 	}
 	reason := "Multiple active agent runs; provide conversationId."
