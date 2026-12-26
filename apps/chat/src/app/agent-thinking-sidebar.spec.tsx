@@ -802,6 +802,47 @@ describe('AgentThinkingSidebar', () => {
     expect(onActivityClick).toHaveBeenCalledWith({ activityId: 'act-1' });
   });
 
+  it('keeps grouped commands within their activity and opens the clicked row under a saved filter', () => {
+    const timestamp = new Date().toISOString();
+    const entry = (id: string, type = 'tool_call') => ({ id, message: id, command: id, type, timestamp });
+    const onActivityClick = vi.fn();
+    const props = {
+      isCollapsed: false,
+      onToggle: vi.fn(),
+      isStreaming: true,
+      sessionActivity: [
+        { id: 'A', created_at: timestamp, story: [entry('sa', 'stream_start'), entry('a1'), entry('a2')] },
+        { id: 'B', created_at: timestamp, story: [entry('sb', 'stream_start'), entry('b1'), entry('b2'), entry('b3')] },
+      ],
+      onActivityClick,
+    };
+    localStorage.setItem('fibe:activityTypeFilter', JSON.stringify(['tool_call']));
+    try {
+      const first = render(<AgentThinkingSidebar {...props} />);
+      first.unmount();
+      render(<AgentThinkingSidebar {...props} />);
+      fireEvent.click(screen.getByText('a2'));
+      expect(onActivityClick).toHaveBeenLastCalledWith({ activityId: 'A', storyId: 'a2' });
+      fireEvent.click(screen.getByRole('button', { name: /3 commands/, expanded: false }));
+      fireEvent.click(screen.getByText('b3'));
+      expect(onActivityClick).toHaveBeenCalledTimes(2);
+      expect(onActivityClick).toHaveBeenLastCalledWith({ activityId: 'B', storyId: 'b3' });
+    } finally {
+      localStorage.removeItem('fibe:activityTypeFilter');
+    }
+  });
+
+  it('links each command in a live group by its own story ID', () => {
+    const onActivityClick = vi.fn();
+    const storyItems = ['a', 'b', 'c'].map((id) => ({
+      id, message: id, command: id, type: 'tool_call', timestamp: new Date().toISOString(),
+    }));
+    render(<AgentThinkingSidebar isCollapsed={false} onToggle={vi.fn()} storyItems={storyItems} onActivityClick={onActivityClick} />);
+    fireEvent.click(screen.getByRole('button', { name: /3 commands/, expanded: false }));
+    fireEvent.click(screen.getByText('b'));
+    expect(onActivityClick).toHaveBeenCalledExactlyOnceWith({ activityId: 'b', storyId: 'b' });
+  });
+
   it('calls onActivityClick with activityId and storyId when clicking command group wrapper', () => {
     const onActivityClick = vi.fn();
     const storyItems = [

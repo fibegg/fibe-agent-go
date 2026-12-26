@@ -37,7 +37,7 @@ export function useThinkingSidebarData({
   const [activitySearchQuery, setActivitySearchQuery] = useState('');
   
   const prevStreamingRef = useRef(isStreaming);
-  const completeSinceRef = useRef<number>(0);
+  const [completeSince, setCompleteSince] = useState(0);
   const [transitionToIdleTrigger, setTransitionToIdleTrigger] = useState(0);
 
   const fullStoryItems = useMemo((): StoryEntryWithActivityId[] => {
@@ -49,10 +49,16 @@ export function useThinkingSidebarData({
         ...s,
         timestamp: s.timestamp,
         _activityId: a.id && UUID_REGEX.test(a.id) ? a.id : undefined,
+        _runId: a.id,
       }))
     );
     const combined = filterVisibleStoryItems([...fromPast, ...fromSession, ...storyItems]) as StoryEntryWithActivityId[];
-    return ensureUniqueStoryIds(combined);
+    // Mark boundaries before a search or type filter can hide stream starts.
+    let streamStart: string | undefined;
+    return ensureUniqueStoryIds(combined).map((entry) => {
+      if (entry.type === 'stream_start') streamStart = entry.id;
+      return { ...entry, _runId: entry._runId ?? streamStart };
+    });
   }, [sessionActivity, pastActivityFromMessages, storyItems]);
 
   const sessionStats = useMemo(() => {
@@ -80,7 +86,7 @@ export function useThinkingSidebarData({
 
   useEffect(() => {
     if (prevStreamingRef.current && !isStreaming) {
-      completeSinceRef.current = Date.now();
+      setCompleteSince(Date.now());
     }
     prevStreamingRef.current = isStreaming;
   }, [isStreaming]);
@@ -88,7 +94,7 @@ export function useThinkingSidebarData({
   useEffect(() => {
     if (isStreaming) return;
     const fromStory = fullStoryItems.length > 0 && lastStoryTimestampMs > 0 ? lastStoryTimestampMs : 0;
-    const fromStreamEnd = completeSinceRef.current || 0;
+    const fromStreamEnd = completeSince || 0;
     const completeAt = Math.max(fromStory, fromStreamEnd);
     if (completeAt === 0) return;
     const elapsed = Date.now() - completeAt;
@@ -96,11 +102,11 @@ export function useThinkingSidebarData({
     const remaining = BRAIN_COMPLETE_TO_IDLE_MS - elapsed;
     const t = setTimeout(() => setTransitionToIdleTrigger((n) => n + 1), remaining);
     return () => clearTimeout(t);
-  }, [isStreaming, fullStoryItems.length, lastStoryTimestampMs, transitionToIdleTrigger]);
+  }, [isStreaming, fullStoryItems.length, lastStoryTimestampMs, completeSince, transitionToIdleTrigger]);
 
   const brainClasses = useMemo(() => {
     if (isStreaming) return { brain: BRAIN_WORKING, accent: BRAIN_WORKING_ACCENT };
-    const fromStreamEnd = completeSinceRef.current;
+    const fromStreamEnd = completeSince;
     const fromStory =
       fullStoryItems.length > 0 && lastStoryTimestampMs > 0
         ? Date.now() - lastStoryTimestampMs < BRAIN_COMPLETE_TO_IDLE_MS
@@ -109,7 +115,7 @@ export function useThinkingSidebarData({
       fromStreamEnd > 0 && Date.now() - fromStreamEnd < BRAIN_COMPLETE_TO_IDLE_MS;
     if (fromStory || fromStreamEndRecent) return { brain: BRAIN_COMPLETE, accent: BRAIN_COMPLETE_ACCENT };
     return { brain: BRAIN_IDLE, accent: BRAIN_IDLE_ACCENT };
-  }, [isStreaming, fullStoryItems.length, lastStoryTimestampMs]);
+  }, [isStreaming, fullStoryItems.length, lastStoryTimestampMs, completeSince, transitionToIdleTrigger]);
 
   const filteredStoryItems = useMemo(() => {
     let forDisplay = isStreaming
@@ -147,22 +153,23 @@ export function useThinkingSidebarData({
   }, [fullStoryItems, isStreaming, activitySearchQuery, typeFilter]);
 
   const { lastStreamStartId, currentRunIds } = useMemo(() => {
+    if (!isStreaming) return { lastStreamStartId: null, currentRunIds: new Set<string>() };
     let lastStreamStartIndex = -1;
-    for (let i = filteredStoryItems.length - 1; i >= 0; i--) {
-      if (filteredStoryItems[i].type === 'stream_start') {
+    for (let i = fullStoryItems.length - 1; i >= 0; i--) {
+      if (fullStoryItems[i].type === 'stream_start') {
         lastStreamStartIndex = i;
         break;
       }
     }
     const lastStreamStartId =
-      lastStreamStartIndex >= 0 ? filteredStoryItems[lastStreamStartIndex].id : null;
+      lastStreamStartIndex >= 0 ? fullStoryItems[lastStreamStartIndex].id : null;
     const currentRunIds = new Set(
       lastStreamStartIndex >= 0
-        ? filteredStoryItems.slice(lastStreamStartIndex).map((e) => e.id)
+        ? fullStoryItems.slice(lastStreamStartIndex).map((e) => e.id)
         : []
     );
     return { lastStreamStartId, currentRunIds };
-  }, [filteredStoryItems]);
+  }, [fullStoryItems, isStreaming]);
 
   const displayList = useMemo(() => buildDisplayList(filteredStoryItems), [filteredStoryItems]);
 

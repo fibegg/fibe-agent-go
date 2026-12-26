@@ -49,7 +49,7 @@ function localizedActivityLabel(type: string, t: (key: TranslationKey, params?: 
 }
 
 const COMMAND_GROUP_MIN = 3;
-export type StoryEntryWithActivityId = StoryEntry & { _activityId?: string };
+export type StoryEntryWithActivityId = StoryEntry & { _activityId?: string; _runId?: string };
 
 export type DisplayItem =
   | { kind: 'entry'; entry: StoryEntry; activityId?: string }
@@ -69,7 +69,12 @@ export function buildDisplayList(entries: StoryEntryWithActivityId[]): DisplayIt
       continue;
     }
     let j = i;
-    while (j < entries.length && entries[j].type === 'tool_call') j++;
+    while (
+      j < entries.length &&
+      entries[j].type === 'tool_call' &&
+      entries[j]._activityId === entries[i]._activityId &&
+      entries[j]._runId === entries[i]._runId
+    ) j++;
     const runLength = j - i;
     const slice = entries.slice(i, j);
     const activityId = clickTarget(slice[0]!);
@@ -323,14 +328,20 @@ export const CommandGroupBlock = memo(function CommandGroupBlock({
       {expanded && (
         <div className="mt-0.5 flex flex-col gap-0.5 max-h-40 overflow-y-auto">
           {entries.map((entry) => (
-            <div
+            <button
+              type="button"
+              disabled={!isClickable}
+              onClick={(event) => {
+                event.stopPropagation();
+                onActivityClick?.({ activityId: clickTarget(entry) ?? entry.id, storyId: entry.id });
+              }}
               key={entry.id}
               className="flex items-center gap-2 min-w-0 py-0.5 px-2 rounded bg-background text-[11px] font-mono text-green-300/95 truncate"
               title={entry.details ?? entry.command}
             >
               <span className="text-amber-400/80 shrink-0 select-none">$</span>
               <span className="truncate">{commandLabel(entry)}</span>
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -343,6 +354,7 @@ export const CommandGroupBlock = memo(function CommandGroupBlock({
       tabIndex={0}
       onClick={() => onActivityClick({ activityId, storyId: firstEntryId })}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onActivityClick({ activityId, storyId: firstEntryId });

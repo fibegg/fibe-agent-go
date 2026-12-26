@@ -125,6 +125,49 @@ describe('useThinkingSidebarData', () => {
     expect(result.current.brainClasses.accent).toBe('text-cyan-300');
   });
 
+  it('expires completion seven seconds after the stream ends with no other data changes', () => {
+    const storyItems = [makeStoryEntry({ timestamp: new Date(now - 20000) })];
+    const { result, rerender } = renderHook(
+      (streaming: boolean) => useThinkingSidebarData({ ...baseProps, isStreaming: streaming, storyItems }),
+      { initialProps: true },
+    );
+    expect(result.current.brainClasses.brain).toBe('text-cyan-400');
+    rerender(false);
+    expect(result.current.brainClasses.brain).toBe('text-emerald-400');
+    act(() => vi.advanceTimersByTime(6999));
+    expect(result.current.brainClasses.brain).toBe('text-emerald-400');
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.brainClasses.brain).toBe('text-primary');
+    rerender(true);
+    act(() => vi.advanceTimersByTime(7000));
+    expect(result.current.brainClasses.brain).toBe('text-cyan-400');
+  });
+
+  it('expires a recent completion on the timer even when story length is unchanged', () => {
+    const storyItems = [makeStoryEntry({ timestamp: new Date(now) })];
+    const { result } = renderHook(() => useThinkingSidebarData({ ...baseProps, storyItems }));
+    expect(result.current.brainClasses.brain).toBe('text-emerald-400');
+    act(() => vi.advanceTimersByTime(7000));
+    expect(result.current.brainClasses.brain).toBe('text-primary');
+  });
+
+  it('keeps current-run membership when type and text filters hide stream starts', () => {
+    const storyItems = [
+      makeStoryEntry({ id: 's1', type: 'stream_start' }),
+      makeStoryEntry({ id: 'a', message: 'same' }),
+      makeStoryEntry({ id: 's2', type: 'stream_start' }),
+      makeStoryEntry({ id: 'b', message: 'same' }),
+    ];
+    const { result } = renderHook(() =>
+      useThinkingSidebarData({ ...baseProps, isStreaming: true, storyItems, typeFilter: ['tool_call'] }),
+    );
+    act(() => result.current.setActivitySearchQuery('same'));
+    expect(result.current.filteredStoryItems.map((item) => item.id)).toEqual(['a', 'b']);
+    expect(result.current.lastStreamStartId).toBe('s2');
+    expect(result.current.currentRunIds.has('b')).toBe(true);
+    expect(result.current.currentRunIds.has('a')).toBe(false);
+  });
+
   it('filters story items by search query on message', () => {
     const items = [
       makeStoryEntry({ message: 'apple action' }),
