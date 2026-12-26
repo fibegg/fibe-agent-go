@@ -59,8 +59,7 @@ func GoogleQuotaUsage(payload any, providerName string) types.ProviderUsageSnaps
 		}
 	}
 
-	windowsByID := make(map[string]types.UsageWindow)
-	var windowOrder []string
+	rawWindows := make([]types.UsageWindow, 0, len(entries))
 
 	for _, entry := range entries {
 		bucket := provider.AsRecord(entry.val)
@@ -153,20 +152,9 @@ func GoogleQuotaUsage(payload any, providerName string) types.ProviderUsageSnaps
 		}
 
 		win := provider.BuildUsageWindow(int64(math.Trunc(minutes)), usedPct, resetsAt, status, "")
-		prev, exists := windowsByID[win.ID]
-		if !exists {
-			windowOrder = append(windowOrder, win.ID)
-			windowsByID[win.ID] = win
-		} else if (win.Status == "rejected" && prev.Status != "rejected") ||
-			((win.Status == prev.Status || prev.Status != "rejected") && win.RemainingPercent < prev.RemainingPercent) {
-			windowsByID[win.ID] = win
-		}
+		rawWindows = append(rawWindows, win)
 	}
-
-	windows := make([]types.UsageWindow, 0, len(windowOrder))
-	for _, id := range windowOrder {
-		windows = append(windows, windowsByID[id])
-	}
+	windows := provider.GroupUsageWindows(rawWindows)
 
 	tier := firstNonNil(root["tier"], root["plan"], root["userTier"], quota["tier"])
 	var tierName any

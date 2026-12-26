@@ -106,8 +106,7 @@ func codexRateLimitsAt(value any, accountPlan any, nowMs int64) types.ProviderUs
 	buckets := provider.AsRecord(root["rateLimitsByLimitId"])
 	limits := provider.AsRecord(firstNonNil(buckets["codex"], root["rateLimits"], value))
 
-	windowsMap := make(map[string]types.UsageWindow)
-	var windowsOrder []string
+	rawWindows := make([]types.UsageWindow, 0, 2)
 
 	for _, raw := range []any{limits["primary"], limits["secondary"]} {
 		win := provider.AsRecord(raw)
@@ -124,20 +123,9 @@ func codexRateLimitsAt(value any, accountPlan any, nowMs int64) types.ProviderUs
 			"",
 		)
 		parsed, _ := provider.RolloverUsageWindow(candidate, nowMs)
-		previous, exists := windowsMap[parsed.ID]
-		if !exists {
-			windowsOrder = append(windowsOrder, parsed.ID)
-			windowsMap[parsed.ID] = parsed
-		} else if parsed.RemainingPercent < previous.RemainingPercent ||
-			(parsed.RemainingPercent == previous.RemainingPercent && previous.ResetsAt == nil && parsed.ResetsAt != nil) {
-			windowsMap[parsed.ID] = parsed
-		}
+		rawWindows = append(rawWindows, parsed)
 	}
-
-	windows := make([]types.UsageWindow, 0, len(windowsOrder))
-	for _, id := range windowsOrder {
-		windows = append(windows, windowsMap[id])
-	}
+	windows := provider.GroupUsageWindows(rawWindows)
 
 	credits := provider.AsRecord(limits["credits"])
 	remaining := provider.NonnegativeFloat(credits["balance"])

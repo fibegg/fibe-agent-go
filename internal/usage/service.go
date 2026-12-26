@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -217,9 +218,7 @@ func NewService(opts Options) *ProviderUsageService {
 			if rec.Credential == s.identity {
 				s.notBeforeMs = rec.NotBeforeMs
 				if rawSnap, err := os.ReadFile(s.snapshotFile); err == nil {
-					var cached *types.ProviderUsageSnapshot
-					if json.Unmarshal(rawSnap, &cached) == nil &&
-						cached != nil &&
+					if cached := readCachedSnapshot(rawSnap); cached != nil &&
 						cached.SchemaVersion == 1 &&
 						cached.Windows != nil &&
 						snapshotDigest(cached) == rec.SnapshotDigest {
@@ -773,7 +772,7 @@ func (s *ProviderUsageService) runRefreshProbe(
 				}
 			}
 			_, inUpdate := winMap[w.ID]
-			if !inUpdate || windowJSON(before) != windowJSON(&w) {
+			if !inUpdate || !reflect.DeepEqual(before, &w) {
 				if !inUpdate {
 					winOrder = append(winOrder, w.ID)
 				}
@@ -882,7 +881,7 @@ func (s *ProviderUsageService) persistLocked() {
 		return
 	}
 	// With a changed credential, clear the old data before binding the new identity.
-	if err := atomicWriteJSON(s.snapshotFile, s.snapshot); err != nil {
+	if err := atomicWriteJSON(s.snapshotFile, cachedSnapshot(s.snapshot)); err != nil {
 		s.persistencePending = true
 		s.log.Warn("Could not persist provider usage")
 		return
@@ -1000,22 +999,48 @@ func activeProviderName(current *types.ProviderUsageSnapshot) string {
 	return DefaultProvider
 }
 
+// Include later restrictions in the private cache and its digest, while
+// keeping the public usage contract to one active window per duration.
+type snapshotCache struct {
+	*types.ProviderUsageSnapshot
+	AfterReset map[string][]types.UsageWindow `json:"after_reset,omitempty"`
+}
+
+func cachedSnapshot(snap *types.ProviderUsageSnapshot) *snapshotCache {
+	if snap == nil {
+		return nil
+	}
+	cache := &snapshotCache{ProviderUsageSnapshot: snap}
+	for _, w := range snap.Windows {
+		if len(w.AfterReset) > 0 {
+			if cache.AfterReset == nil {
+				cache.AfterReset = make(map[string][]types.UsageWindow)
+			}
+			cache.AfterReset[w.ID] = w.AfterReset
+		}
+	}
+	return cache
+}
+
+func readCachedSnapshot(raw []byte) *types.ProviderUsageSnapshot {
+	var cache snapshotCache
+	if json.Unmarshal(raw, &cache) != nil || cache.ProviderUsageSnapshot == nil {
+		return nil
+	}
+	for i, w := range cache.Windows {
+		cache.Windows[i].AfterReset = cache.AfterReset[w.ID]
+	}
+	return cache.ProviderUsageSnapshot
+}
+
 func snapshotJSONString(snap *types.ProviderUsageSnapshot) string {
-	b, _ := marshalJSONNoEscape(snap)
+	b, _ := marshalJSONNoEscape(cachedSnapshot(snap))
 	return string(b)
 }
 
 func snapshotDigest(snap *types.ProviderUsageSnapshot) string {
 	sum := sha256.Sum256([]byte(snapshotJSONString(snap)))
 	return hex.EncodeToString(sum[:])
-}
-
-func windowJSON(w *types.UsageWindow) string {
-	if w == nil {
-		return "null"
-	}
-	b, _ := marshalJSONNoEscape(w)
-	return string(b)
 }
 
 func atomicWriteJSON(filePath string, value any) error {
@@ -1123,14 +1148,11 @@ func cloneSnapshot(s *types.ProviderUsageSnapshot) *types.ProviderUsageSnapshot 
 	}
 	wins := make([]types.UsageWindow, len(s.Windows))
 	for i, w := range s.Windows {
-		wins[i] = types.UsageWindow{
-			ID:               w.ID,
-			Label:            w.Label,
-			WindowSeconds:    w.WindowSeconds,
-			UsedPercent:      w.UsedPercent,
-			RemainingPercent: w.RemainingPercent,
-			ResetsAt:         cloneStrPtr(w.ResetsAt),
-			Status:           w.Status,
+		wins[i] = w
+		wins[i].ResetsAt = cloneStrPtr(w.ResetsAt)
+		wins[i].AfterReset = append([]types.UsageWindow(nil), w.AfterReset...)
+		for j, next := range w.AfterReset {
+			wins[i].AfterReset[j].ResetsAt = cloneStrPtr(next.ResetsAt)
 		}
 	}
 	return &types.ProviderUsageSnapshot{

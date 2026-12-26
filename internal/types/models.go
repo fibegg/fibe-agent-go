@@ -108,13 +108,15 @@ type PendingPrompt struct {
 
 // UsageWindow describes one rate-limit or subscription window in ProviderUsageSnapshot.
 type UsageWindow struct {
-	ID               string  `json:"id"`
-	Label            string  `json:"label"`
-	WindowSeconds    int64   `json:"window_seconds"`
-	UsedPercent      float64 `json:"used_percent"`
-	RemainingPercent float64 `json:"remaining_percent"`
-	ResetsAt         *string `json:"resets_at"`
-	Status           string  `json:"status"` // "allowed" | "allowed_warning" | "rejected"
+	// Later restrictions for this same duration. Only the active one is public.
+	AfterReset       []UsageWindow `json:"-"`
+	ID               string        `json:"id"`
+	Label            string        `json:"label"`
+	WindowSeconds    int64         `json:"window_seconds"`
+	UsedPercent      float64       `json:"used_percent"`
+	RemainingPercent float64       `json:"remaining_percent"`
+	ResetsAt         *string       `json:"resets_at"`
+	Status           string        `json:"status"` // "allowed" | "allowed_warning" | "rejected"
 }
 
 // UsageBalance describes prepaid credit balance in ProviderUsageSnapshot.

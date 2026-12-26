@@ -353,24 +353,74 @@ func NormalizeUsage(snap types.ProviderUsageSnapshot) types.ProviderUsageSnapsho
 	return snap
 }
 
-// RolloverUsageWindow resets an expired usage window whose resets_at <= nowMs.
+// GroupUsageWindows collapses raw provider buckets with the same duration.
+// Keep a later bucket only if it can become the active restriction when the
+// current one resets. Input reset dates are normalized UTC millisecond strings.
+func GroupUsageWindows(raw []types.UsageWindow) []types.UsageWindow {
+	byID := make(map[string][]types.UsageWindow)
+	var order []string
+	for _, w := range raw {
+		if _, ok := byID[w.ID]; !ok {
+			order = append(order, w.ID)
+		}
+		byID[w.ID] = append(byID[w.ID], w)
+	}
+	out := make([]types.UsageWindow, 0, len(order))
+	for _, id := range order {
+		group := byID[id]
+		sort.SliceStable(group, func(i, j int) bool {
+			a, b := group[i], group[j]
+			if (a.Status == "rejected") != (b.Status == "rejected") {
+				return a.Status == "rejected"
+			}
+			if a.RemainingPercent != b.RemainingPercent {
+				return a.RemainingPercent < b.RemainingPercent
+			}
+			return a.ResetsAt != nil && b.ResetsAt == nil
+		})
+		active := group[0]
+		until := active.ResetsAt
+		for _, next := range group[1:] {
+			if until == nil {
+				break
+			}
+			if next.ResetsAt == nil || *next.ResetsAt > *until {
+				active.AfterReset = append(active.AfterReset, next)
+				until = next.ResetsAt
+			}
+		}
+		out = append(out, active)
+	}
+	return out
+}
+
+// RolloverUsageWindow advances through any restrictions whose resets_at <= nowMs.
 func RolloverUsageWindow(w types.UsageWindow, nowMs int64) (types.UsageWindow, bool) {
-	if w.ResetsAt == nil {
-		return w, false
+	changed := false
+	for w.ResetsAt != nil {
+		iso := ISODate(*w.ResetsAt)
+		if iso == nil {
+			break
+		}
+		t, err := time.Parse(time.RFC3339Nano, *iso)
+		if err != nil || t.UnixMilli() > nowMs {
+			break
+		}
+		changed = true
+		if len(w.AfterReset) > 0 {
+			later := w.AfterReset
+			w = later[0]
+			if len(later) > 1 {
+				w.AfterReset = later[1:]
+			}
+			continue
+		}
+		w.UsedPercent = 0
+		w.RemainingPercent = 100
+		w.Status = "allowed"
+		w.ResetsAt = nil
 	}
-	iso := ISODate(*w.ResetsAt)
-	if iso == nil {
-		return w, false
-	}
-	t, err := time.Parse(time.RFC3339Nano, *iso)
-	if err != nil || t.UnixMilli() > nowMs {
-		return w, false
-	}
-	w.UsedPercent = 0
-	w.RemainingPercent = 100
-	w.Status = "allowed"
-	w.ResetsAt = nil
-	return w, true
+	return w, changed
 }
 
 // ApplyWindowRollover rolls over all expired windows on snapshot and clears quota_error if all windows reset.
