@@ -433,6 +433,19 @@ describe('MessageList', () => {
     expect(frame.getAttribute('srcdoc')).not.toContain('__FIBE_MODEL__');
   });
 
+  it.each([
+    ['MODEL/GLTF-BINARY', 'model.bin'],
+    ['application/octet-stream', 'Model.GLB'],
+  ])('recognizes model attachments by normalized media type or display name (%s)', async (mediaType, originalFilename) => {
+    vi.mocked(apiRequest).mockResolvedValueOnce(new Response(new Uint8Array([1])));
+    render(<MessageList messages={[{role: 'assistant', body: '', created_at: '2026-12-18T12:00:00Z',
+      attachments: [{kind: 'document', storedFilename: 'opaque', originalFilename, mediaType}]}]}
+      streamingText="" isStreaming={false} />);
+    const frame = await screen.findByTitle(originalFilename);
+    expect(frame.tagName).toBe('IFRAME');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-downloads');
+  });
+
   it('renders user message with imageUrls', () => {
     const messages: ChatMessage[] = [
       {

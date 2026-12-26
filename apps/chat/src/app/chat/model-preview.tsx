@@ -3,6 +3,46 @@ import { API_PATH_UPLOADS_BY_FILENAME } from '@shared/api-paths';
 import type { AttachmentMetadata } from '@shared/types';
 import { apiRequest } from '../api-url';
 
+const maxModelBytes = 20 * 1024 * 1024;
+
+async function readModel(response: Response): Promise<ArrayBuffer> {
+  if (!response.ok || Number(response.headers.get('content-length')) > maxModelBytes) {
+    await response.body?.cancel();
+    throw Error('Model unavailable');
+  }
+  // Content-Length is optional and may count compressed bytes. Stop the
+  // download as soon as the decoded model exceeds the viewer's limit.
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const data = await response.arrayBuffer();
+    if (data.byteLength > maxModelBytes) throw Error('Model too large');
+    return data;
+  }
+  let buffer = new Uint8Array(0);
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const next = size + value.byteLength;
+      if (next > maxModelBytes) {
+        await reader.cancel();
+        throw Error('Model too large');
+      }
+      if (next > buffer.length) {
+        const grown = new Uint8Array(Math.min(maxModelBytes, Math.max(next, buffer.length * 2)));
+        grown.set(buffer);
+        buffer = grown;
+      }
+      buffer.set(value, size);
+      size = next;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return size === buffer.length ? buffer.buffer : buffer.buffer.slice(0, size);
+}
+
 export function ModelPreview({file, conversationId = 'default'}: {file: AttachmentMetadata; conversationId?: string}) {
   const box = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState('');
@@ -25,10 +65,7 @@ export function ModelPreview({file, conversationId = 'default'}: {file: Attachme
     const url = API_PATH_UPLOADS_BY_FILENAME(file.storedFilename);
     Promise.all([
       import('./ModelPreview.html?raw'),
-      apiRequest(url + '?conversationId=' + encodeURIComponent(conversationId), {signal, redirect:'error'}).then(async response => {
-        if (!response.ok || Number(response.headers.get('content-length')) > 20*1024*1024) throw Error();
-        return response.arrayBuffer();
-      }),
+      apiRequest(url + '?conversationId=' + encodeURIComponent(conversationId), {signal, redirect:'error'}).then(readModel),
     ]).then(([html, data]) => {
       if (signal.aborted) return;
       bytes.current = data;
@@ -39,7 +76,7 @@ export function ModelPreview({file, conversationId = 'default'}: {file: Attachme
 
   return <div ref={box} className="relative overflow-hidden rounded-xl bg-muted" style={{height: expanded ? 'min(72vh,720px)' : 300}}>
     {page && <iframe title={file.caption || file.originalFilename} className="size-full border-0"
-      name={file.originalFilename.replace(/\.glb$/i, '').replace(/[^\p{L}\p{N} _-]/gu, '_').slice(0, 100) || 'model'}
+      name={Array.from(file.originalFilename.replace(/\.glb$/i, '').replace(/[^\p{L}\p{N} _-]/gu, '_')).slice(0, 100).join('') || 'model'}
       sandbox="allow-scripts allow-downloads" referrerPolicy="no-referrer" srcDoc={page}
       onLoad={event => {
         const data = bytes.current;

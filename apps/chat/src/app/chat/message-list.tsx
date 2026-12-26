@@ -592,7 +592,7 @@ const MessageRow = memo(
                 {msg.attachments?.map(file => {
                   const src = getUploadSrc(file.storedFilename, conversationId);
                   return <figure key={file.storedFilename} className="my-3 max-w-xl">
-                    {file.mediaType === 'model/gltf-binary' ?
+                    {file.mediaType?.toLowerCase() === 'model/gltf-binary' || /\.glb$/i.test(file.originalFilename) ?
                       <ModelPreview file={file} conversationId={conversationId} /> :
                       file.kind === 'image' ?
                         <img src={src} loading="lazy" alt={file.caption || file.originalFilename} className="max-h-96 max-w-full rounded-xl object-contain" /> : null}
