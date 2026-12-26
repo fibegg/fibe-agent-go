@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const piPackageName = "@earendil-works/pi-coding-agent"
@@ -72,6 +74,43 @@ func installedPi(prefix, version string) string {
 	return bin
 }
 
+// publishPi only receives a validated staging directory. Another Agent can
+// share this cache, so re-check under a short publication lock before moving a
+// broken version aside. Never displace a working copy or run npm under the lock.
+func publishPi(root, staging, target, version string) error {
+	if err := os.Rename(staging, target); err == nil {
+		return nil
+	}
+	dir, err := os.Open(root)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	if installedPi(target, version) != "" {
+		return nil
+	}
+	backup, err := os.MkdirTemp(root, ".repair-")
+	if err != nil {
+		return err
+	}
+	previous := filepath.Join(backup, "previous")
+	if err := os.Rename(target, previous); err != nil {
+		_ = os.Remove(backup)
+		return err
+	}
+	if err := os.Rename(staging, target); err != nil && installedPi(target, version) == "" {
+		// If the rename back also fails, leave the prior directory recoverable.
+		_ = os.Rename(previous, target)
+		_ = os.Remove(backup)
+		return err
+	}
+	_ = os.RemoveAll(backup)
+	return nil
+}
+
 func installPi(root, target, version string) (string, error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", fmt.Errorf("Could not install requested Pi version %s", version)
@@ -105,7 +144,7 @@ func installPi(root, target, version string) (string, error) {
 		if installedPi(staging, version) == "" {
 			runErr = errors.New("Invalid Pi package")
 		} else {
-			runErr = os.Rename(staging, target)
+			runErr = publishPi(root, staging, target, version)
 		}
 	}
 	if runErr != nil {
@@ -141,7 +180,12 @@ func ResolvePi(ctx context.Context) (string, error) {
 		}
 		cacheHome = filepath.Join(home, ".cache")
 	}
-	root := filepath.Join(cacheHome, "fibe", "pi", nodePlatformArch())
+	// npm runs inside the staging directory. Resolve its prefix from the
+	// Agent's working directory before starting the shared install.
+	root, err := filepath.Abs(filepath.Join(cacheHome, "fibe", "pi", nodePlatformArch()))
+	if err != nil {
+		return "", errors.New("Requested Pi version is unavailable")
+	}
 	target := filepath.Join(root, version)
 	if existing := installedPi(target, version); existing != "" {
 		return existing, nil
@@ -156,9 +200,9 @@ func ResolvePi(ctx context.Context) (string, error) {
 			p, err := installPi(root, target, version)
 			task.path = p
 			task.err = err
-			close(task.done)
 			installsMu.Lock()
 			delete(installs, target)
+			close(task.done)
 			installsMu.Unlock()
 		}()
 	}
