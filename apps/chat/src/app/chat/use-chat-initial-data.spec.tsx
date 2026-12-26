@@ -240,6 +240,42 @@ describe('useChatInitialData', () => {
       });
     }
 
+    it('keeps a live append through a stale successful reload, then a failed reload', async () => {
+      const first = row('u1', 'user', 'First');
+      const reply = row('a1', 'assistant', 'A live reply');
+      const result = await renderHistory([first]);
+      let finish!: () => void;
+      mockApiRequest.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(response([first]));
+      }));
+      let done!: Promise<void>;
+      act(() => { done = result.current.loadMessages(); });
+      act(() => { result.current.setMessages(prev => [...prev, reply]); });
+      await act(async () => { finish(); await done; });
+      expect(result.current.messages).toEqual([first, reply]);
+      mockApiRequest.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => { await result.current.loadMessages(); });
+      expect(result.current.messagesLoadError).toBe(true);
+      expect(result.current.messages).toEqual([first, reply]);
+    });
+
+    it('ignores a stale reconnect snapshot after a newer server correction', async () => {
+      const first = row('u1', 'user', 'First');
+      const result = await renderHistory([first]);
+      let finish!: () => void;
+      mockApiRequest.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(response([first]));
+      }));
+      const corrected = row('u1', 'user', 'Correction');
+      mockApiRequest.mockResolvedValueOnce(response([corrected]));
+      let done!: Promise<void>;
+      act(() => { done = result.current.refreshMessages(); });
+      await act(async () => { await result.current.refreshMessages(); });
+      expect(result.current.messages).toEqual([corrected]);
+      await act(async () => { finish(); await done; });
+      expect(result.current.messages).toEqual([corrected]);
+    });
+
     it('keeps what arrives while the history is read', async () => {
       const result = await renderHistory([row('u1', 'user', 'First')]);
       await refreshWhile(
@@ -277,6 +313,31 @@ describe('useChatInitialData', () => {
         ['u2', 'Continue'],
       ]);
     });
+  });
+
+  it('protects the refreshed options from a delayed initial GET and earlier refresh', async () => {
+    let finishInitial!: () => void;
+    let finishFirst!: () => void;
+    let finishLatest!: () => void;
+    const pending = (label: string, register: (finish: () => void) => void) =>
+      new Promise(resolve => register(() => resolve(Response.json([label]))));
+    mockApiRequest.mockResolvedValueOnce(Response.json([]))
+      .mockImplementationOnce(() => pending('initial', f => { finishInitial = f; }))
+      .mockImplementationOnce(() => pending('first', f => { finishFirst = f; }))
+      .mockImplementationOnce(() => pending('latest', f => { finishLatest = f; }));
+    const { result } = renderHook(() => useChatInitialData(true), { wrapper });
+    let older!: Promise<void>;
+    let latest!: Promise<void>;
+    act(() => {
+      older = result.current.refreshModelOptions();
+      latest = result.current.refreshModelOptions();
+    });
+    await act(async () => { finishFirst(); await older; });
+    expect(result.current.refreshingModels).toBe(true);
+    await act(async () => { finishLatest(); await latest; });
+    expect(result.current.refreshingModels).toBe(false);
+    await act(async () => { finishInitial(); });
+    expect(result.current.modelOptions).toEqual(['latest']);
   });
 
   it('refreshModelOptions calls POST and updates modelOptions', async () => {

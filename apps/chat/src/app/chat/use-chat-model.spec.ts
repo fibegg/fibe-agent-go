@@ -45,6 +45,25 @@ describe('useChatModel', () => {
     expect(result.current.currentModel).toBe('custom');
   });
 
+  it('cancels a pending local model change when the displayed model is set remotely', () => {
+    const sendRef = { current: vi.fn() };
+    const { result } = renderHook(() => useChatModel(sendRef));
+    act(() => {
+      result.current.handleModelInputChange('unfinished');
+      vi.advanceTimersByTime(499);
+      result.current.setCurrentModel('selected-elsewhere');
+      vi.advanceTimersByTime(501);
+    });
+    expect(result.current.currentModel).toBe('selected-elsewhere');
+    expect(sendRef.current).not.toHaveBeenCalled();
+    act(() => {
+      result.current.handleModelInputChange('next');
+      vi.advanceTimersByTime(500);
+    });
+    expect(sendRef.current).toHaveBeenCalledTimes(1);
+    expect(sendRef.current).toHaveBeenCalledWith({ action: 'set_model', model: 'next' });
+  });
+
   it('handleModelInputChange calls send after debounce with trimmed model', () => {
     const sendRef = { current: vi.fn() };
     const { result } = renderHook(() => useChatModel(sendRef));

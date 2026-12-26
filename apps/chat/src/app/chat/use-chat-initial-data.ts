@@ -65,6 +65,11 @@ export function useChatInitialData(
   const [messagesLoadError, setMessagesLoadError] = useState(false);
   const [agentProvider, setAgentProvider] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
+  const historyRequestId = useRef(0);
+  const appliedHistoryId = useRef(0);
+  const modelRequestId = useRef(0);
+  const latestRefreshId = useRef(0);
+  const appliedModelId = useRef(0);
   const messageCacheRef = useRef(new Map<string, ChatListItem[]>());
 
   const setMessages = useCallback(
@@ -84,12 +89,15 @@ export function useChatInitialData(
   const loadMessages = useCallback(async () => {
     const loadSeq = loadSeqRef.current + 1;
     loadSeqRef.current = loadSeq;
-    setMessagesState(messageCacheRef.current.get(conversationId) ?? []);
+    const requestId = ++historyRequestId.current;
+    const shown = messageCacheRef.current.get(conversationId) ?? [];
+    setMessagesState(shown);
     setMessagesLoaded(false);
     setMessagesLoadError(false);
 
     try {
       const res = await apiRequest(messagesPathForConversation(conversationId));
+      if (loadSeq !== loadSeqRef.current) return;
       if (res.status === 401) {
         navigate('/login', { replace: true });
         return;
@@ -99,66 +107,60 @@ export function useChatInitialData(
       }
       const data = (await res.json()) as ChatListItem[];
       if (loadSeq !== loadSeqRef.current) return;
-      const next = Array.isArray(data) ? data : [];
-      messageCacheRef.current.set(conversationId, next);
-      setMessagesState(next);
+      if (requestId > appliedHistoryId.current) {
+        appliedHistoryId.current = requestId;
+        setMessages((prev) => mergeHistory(Array.isArray(data) ? data : [], shown, prev));
+      }
       setMessagesLoadError(false);
       setMessagesLoaded(true);
     } catch {
       // Fall back to cached messages when loading fails.
       if (loadSeq !== loadSeqRef.current) return;
-      setMessagesState(messageCacheRef.current.get(conversationId) ?? []);
-      setMessagesLoadError(true);
+      setMessagesLoadError(requestId > appliedHistoryId.current);
       setMessagesLoaded(true);
     }
-  }, [conversationId, navigate]);
+  }, [conversationId, navigate, setMessages]);
 
   // Reads the history again without blanking the list, for a tab that missed messages.
   const refreshMessages = useCallback(async () => {
     const loadSeq = loadSeqRef.current;
-    let shown: ChatListItem[] = [];
-    setMessages((prev) => {
-      shown = prev;
-      return prev;
-    });
+    const requestId = ++historyRequestId.current;
+    const shown = messageCacheRef.current.get(conversationId) ?? [];
     try {
       const res = await apiRequest(messagesPathForConversation(conversationId));
       if (!res.ok) return;
       const data = (await res.json()) as ChatListItem[];
-      if (loadSeq !== loadSeqRef.current || !Array.isArray(data)) return;
+      if (loadSeq !== loadSeqRef.current || requestId < appliedHistoryId.current || !Array.isArray(data)) return;
+      appliedHistoryId.current = requestId;
       setMessages((prev) => mergeHistory(data, shown, prev));
     } catch {
       // Keep what is shown; the next reconnect reads again.
     }
   }, [conversationId, setMessages]);
 
-  const loadModelOptions = useCallback(async () => {
+  const loadModelOptions = useCallback(async (refresh = false) => {
+    const requestId = ++modelRequestId.current;
+    if (refresh) {
+      latestRefreshId.current = requestId;
+      setRefreshingModels(true);
+    }
     try {
-      const res = await apiRequest(API_PATHS.MODEL_OPTIONS);
-      if (res.status === 401) return;
+      const res = refresh
+        ? await apiRequest(API_PATHS.REFRESH_MODEL_OPTIONS, { method: 'POST' })
+        : await apiRequest(API_PATHS.MODEL_OPTIONS);
+      if (!res.ok) return;
       const data = (await res.json()) as string[];
-      setModelOptions(Array.isArray(data) ? data : []);
+      if (requestId < appliedModelId.current || !Array.isArray(data)) return;
+      appliedModelId.current = requestId;
+      setModelOptions(data);
     } catch {
-      setModelOptions([]);
+      // Keep the last successfully loaded model list.
+    } finally {
+      if (refresh && latestRefreshId.current === requestId) setRefreshingModels(false);
     }
   }, []);
 
-  const refreshModelOptions = useCallback(async () => {
-    setRefreshingModels(true);
-    try {
-      const res = await apiRequest(API_PATHS.REFRESH_MODEL_OPTIONS, {
-        method: 'POST',
-      });
-      if (res.ok) {
-        const data = (await res.json()) as string[];
-        setModelOptions(Array.isArray(data) ? data : []);
-      }
-    } catch {
-      // Keep the current model list when refresh fails.
-    } finally {
-      setRefreshingModels(false);
-    }
-  }, []);
+  const refreshModelOptions = useCallback(() => loadModelOptions(true), [loadModelOptions]);
 
   const loadRuntimeConfig = useCallback(async () => {
     try {

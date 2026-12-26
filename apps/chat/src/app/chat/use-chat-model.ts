@@ -5,7 +5,7 @@ const MODEL_DEBOUNCE_MS = 500;
 type SendFn = (payload: Record<string, unknown>) => void;
 
 export function useChatModel(sendRef: React.MutableRefObject<SendFn | (() => void)>) {
-  const [currentModel, setCurrentModel] = useState('');
+  const [currentModel, setDisplayedModel] = useState('');
   const modelDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const cancelPendingInput = useCallback(() => {
@@ -15,22 +15,25 @@ export function useChatModel(sendRef: React.MutableRefObject<SendFn | (() => voi
 
   useEffect(() => cancelPendingInput, [cancelPendingInput]);
 
-  const handleModelSelect = useCallback((model: string) => {
+  const setCurrentModel = useCallback((model: string) => {
     cancelPendingInput();
+    setDisplayedModel(model);
+  }, [cancelPendingInput]);
+
+  const handleModelSelect = useCallback((model: string) => {
     setCurrentModel(model);
     sendRef.current({ action: 'set_model', model });
-  }, [sendRef, cancelPendingInput]);
+  }, [sendRef, setCurrentModel]);
 
   const handleModelInputChange = useCallback(
     (value: string) => {
       setCurrentModel(value);
-      cancelPendingInput();
       modelDebounceRef.current = setTimeout(() => {
         modelDebounceRef.current = null;
         sendRef.current({ action: 'set_model', model: value.trim() });
       }, MODEL_DEBOUNCE_MS);
     },
-    [sendRef, cancelPendingInput]
+    [sendRef, setCurrentModel]
   );
 
   return {
