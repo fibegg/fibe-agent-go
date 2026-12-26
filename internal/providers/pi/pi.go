@@ -119,9 +119,15 @@ func (r *PiRuntime) Release(rpc *PiRPCProcess) {
 	if r.idleTimer != nil {
 		r.idleTimer.Stop()
 	}
-	r.idleTimer = time.AfterFunc(5*time.Minute, func() {
-		_ = r.Stop(false)
+	var idle *time.Timer
+	idle = time.AfterFunc(5*time.Minute, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.idleTimer == idle {
+			r.stopLocked(false)
+		}
 	})
+	r.idleTimer = idle
 }
 
 func (r *PiRuntime) stopLocked(interrupt bool) chan struct{} {
@@ -147,12 +153,17 @@ func (r *PiRuntime) stopLocked(interrupt bool) chan struct{} {
 	return r.closing
 }
 
+// Retire the current generation before returning. Only the potentially
+// slow process shutdown runs asynchronously.
+func (r *PiRuntime) stopAsync(interrupt bool) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopLocked(interrupt)
+}
+
 // Stop terminates any running PiRPCProcess and waits for it to exit.
 func (r *PiRuntime) Stop(interrupt bool) error {
-	r.mu.Lock()
-	done := r.stopLocked(interrupt)
-	r.mu.Unlock()
-	<-done
+	<-r.stopAsync(interrupt)
 	return nil
 }
 
@@ -177,7 +188,7 @@ func New(dataDir provider.ConversationDataDirProvider, runtime *PiRuntime, stopA
 	}
 	if stopAll == nil {
 		stopAll = func() {
-			go func() { _ = runtime.Stop(true) }()
+			runtime.stopAsync(true)
 		}
 	}
 	cwd, _ := os.Getwd()
@@ -636,14 +647,10 @@ func (s *Strategy) SteerAgent(_ context.Context, message string, queueFallback b
 func (s *Strategy) InterruptAgent() {
 	s.MarkStreamInterrupted()
 	s.mu.Lock()
-	isActive := s.active
-	s.mu.Unlock()
-	if !isActive {
-		return
+	defer s.mu.Unlock()
+	if s.active {
+		s.runtime.stopAsync(true)
 	}
-	go func() {
-		_ = s.runtime.Stop(true)
-	}()
 }
 
 func (s *Strategy) ExecutePromptStreaming(

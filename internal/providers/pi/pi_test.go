@@ -134,6 +134,12 @@ for raw_line in sys.stdin:
             continue
         if inp == "ui-req":
             emit({"type": "extension_ui_request", "id": "ui-1", "method": "confirm"})
+            # Settle only after the child has consumed the answer. Otherwise
+            # the parent can inspect the log before this process writes it.
+            answer = json.loads(next(sys.stdin))
+            assert answer == {"type": "extension_ui_response", "id": "ui-1", "cancelled": True}
+            with open(rpc_log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(answer) + "\n")
         emit({"type": "message_start", "message": {"role": "assistant"}})
         emit({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "reason"}})
         if inp == "tools":
@@ -574,4 +580,20 @@ func TestPiRepeatedEndDoesNotDuplicateTextOrUsage(t *testing.T) {
 	require.Equal(t, 10, usage.InputTokens)
 	require.Equal(t, 2, usage.OutputTokens)
 	require.Equal(t, []string{"b.txt", "a.txt"}, files)
+}
+
+func TestInterruptRetiresPiGenerationBeforeAnotherTurnCanEnter(t *testing.T) {
+	runtime := NewRuntime()
+	s := New(provider.StaticDataDirProvider{DataDir: t.TempDir()}, runtime, nil)
+	s.active = true
+	s.InterruptAgent()
+	runtime.mu.Lock()
+	generation := runtime.generation
+	runtime.mu.Unlock()
+	require.Equal(t, uint64(1), generation)
+	s.active = false
+	s.InterruptAgent()
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	require.Equal(t, generation, runtime.generation)
 }

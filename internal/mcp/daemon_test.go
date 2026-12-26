@@ -417,3 +417,38 @@ func TestRewriteMCPConfigPreservesExactNumbers(t *testing.T) {
 	require.False(t, changed)
 	require.Equal(t, updated, again)
 }
+
+func TestDaemonSharedStartupOutlivesFirstWaiter(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "fibe")
+	ready, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
+	writeFakeScript(t, fake, fmt.Sprintf(`#!/bin/sh
+echo ready > %q
+while [ ! -f %q ]; do sleep 0.02; done
+echo "fibe-mcp listening on http://127.0.0.1:43210/mcp" >&2
+sleep 30
+`, ready, release))
+	daemon := NewFibeMCPDaemonService(DaemonConfig{StartupTimeout: 5 * time.Second, MCPConfigJSON: makeFibeMCPConfigJSON(t, fake, []string{"mcp", "serve"}, nil)})
+	defer daemon.Stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	opts := EnsureStartedOptions{Force: true}
+	go func() { _, err := daemon.EnsureStarted(ctx, opts); done <- err }()
+	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 3*time.Second, 10*time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("canceled caller did not return")
+	}
+	daemon.mu.Lock()
+	starting := daemon.startDone != nil
+	daemon.mu.Unlock()
+	require.True(t, starting)
+	require.NoError(t, os.WriteFile(release, nil, 0600))
+	url, err := daemon.EnsureStarted(t.Context(), opts)
+	require.NoError(t, err)
+	require.Equal(t, "http://127.0.0.1:43210/mcp", url)
+}

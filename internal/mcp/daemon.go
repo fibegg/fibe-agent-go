@@ -175,6 +175,7 @@ type FibeMCPDaemonService struct {
 	consecutiveFailures int
 	stopping            bool
 	startDone           chan struct{}
+	startCancel         context.CancelFunc
 	superviseCancel     context.CancelFunc
 	wg                  sync.WaitGroup
 }
@@ -265,6 +266,9 @@ func (d *FibeMCPDaemonService) EnsureStarted(ctx context.Context, opts ...Ensure
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var opt EnsureStartedOptions
 	if len(opts) > 0 {
 		opt = opts[0]
@@ -306,46 +310,61 @@ func (d *FibeMCPDaemonService) EnsureStarted(ctx context.Context, opts ...Ensure
 	d.consecutiveFailures = 0
 	startDone := make(chan struct{})
 	d.startDone = startDone
-	d.mu.Unlock()
-
-	defer func() {
-		d.mu.Lock()
-		if d.startDone == startDone {
-			d.startDone = nil
-		}
-		d.mu.Unlock()
-		close(startDone)
-	}()
-
-	timeout := opt.StartupTimeout
-	if timeout <= 0 {
-		timeout = d.startupTimeout
-	}
-
-	proc, url, port, ok := d.spawnAndWait(ctx, entry, "127.0.0.1:0", timeout)
-	if !ok {
-		return "", nil
-	}
-
-	supCtx, supCancel := context.WithCancel(context.Background())
-	d.mu.Lock()
-	if d.stopping {
-		d.mu.Unlock()
-		supCancel()
-		terminateDaemonProcess(proc)
-		return "", nil
-	}
-	d.proc = proc
-	d.boundURL = url
-	d.boundPort = port
-	d.superviseCancel = supCancel
+	// All callers wait on the same bounded startup. A departing browser
+	// cancels its own wait, never the service being started for others.
+	startCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	d.startCancel = cancel
 	d.wg.Add(1)
 	d.mu.Unlock()
 
-	d.notifyOverride(&MCPServerEntry{ServerURL: url, Type: "http"})
-	go d.supervise(supCtx, proc)
+	go func() {
+		defer d.wg.Done()
+		defer cancel()
+		defer func() {
+			d.mu.Lock()
+			if d.startDone == startDone {
+				d.startDone = nil
+				d.startCancel = nil
+			}
+			d.mu.Unlock()
+			close(startDone)
+		}()
 
-	return url, nil
+		timeout := opt.StartupTimeout
+		if timeout <= 0 {
+			timeout = d.startupTimeout
+		}
+
+		proc, url, port, ok := d.spawnAndWait(startCtx, entry, "127.0.0.1:0", timeout)
+		if !ok {
+			return
+		}
+
+		supCtx, supCancel := context.WithCancel(context.Background())
+		d.mu.Lock()
+		if d.stopping {
+			d.mu.Unlock()
+			supCancel()
+			terminateDaemonProcess(proc)
+			return
+		}
+		d.proc = proc
+		d.boundURL = url
+		d.boundPort = port
+		d.superviseCancel = supCancel
+		d.wg.Add(1)
+		d.mu.Unlock()
+
+		d.notifyOverride(&MCPServerEntry{ServerURL: url, Type: "http"})
+		go d.supervise(supCtx, proc)
+
+	}()
+	select {
+	case <-startDone:
+		return d.URL(), nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 // ProbeHealth performs a live HTTP readiness/health check against the running daemon URL.
@@ -389,6 +408,7 @@ func (d *FibeMCPDaemonService) probeURL(ctx context.Context, targetURL string) e
 func (d *FibeMCPDaemonService) Stop() {
 	d.mu.Lock()
 	d.stopping = true
+	startup := d.startCancel
 	cancel := d.superviseCancel
 	d.superviseCancel = nil
 	proc := d.proc
@@ -397,14 +417,17 @@ func (d *FibeMCPDaemonService) Stop() {
 	d.boundPort = 0
 	d.mu.Unlock()
 
+	if startup != nil {
+		startup()
+	}
 	if cancel != nil {
 		cancel()
 	}
-	d.notifyOverride(nil)
 	if proc != nil {
 		terminateDaemonProcess(proc)
 	}
 	d.wg.Wait()
+	d.notifyOverride(nil)
 }
 
 func isDaemonDisabled() bool {
