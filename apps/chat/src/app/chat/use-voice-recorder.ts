@@ -66,7 +66,7 @@ function getSupportedMimeType(): string {
   return '';
 }
 
-export function useVoiceRecorder(): UseVoiceRecorderReturn {
+export function useVoiceRecorder(conversationId?: string): UseVoiceRecorderReturn {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingTimeSec, setRecordingTimeSec] = useState(0);
   const [liveText, setLiveText] = useState('');
@@ -121,7 +121,12 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
     }
   }, [releaseInput]);
 
-  useEffect(() => discardRecording, [discardRecording]);
+  useEffect(() => {
+    setIsRecording(false);
+    setRecordingTimeSec(0);
+    setLiveText('');
+    return discardRecording;
+  }, [conversationId, discardRecording]);
 
   const startRecording = useCallback(async () => {
     // Reserve ownership before asking for permission. A late grant belongs
@@ -149,6 +154,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       chunksRef.current = [];
 
       mediaRecorder.ondataavailable = (e) => {
+        if (recordingRef.current !== recording) return;
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
 
@@ -169,6 +175,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
         recognition.interimResults = true;
         recognition.lang = navigator.language || 'en-US';
         recognition.onresult = (e: SpeechRecognitionResultEvent) => {
+          if (recordingRef.current !== recording || recognitionRef.current !== recognition) return;
           let interim = '';
           for (let i = e.resultIndex; i < e.results.length; ++i) {
             if (e.results[i].isFinal) {

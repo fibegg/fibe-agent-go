@@ -7,6 +7,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -630,7 +631,13 @@ export function ChatPage() {
     [activeConversationId, refreshConversations, switchConversation],
   );
 
-  const voiceRecorder = useVoiceRecorder();
+  const voiceRecorder = useVoiceRecorder(activeConversationId);
+  // A transcription can outlive an A → B → A navigation. A conversation
+  // ID alone cannot distinguish the two visits.
+  const voiceOperation = useRef(0);
+  useLayoutEffect(() => () => {
+    voiceOperation.current += 1;
+  }, [activeConversationId]);
   const localStt = useLocalStt();
   const voiceRecorderRef = useRef(voiceRecorder);
   useEffect(() => {
@@ -1104,10 +1111,12 @@ export function ChatPage() {
    * Extracted to avoid duplicating the stop→transcribe→fallback flow in
    * both handleSend and handleVoiceToggle.
    */
-  const stopAndTranscribe = useCallback(async (): Promise<string> => {
+  const stopAndTranscribe = useCallback(async (): Promise<string | null> => {
+    const operation = ++voiceOperation.current;
     // Capture liveText BEFORE stopping: final Web Speech onresult may arrive after onstop resolves
     const liveTextSnapshot = voiceRecorderRef.current.liveText;
     const result = await voiceRecorderRef.current.stopRecording();
+    if (operation !== voiceOperation.current) return null;
     if (!result) return '';
     let transcript = result.transcript || liveTextSnapshot || '';
     if (!transcript && result.blob.size > 0) {
@@ -1118,7 +1127,7 @@ export function ChatPage() {
           return '';
         });
     }
-    return transcript;
+    return operation === voiceOperation.current ? transcript : null;
   }, []);
 
   const handleSend = useCallback(
@@ -1132,6 +1141,7 @@ export function ChatPage() {
 
       if (voiceRecorderRef.current.isRecording) {
         const transcript = await stopAndTranscribe();
+        if (transcript === null) return;
         if (transcript) {
           currentInput = currentInput
             ? `${currentInput} ${transcript}`
@@ -1290,6 +1300,7 @@ export function ChatPage() {
         }
       }
     } else {
+      voiceOperation.current += 1;
       await voiceRecorderRef.current.startRecording();
     }
   }, [setInputState, stopAndTranscribe]);

@@ -38,6 +38,28 @@ describe('useVoiceRecorder', () => {
     vi.unstubAllGlobals();
   });
 
+  it('releases the previous conversation’s microphone and ignores late recognition results', async () => {
+    const stream = new MockMediaStream();
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValue(stream as unknown as MediaStream);
+    class Recognition {
+      onresult: ((event: unknown) => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn();
+    }
+    const recognition = new Recognition();
+    vi.stubGlobal('SpeechRecognition', class { constructor() { return recognition; } });
+    const { result, rerender } = renderHook((id) => useVoiceRecorder(id), { initialProps: 'a' });
+    await act(async () => result.current.startRecording());
+    const late = recognition.onresult!;
+    expect(late).toBeTypeOf('function');
+    rerender('b');
+    expect(stream.getTracks()[0].stop).toHaveBeenCalledTimes(1);
+    expect(result.current.isRecording).toBe(false);
+    await act(async () => result.current.startRecording());
+    act(() => late({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'old' } }] }));
+    expect(result.current.liveText).toBe('');
+  });
+
   it('owns just one pending or active stream and releases it on unmount', async () => {
     const stream = new MockMediaStream();
     const stopTrack = stream.getTracks()[0].stop;

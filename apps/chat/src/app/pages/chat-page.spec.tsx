@@ -15,6 +15,9 @@ import { useChatLayout } from '../chat/use-chat-layout';
 import { useChatInitialData } from '../chat/use-chat-initial-data';
 import { useChatWebSocket } from '../chat/use-chat-websocket';
 import { useConversations } from '../chat/use-conversations';
+import { useVoiceRecorder } from '../chat/use-voice-recorder';
+import { useLocalStt } from '../chat/use-local-stt';
+import { useChatInput } from '../chat/use-chat-input';
 import { useAgentFiles } from '../chat/use-agent-files';
 import { consumeGreeting } from '../postmessage-greeting';
 import { CHAT_STATES } from '../chat/chat-state';
@@ -326,12 +329,14 @@ vi.mock('../chat/chat-header-menus', () => ({
 }));
 
 vi.mock('../chat/chat-input-area', () => ({
-  ChatInputArea: (props: { workingElapsedMs?: number; modelMenu?: React.ReactNode }) => (
+  ChatInputArea: (props: { workingElapsedMs?: number; modelMenu?: React.ReactNode; onSend: () => void; onVoiceToggle: () => void }) => (
     <div
       data-testid="chat-input-area"
       data-working-elapsed-ms={String(props.workingElapsedMs ?? 0)}
     >
       {props.modelMenu}
+      <button data-testid="speech-send" onClick={() => props.onSend()} />
+      <button data-testid="speech-toggle" onClick={() => props.onVoiceToggle()} />
     </div>
   ),
 }));
@@ -686,6 +691,42 @@ describe('ChatPage', () => {
   it('renders successfully (DragDropOverlay shows when isDragOver=true)', () => {
     render(<ChatPage />, { wrapper });
     expect(screen.getByTestId('chat-header')).toBeTruthy();
+  });
+
+  it.each(['speech-send', 'speech-toggle'])('drops a delayed transcript on a round trip between conversations via %s', async (action) => {
+    const view = render(<ChatPage />, { wrapper });
+    const recorder = vi.mocked(useVoiceRecorder).mock.results.at(-1)!.value;
+    const stt = vi.mocked(useLocalStt).mock.results.at(-1)!.value;
+    const input = vi.mocked(useChatInput).mock.results.at(-1)!.value;
+    const conversations = vi.mocked(useConversations).mock.results.at(-1)!.value;
+    const socket = vi.mocked(useChatWebSocket).mock.results.at(-1)!.value;
+    let finish!: (value: string) => void;
+    const transcribe = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    const setInputState = vi.fn();
+    vi.mocked(useChatInput).mockReturnValue({ ...input, inputValue: 'previous', setInputState });
+    vi.mocked(useVoiceRecorder).mockReturnValue({
+      ...recorder, isRecording: true,
+      stopRecording: async () => ({ transcript: '', blob: new Blob(['sample']) }),
+    });
+    vi.mocked(useLocalStt).mockReturnValue({ ...stt, transcribe });
+    try {
+      view.rerender(<ChatPage />);
+      fireEvent.click(screen.getByTestId(action));
+      await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+      for (const activeId of ['thread-b', 'default']) {
+        vi.mocked(useConversations).mockReturnValue({ ...conversations, activeId });
+        view.rerender(<ChatPage />);
+      }
+      socket.send.mockClear();
+      setInputState.mockClear();
+      await act(async () => finish('delayed transcript'));
+      expect(socket.send).not.toHaveBeenCalled();
+      expect(setInputState).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(useVoiceRecorder).mockReturnValue(recorder);
+      vi.mocked(useLocalStt).mockReturnValue(stt);
+      vi.mocked(useChatInput).mockReturnValue(input);
+    }
   });
 
   it('does not carry a pending initial greeting into a newly selected conversation', async () => {
