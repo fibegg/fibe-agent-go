@@ -74,6 +74,26 @@ describe('markdown-cache', () => {
     expect(result.length).toBeGreaterThan(0);
   });
 
+  it('applies the same rendering policy to raw elements, Markdown URLs and cached output', () => {
+    const source = [
+      '<p style="color: red" onclick=ignored>visible</p>',
+      '<svg><title>vector</title></svg>',
+      '<form><button>action</button></form>',
+      '',
+      '[safe](https://example.com/guide) and [unsupported](custom:action)',
+    ].join('\n');
+    const template = document.createElement('template');
+    for (let pass = 0; pass < 2; pass++) {
+      template.innerHTML = renderMarkdown(source, 'same');
+      const nodes = template.content;
+      expect(nodes.querySelector('svg, form, button, [style], [onclick]')).toBeNull();
+      expect(nodes.textContent).toContain('visible');
+      expect(nodes.textContent).toContain('unsupported');
+      expect([...nodes.querySelectorAll('a[href]')].map((a) => a.getAttribute('href')))
+        .toEqual(['https://example.com/guide']);
+    }
+  });
+
   it('handles ampersands and quotes in markdown text', () => {
     const result = renderMarkdown('Tom & Jerry said "hello"');
     expect(result).toContain('Tom');

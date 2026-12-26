@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -13,13 +14,21 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
-const DANGEROUS_TAG_RE = /<\s*\/?\s*(script|iframe|object|embed|form|input|textarea|button|select|style|link|meta|base)\b[^>]*>/gi;
-const EVENT_HANDLER_RE = /\s+on\w+\s*=\s*["'][^"']*["']/gi;
-
+// Keep the formatting emitted by marked, including GFM tables and fenced
+// code. Parse the rendered HTML before caching so raw HTML and generated links
+// pass through the same element, attribute and URL checks.
 function sanitizeHtml(html: string): string {
-  return html
-    .replace(DANGEROUS_TAG_RE, '')
-    .replace(EVENT_HANDLER_RE, '');
+  return DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: [
+      'a', 'b', 'blockquote', 'br', 'code', 'del', 'em', 'h1', 'h2', 'h3',
+      'h4', 'h5', 'h6', 'hr', 'i', 'img', 'li', 'ol', 'p', 'pre', 's',
+      'strong', 'sub', 'sup', 'table', 'tbody', 'td', 'th', 'thead', 'tr',
+      'ul',
+    ],
+    ALLOWED_ATTR: ['align', 'alt', 'class', 'href', 'src', 'start', 'title'],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+  });
 }
 
 interface CacheEntry {
@@ -44,7 +53,7 @@ export function renderMarkdown(text: string, cacheKey?: string): string {
   
   try {
     const out = marked.parse(text);
-    const html = typeof out === 'string' ? sanitizeHtml(out) : escapeHtml(text);
+    const html = typeof out === 'string' ? sanitizeHtml(out) || escapeHtml(text) : escapeHtml(text);
     if (!cache.has(key) && cache.size >= MAX_CACHE_SIZE) evictOldest();
     cache.set(key, { html, sourceText: text });
     return html;
