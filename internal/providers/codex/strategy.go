@@ -691,6 +691,7 @@ type OpenaiCodexStrategy struct {
 	pendingAppServerNotifications []provider.JSONLineRPCMessage
 	activeAppServerThreadID       string
 	activeAppServerTurnID         string
+	authEpoch                     uint64
 	currentConnection             provider.AuthConnection
 	authStdin                     io.WriteCloser
 }
@@ -1005,7 +1006,8 @@ func (s *OpenaiCodexStrategy) EnsureSettings() {
 
 func (s *OpenaiCodexStrategy) ExecuteAuth(conn provider.AuthConnection) {
 	s.mu.Lock()
-	s.currentConnection = conn
+	s.cancelAuthLocked()
+	epoch := s.authEpoch
 	s.mu.Unlock()
 
 	if s.UseAPITokenMode && strings.TrimSpace(os.Getenv(openAIAPIKeyEnv)) != "" {
@@ -1021,32 +1023,38 @@ func (s *OpenaiCodexStrategy) ExecuteAuth(conn provider.AuthConnection) {
 	cmd := exec.Command(getCodexCommand(), "login", "--device-auth")
 	cmd.Env = env
 
+	// A browser can cancel or restart while the first URL is being sent.
+	// Publish command ownership and cancellation together with the spawn.
+	s.mu.Lock()
+	if s.authEpoch != epoch {
+		s.mu.Unlock()
+		return
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		s.mu.Unlock()
 		s.Log.Error("Codex Auth Process stdin error", map[string]any{"error": err.Error()})
 		return
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
+		s.mu.Unlock()
 		s.Log.Error("Codex Auth Process stdout error", map[string]any{"error": err.Error()})
 		return
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdin.Close()
+		s.mu.Unlock()
 		s.Log.Error("Codex Auth Process stderr error", map[string]any{"error": err.Error()})
 		return
 	}
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
-		s.mu.Lock()
-		c := s.currentConnection
-		s.currentConnection = nil
-		s.authStdin = nil
 		s.mu.Unlock()
-		s.SetAuthCancel(nil)
+		c := conn
 
 		if errors.Is(err, exec.ErrNotFound) || os.IsNotExist(err) {
 			s.Log.Warn("Codex CLI not found. Install @openai/codex or add codex to PATH.")
@@ -1059,15 +1067,15 @@ func (s *OpenaiCodexStrategy) ExecuteAuth(conn provider.AuthConnection) {
 		return
 	}
 
-	s.mu.Lock()
+	s.currentConnection = conn
 	s.authStdin = stdin
-	s.mu.Unlock()
 
 	s.SetAuthCancel(func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 		}
 	})
+	s.mu.Unlock()
 
 	var parseMu sync.Mutex
 	authURLExtracted := false
@@ -1139,8 +1147,8 @@ func (s *OpenaiCodexStrategy) ExecuteAuth(conn provider.AuthConnection) {
 		c := s.currentConnection
 		s.currentConnection = nil
 		s.authStdin = nil
-		s.mu.Unlock()
 		s.SetAuthCancel(nil)
+		s.mu.Unlock()
 
 		if c != nil {
 			if waitErr == nil {
@@ -1166,14 +1174,19 @@ func (s *OpenaiCodexStrategy) SubmitAuthCode(code string) {
 }
 
 func (s *OpenaiCodexStrategy) CancelAuth() {
-	s.BaseCLI.CancelAuth()
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelAuthLocked()
+}
+
+func (s *OpenaiCodexStrategy) cancelAuthLocked() {
+	s.authEpoch++
+	s.BaseCLI.CancelAuth()
 	s.currentConnection = nil
 	if s.authStdin != nil {
 		_ = s.authStdin.Close()
 		s.authStdin = nil
 	}
-	s.mu.Unlock()
 }
 
 func (s *OpenaiCodexStrategy) ClearCredentials() {

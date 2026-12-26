@@ -174,6 +174,7 @@ type Strategy struct {
 	paths *provider.ConversationPaths
 
 	mu          sync.Mutex
+	authEpoch   uint64
 	authPTY     *os.File
 	authCmd     *exec.Cmd
 	currentConn provider.AuthConnection
@@ -294,8 +295,9 @@ func (s *Strategy) HasNativeSessionSupport() bool {
 }
 
 func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
-	s.CancelAuth()
 	s.mu.Lock()
+	s.cancelAuthLocked()
+	epoch := s.authEpoch
 	s.currentConn = conn
 	s.mu.Unlock()
 
@@ -322,9 +324,13 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		"TERM": "xterm-256color",
 	})
 
+	s.mu.Lock()
+	if s.authEpoch != epoch {
+		s.mu.Unlock()
+		return
+	}
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 120, Rows: 30})
 	if err != nil {
-		s.mu.Lock()
 		s.currentConn = nil
 		s.mu.Unlock()
 		if conn != nil {
@@ -334,23 +340,20 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		return
 	}
 
-	timer := time.AfterFunc(360*time.Second, func() {
+	stop := func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
-	})
-
-	s.mu.Lock()
+		_ = ptmx.Close()
+	}
+	timer := time.AfterFunc(360*time.Second, stop)
 	s.authPTY = ptmx
 	s.authCmd = cmd
-	s.mu.Unlock()
-
 	s.SetAuthCancel(func() {
 		timer.Stop()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		stop()
 	})
+	s.mu.Unlock()
 
 	go func() {
 		defer timer.Stop()
@@ -400,8 +403,8 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		s.authPTY = nil
 		activeConn := s.currentConn
 		s.currentConn = nil
-		s.mu.Unlock()
 		s.SetAuthCancel(nil)
+		s.mu.Unlock()
 
 		if activeConn == nil {
 			return
@@ -452,10 +455,15 @@ func (s *Strategy) SubmitAuthCode(code string) {
 
 func (s *Strategy) CancelAuth() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelAuthLocked()
+}
+
+func (s *Strategy) cancelAuthLocked() {
+	s.authEpoch++
 	s.authCmd = nil
 	s.authPTY = nil
 	s.currentConn = nil
-	s.mu.Unlock()
 	s.BaseCLI.CancelAuth()
 }
 

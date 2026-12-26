@@ -1220,10 +1220,12 @@ type fakeRPCErrorClient struct {
 func (f fakeRPCErrorClient) Request(context.Context, string, any, ...time.Duration) (json.RawMessage, error) {
 	return nil, f.err
 }
-func (f fakeRPCErrorClient) Notify(string, any) error                           { return nil }
-func (f fakeRPCErrorClient) OnNotification(func(provider.JSONLineRPCMessage)) func() { return func() {} }
-func (f fakeRPCErrorClient) OnClose(func(error)) func()                         { return func() {} }
-func (f fakeRPCErrorClient) Close(...syscall.Signal)                            {}
+func (f fakeRPCErrorClient) Notify(string, any) error { return nil }
+func (f fakeRPCErrorClient) OnNotification(func(provider.JSONLineRPCMessage)) func() {
+	return func() {}
+}
+func (f fakeRPCErrorClient) OnClose(func(error)) func() { return func() {} }
+func (f fakeRPCErrorClient) Close(...syscall.Signal)    {}
 
 // fakeExitingRPCClient accepts a turn and exits before it answers the request.
 type fakeExitingRPCClient struct {
@@ -1494,4 +1496,26 @@ func TestCodexSequentialTurnsSubagentRoleArgsAndTransportSwitches(t *testing.T) 
 	require.Equal(t, 1, starts)
 	require.Equal(t, 1, resumes)
 	require.Equal(t, 2, turns)
+}
+
+type cancellingDeviceConnection struct {
+	*mockAuthConn
+	cancel func()
+}
+
+func (c *cancellingDeviceConnection) SendAuthURLGenerated(string) {
+	c.cancel()
+}
+
+func TestCodexAuthCancellationBeforeDeviceProcessStartup(t *testing.T) {
+	home := setupCodexTestEnv(t)
+	t.Setenv("CODEX_BIN", writeFakeCodexWrapper(t, home))
+	t.Setenv("CODEX_FAKE_MODE", "login-wait-stdin")
+	s := NewOpenaiCodexStrategy(false, nil)
+	defer s.CancelAuth()
+	s.ExecuteAuth(&cancellingDeviceConnection{newMockAuthConn(), s.CancelAuth})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	require.Nil(t, s.authStdin)
+	require.Nil(t, s.currentConnection)
 }

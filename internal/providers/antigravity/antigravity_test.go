@@ -323,7 +323,13 @@ func TestAntigravityPTYOAuthAndAPIKeyAuth(t *testing.T) {
 	oauthAgent.ExecuteAuth(cancelConn)
 	select {
 	case <-cancelConn.urlCh:
+		oauthAgent.mu.Lock()
+		master := oauthAgent.authPTY
+		oauthAgent.mu.Unlock()
+		require.NotNil(t, master)
 		oauthAgent.CancelAuth()
+		_, statErr := master.Stat()
+		require.ErrorIs(t, statErr, os.ErrClosed)
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for second PTY OAuth URL")
 	}
