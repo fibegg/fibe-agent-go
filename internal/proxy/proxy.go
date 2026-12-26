@@ -10,12 +10,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/fibegg/fibe-agent-go/internal/logger"
@@ -64,7 +66,10 @@ func NewConnectProxy(opts ConnectProxyOptions) *ConnectProxy {
 		opts.InterceptedDomains = ProviderDomainMap
 	}
 	if opts.UpstreamDialer == nil {
-		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		dialer := &net.Dialer{
+			Timeout: 30 * time.Second, KeepAlive: 30 * time.Second,
+			Control: checkResolvedProxyTarget,
+		}
 		opts.UpstreamDialer = dialer.DialContext
 	}
 	if opts.UpstreamTLSConfig == nil {
@@ -243,31 +248,54 @@ func (p *ConnectProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
+// A Dialer control is invoked for each resolved IP immediately before
+// connect, so hostnames, literal addresses and DNS retries share one policy.
+func checkResolvedProxyTarget(_, address string, _ syscall.RawConn) error {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return errors.New("invalid resolved proxy destination")
+	}
+	dest := target.Addr().Unmap()
+	if dest.IsLinkLocalUnicast() || dest.IsLinkLocalMulticast() {
+		return errors.New("link-local destinations are unavailable through the provider proxy")
+	}
+	return nil
+}
+
 func parseConnectTarget(r *http.Request) (string, int) {
 	target := r.Host
 	if target == "" {
 		target = r.RequestURI
 	}
-	if target == "" {
+	if target == "" || strings.ContainsAny(target, "/?#@ \t\n\r\\") {
 		return "", 0
 	}
-	if host, portStr, err := net.SplitHostPort(target); err == nil {
-		port, pErr := strconv.Atoi(portStr)
-		if pErr != nil || port <= 0 {
-			port = 443
+
+	host, portString, err := net.SplitHostPort(target)
+	if err != nil {
+		// A missing port defaults to 443. A malformed explicit port or a
+		// multi-colon unbracketed IPv6 authority must never change destinations.
+		switch {
+		case strings.HasPrefix(target, "[") && strings.HasSuffix(target, "]"):
+			host = target[1 : len(target)-1]
+		case !strings.ContainsAny(target, "[]:"):
+			host = target
+		default:
+			return "", 0
 		}
-		return host, port
+		portString = "443"
 	}
-	// No port present; treat as host:443 unless malformed.
-	if strings.Contains(target, ":") && !strings.HasPrefix(target, "[") {
-		parts := strings.SplitN(target, ":", 2)
-		port, err := strconv.Atoi(parts[1])
-		if err != nil || port <= 0 {
-			port = 443
+	if strings.HasPrefix(target, "[") {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() {
+			return "", 0
 		}
-		return parts[0], port
 	}
-	return strings.Trim(target, "[]"), 443
+	port, err := strconv.ParseUint(portString, 10, 16)
+	if host == "" || err != nil || port == 0 {
+		return "", 0
+	}
+	return host, int(port)
 }
 
 func extractConversationID(header string) string {
@@ -474,21 +502,21 @@ func (p *ConnectProxy) handlePassthroughConnect(hostname string, port int, clien
 	}
 
 	var pumpWG sync.WaitGroup
+	pump := func(dst, src net.Conn) {
+		defer pumpWG.Done()
+		bufPtr := copyBufPool.Get().(*[]byte)
+		defer copyBufPool.Put(bufPtr)
+		_, err := io.CopyBuffer(dst, src, *bufPtr)
+		// End only this direction on clean EOF. The peer may wait for FIN
+		// before producing a response that the opposite pump still needs to read.
+		if tcp, ok := dst.(interface{ CloseWrite() error }); ok && err == nil && tcp.CloseWrite() == nil {
+			return
+		}
+		_ = dst.Close()
+	}
 	pumpWG.Add(2)
-	go func() {
-		defer pumpWG.Done()
-		bufPtr := copyBufPool.Get().(*[]byte)
-		defer copyBufPool.Put(bufPtr)
-		_, _ = io.CopyBuffer(upstreamConn, clientConn, *bufPtr)
-		_ = upstreamConn.Close()
-	}()
-	go func() {
-		defer pumpWG.Done()
-		bufPtr := copyBufPool.Get().(*[]byte)
-		defer copyBufPool.Put(bufPtr)
-		_, _ = io.CopyBuffer(clientConn, upstreamConn, *bufPtr)
-		_ = clientConn.Close()
-	}()
+	go pump(upstreamConn, clientConn)
+	go pump(clientConn, upstreamConn)
 	pumpWG.Wait()
 }
 

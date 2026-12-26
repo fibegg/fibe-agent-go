@@ -346,3 +346,89 @@ func TestDisableCaptureDrainsActiveTurnsWithoutRecording(t *testing.T) {
 	require.Equal(t, 1, cleaned)
 	require.False(t, svc.IsEnabled())
 }
+
+func TestConnectTargetRequiresAnUnambiguousAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		authority, host string
+		port            int
+	}{
+		{"provider.test", "provider.test", 443},
+		{"provider.test:8443", "provider.test", 8443},
+		{"[2001:db8::1]", "2001:db8::1", 443},
+		{"[2001:db8::1]:9443", "2001:db8::1", 9443},
+		{"2001:db8::1", "", 0},
+		{"[2001:db8::1", "", 0},
+		{"[provider.test]", "", 0},
+		{"provider.test:", "", 0},
+		{"provider.test:0", "", 0},
+		{"provider.test:65536", "", 0},
+		{"provider.test:+443", "", 0},
+		{"provider.test:unknown", "", 0},
+		{"provider.test/path", "", 0},
+		{"user@provider.test", "", 0},
+	} {
+		t.Run(tc.authority, func(t *testing.T) {
+			host, port := parseConnectTarget(&http.Request{Host: tc.authority})
+			require.Equal(t, tc.host, host)
+			require.Equal(t, tc.port, port)
+		})
+	}
+}
+
+func TestPassthroughClientFinStillDrainsServerReply(t *testing.T) {
+	// Both endpoints use real loopback TCP. The upstream waits for the
+	// request's FIN before it sends its reply.
+	server, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer server.Close()
+	client, err := net.Dial("tcp", server.Addr().String())
+	require.NoError(t, err)
+	defer client.Close()
+	serviceSide, err := server.Accept()
+	require.NoError(t, err)
+	defer serviceSide.Close()
+	received := make(chan string, 1)
+	go func() {
+		request, _ := io.ReadAll(serviceSide)
+		received <- string(request)
+		_, _ = io.WriteString(serviceSide, "response after FIN")
+		_ = serviceSide.(*net.TCPConn).CloseWrite()
+	}()
+	p := NewConnectProxy(ConnectProxyOptions{
+		UpstreamDialer: func(context.Context, string, string) (net.Conn, error) { return client, nil },
+	})
+	defer p.Stop()
+	local, err := net.Dial("tcp", server.Addr().String())
+	require.NoError(t, err)
+	defer local.Close()
+	require.NoError(t, local.SetDeadline(time.Now().Add(3*time.Second)))
+	proxySide, err := server.Accept()
+	require.NoError(t, err)
+	defer proxySide.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer proxySide.Close()
+		p.handlePassthroughConnect("provider.test", 443, proxySide, []byte("buffered "))
+	}()
+	_, err = io.WriteString(local, "request")
+	require.NoError(t, err)
+	require.NoError(t, local.(*net.TCPConn).CloseWrite())
+	reply, err := io.ReadAll(local)
+	require.NoError(t, err)
+	require.Equal(t, "HTTP/1.1 200 Connection Established\r\n\r\nresponse after FIN", string(reply))
+	require.Equal(t, "buffered request", <-received)
+	<-done
+}
+
+func TestResolvedProxyTargetFiltersEachLinkLocalAddress(t *testing.T) {
+	for _, address := range []string{
+		"169.254.169.254:80", "[::ffff:169.254.169.254]:443", "[fe80::1%lo0]:443",
+		"[ff02::1]:443", "provider.test:443",
+	} {
+		require.Error(t, checkResolvedProxyTarget("tcp", address, nil))
+	}
+	for _, address := range []string{"127.0.0.1:443", "[::1]:443", "[2001:db8::1]:443", "192.0.2.1:443"} {
+		require.NoError(t, checkResolvedProxyTarget("tcp", address, nil))
+	}
+}
