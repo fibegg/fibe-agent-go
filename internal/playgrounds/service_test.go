@@ -735,3 +735,69 @@ func TestCommitOnlyCheckedLiteralPathsAndRename(t *testing.T) {
 	require.Equal(t, "*.txt\nnew file\n", git("ls-tree", "--name-only", "HEAD"))
 	require.Equal(t, "keep.txt\n", git("diff", "--cached", "--name-only"))
 }
+
+func TestUnstageOnlyResetsSelectedLiteralPaths(t *testing.T) {
+	for _, unborn := range []bool{false, true} {
+		name := "committed"
+		if unborn {
+			name = "unborn"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			initTestGitRepo(t, dir)
+			svc := NewPlaygroundsService(StaticConfig{PlaygroundsDir: dir}, nil, nil, nil)
+			svc.getReposOverride = func(context.Context, time.Duration) ([]LocalPlaygroundRepo, error) {
+				return []LocalPlaygroundRepo{makeRepoEntry(dir, "web")}, nil
+			}
+			gitOutput := func(args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = dir
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "git %v: %s", args, out)
+				return string(out)
+			}
+			stage := func(value string) {
+				t.Helper()
+				for _, file := range []string{"[id].txt", "i.txt"} {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(value), 0600))
+				}
+				gitOutput("add", "--all")
+			}
+			if !unborn {
+				stage("original")
+				gitOutput("commit", "-m", "original")
+			}
+			stage("modified")
+			res, err := svc.UnstageGitFiles(t.Context(), []string{"[id].txt"}, true, "")
+			require.NoError(t, err)
+			require.True(t, res.OK)
+			require.Equal(t, "i.txt\n", gitOutput("diff", "--cached", "--name-only"))
+			contents, err := os.ReadFile(filepath.Join(dir, "[id].txt"))
+			require.NoError(t, err)
+			require.Equal(t, "modified", string(contents))
+		})
+	}
+}
+
+func TestUnstageDoesNotRetryFailedResetAsRemoval(t *testing.T) {
+	dir := t.TempDir()
+	initTestGitRepo(t, dir)
+	resetFailure := errors.New("index write failed")
+	runner := &mockCommandRunner{handler: func(_ context.Context, _ string, args []string, _ CommandOptions) (CommandResult, error) {
+		for _, arg := range args {
+			if arg == "reset" {
+				return CommandResult{}, resetFailure
+			}
+		}
+		return CommandResult{}, nil
+	}}
+	svc := NewPlaygroundsService(StaticConfig{PlaygroundsDir: dir}, nil, nil, runner)
+	svc.getReposOverride = func(context.Context, time.Duration) ([]LocalPlaygroundRepo, error) {
+		return []LocalPlaygroundRepo{makeRepoEntry(dir, "web")}, nil
+	}
+	res, err := svc.UnstageGitFiles(t.Context(), []string{"tracked.txt"}, true, "")
+	require.ErrorIs(t, err, resetFailure)
+	require.False(t, res.OK)
+	require.Len(t, runner.calls, 1)
+}

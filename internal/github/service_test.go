@@ -22,8 +22,8 @@ type staticGitConfig struct {
 	owner  map[string]string
 }
 
-func (c staticGitConfig) GetFibeApiUrl() string                     { return c.apiURL }
-func (c staticGitConfig) GetFibeApiKey() string                     { return c.apiKey }
+func (c staticGitConfig) GetFibeApiUrl() string                       { return c.apiURL }
+func (c staticGitConfig) GetFibeApiKey() string                       { return c.apiKey }
 func (c staticGitConfig) GetFibeOwnerProofHeaders() map[string]string { return c.owner }
 
 type stubRepoProvider struct {
@@ -276,4 +276,42 @@ func TestMultiInstallationModePrimaryPromotionAndPlaygroundMCPSelection(t *testi
 	require.Equal(t, "", os.Getenv("GH_TOKEN"))
 	require.Equal(t, "", readMcpGithubToken(t))
 	require.Equal(t, int32(2), kills.Load())
+}
+
+func TestConcurrentInstallationsPrepareOneSharedStore(t *testing.T) {
+	// No network, tokens, user configuration or real executables are needed.
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), nil, 0700))
+	t.Setenv("PATH", bin)
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv(GHWrapperDirEnv, "")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	for _, name := range []string{"GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_VALUE_1"} {
+		t.Setenv(name, "")
+	}
+	root := t.TempDir()
+	svc := NewService(staticGitConfig{}, Options{StoreRootDir: root})
+	defer svc.Close()
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	for range 16 {
+		group.Go(func() { <-start; svc.prepareGitCredentials() })
+	}
+	close(start)
+	group.Wait()
+	store := svc.Store()
+	require.NotNil(t, store)
+	dirs, err := os.ReadDir(root)
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+	require.Equal(t, store.Dir(), filepath.Join(root, dirs[0].Name()))
+	require.Equal(t, []string{filepath.Join(store.Dir(), "bin"), bin}, filepath.SplitList(os.Getenv("PATH")))
+	require.Equal(t, "2", os.Getenv("GIT_CONFIG_COUNT"))
+	svc.Close()
+	svc.prepareGitCredentials()
+	dirs, err = os.ReadDir(root)
+	require.NoError(t, err)
+	require.Empty(t, dirs)
+	require.Equal(t, "2", os.Getenv("GIT_CONFIG_COUNT"))
 }

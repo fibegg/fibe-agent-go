@@ -107,6 +107,7 @@ type GithubTokenRefreshService struct {
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
+	storeInitMu        sync.Mutex
 	publishMu          sync.Mutex
 	mu                 sync.Mutex
 	stopped            bool
@@ -195,6 +196,8 @@ func (s *GithubTokenRefreshService) Init(ctx context.Context) {
 
 // Close aborts in-flight HTTP requests, stops all timers, and removes the temporary GitCredentialStore.
 func (s *GithubTokenRefreshService) Close() {
+	s.storeInitMu.Lock()
+	defer s.storeInitMu.Unlock()
 	s.mu.Lock()
 	s.stopped = true
 	if s.timer != nil {
@@ -795,8 +798,12 @@ func (s *GithubTokenRefreshService) publish() {
 }
 
 func (s *GithubTokenRefreshService) prepareGitCredentials() {
+	// Installation workers share one temporary store and process-wide
+	// helper configuration. Serialize creation, publication and teardown.
+	s.storeInitMu.Lock()
+	defer s.storeInitMu.Unlock()
 	s.mu.Lock()
-	if s.store != nil || s.storeUnavailable {
+	if s.stopped || s.store != nil || s.storeUnavailable {
 		s.mu.Unlock()
 		return
 	}
@@ -826,11 +833,6 @@ func (s *GithubTokenRefreshService) prepareGitCredentials() {
 	}
 
 	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		_ = store.Remove()
-		return
-	}
 	s.store = store
 	s.mu.Unlock()
 }

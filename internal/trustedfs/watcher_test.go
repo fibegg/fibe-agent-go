@@ -342,3 +342,43 @@ func TestIgnoreChangeHandsSharedDirectoryToFollower(t *testing.T) {
 	waitForCondition(t, 3*time.Second, func() bool { return slices.Contains(second.WatchedDirs(), filepath.Join(sub, "deep")) })
 	require.NotContains(t, first.WatchedDirs(), sub)
 }
+
+func TestRetargetedClaimHandsOldTreeToFollower(t *testing.T) {
+	for _, alreadyOwned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newTargetOwned=%t", alreadyOwned), func(t *testing.T) {
+			oldTarget, newTarget := t.TempDir(), t.TempDir()
+			deep := filepath.Join(oldTarget, "nested")
+			require.NoError(t, os.Mkdir(deep, 0755))
+			link := filepath.Join(t.TempDir(), "workspace")
+			require.NoError(t, os.Symlink(oldTarget, link))
+			first, err := NewWorkspaceWatcher(link, nil, WorkspaceWatcherOptions{})
+			require.NoError(t, err)
+			defer first.Close()
+			second, err := NewWorkspaceWatcher(oldTarget, nil, WorkspaceWatcherOptions{})
+			require.NoError(t, err)
+			defer second.Close()
+			require.Empty(t, second.WatchedDirs())
+			if alreadyOwned {
+				third, err := NewWorkspaceWatcher(newTarget, nil, WorkspaceWatcherOptions{})
+				require.NoError(t, err)
+				defer third.Close()
+			}
+			// A coalesced filesystem event can report only the new target.
+			require.NoError(t, os.Remove(link))
+			require.NoError(t, os.Symlink(newTarget, link))
+			first.handleEvent(fsnotify.Event{Name: link, Op: fsnotify.Create})
+			if alreadyOwned {
+				require.Empty(t, first.WatchedDirs())
+			} else {
+				require.Equal(t, []string{link}, first.WatchedDirs())
+			}
+			require.Contains(t, second.WatchedDirs(), deep)
+			fourth, err := NewWorkspaceWatcher(oldTarget, nil, WorkspaceWatcherOptions{})
+			require.NoError(t, err)
+			defer fourth.Close()
+			require.Empty(t, fourth.WatchedDirs())
+			require.NoError(t, second.Close())
+			require.Contains(t, fourth.WatchedDirs(), deep)
+		})
+	}
+}

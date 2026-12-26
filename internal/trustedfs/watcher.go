@@ -760,8 +760,27 @@ func (w *WorkspaceWatcher) admitAndWatchDir(dir string) bool {
 
 func (w *WorkspaceWatcher) enter(path, real string) bool {
 	claimsMu.Lock()
-	defer claimsMu.Unlock()
-	return w.enterLocked(path, real)
+	// A coalesced create can retarget a link without a separate remove.
+	// Retire the old tree even if the new target already has an owner.
+	var orphans []*watchFollower
+	retargeted := false
+	for c := range w.owned {
+		if c.path == path && c.real != real {
+			retargeted = true
+			w.unfollowUnderLocked(path)
+			orphans = w.releasePathUnderLocked(path)
+			break
+		}
+	}
+	following := w.enterLocked(path, real)
+	claimsMu.Unlock()
+	if retargeted {
+		w.removeWatchedUnder(path)
+	}
+	for _, f := range orphans {
+		f.watcher.adopt(f)
+	}
+	return following
 }
 
 func (w *WorkspaceWatcher) enterLocked(path, real string) bool {
@@ -842,22 +861,6 @@ func (w *WorkspaceWatcher) realOfLocked(path string) string {
 }
 
 func (w *WorkspaceWatcher) claimLocked(real, path string) {
-	// Release any previous claim held by w at the exact same path (discarding orphans here
-	// is fine because this path is immediately re-claimed).
-	var prev []*watchClaim
-	for c := range w.owned {
-		if c.path == path {
-			prev = append(prev, c)
-		}
-	}
-	if len(prev) > 0 {
-		for _, c := range prev {
-			if claims[c.real] == c {
-				delete(claims, c.real)
-			}
-			delete(w.owned, c)
-		}
-	}
 	c := &watchClaim{
 		real:      real,
 		path:      path,
@@ -949,20 +952,11 @@ func (w *WorkspaceWatcher) adopt(f *watchFollower) {
 		return
 	}
 	// Decide while still in w.following so w's own claims do not count as covering.
-	c := coveringClaimLocked(f.real)
-	var ownerPath string
-	var hasOwner bool
-	if c != nil {
-		ownerPath, hasOwner = c.owner.pathForLocked(c, f.real)
-	}
-	delete(w.following, f.path)
-	if c != nil && hasOwner {
-		w.followLocked(c, f.path, f.real, ownerPath)
-		claimsMu.Unlock()
+	following := w.enterLocked(f.path, f.real)
+	claimsMu.Unlock()
+	if following {
 		return
 	}
-	w.claimLocked(f.real, f.path)
-	claimsMu.Unlock()
 
 	w.scanAndWatch(f.path)
 	w.schedule() // Changes during handover were not observed.

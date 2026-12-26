@@ -968,16 +968,12 @@ func (s *PlaygroundsService) UnstageGitFiles(ctx context.Context, files []string
 			}
 			safeFiles = append(safeFiles, sf)
 		}
-		args := append([]string{"reset", "HEAD", "--"}, safeFiles...)
+		// Path-limited reset defaults to HEAD (or Git's empty tree before
+		// the initial commit). Never retry a failed reset by deleting entries.
+		args := append([]string{"--literal-pathspecs", "reset", "--"}, safeFiles...)
 		res, err := s.cmd.Run(mctx, "git", args, CommandOptions{Dir: repoDir})
 		if err != nil {
-			// Handle unborn HEAD (initial repo before first commit).
-			rmArgs := append([]string{"rm", "--cached", "--"}, safeFiles...)
-			res2, err2 := s.cmd.Run(mctx, "git", rmArgs, CommandOptions{Dir: repoDir})
-			if err2 != nil {
-				return err
-			}
-			res = res2
+			return err
 		}
 		out = GitOperationResult{
 			OK:      true,
