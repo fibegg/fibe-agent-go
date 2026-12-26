@@ -43,7 +43,7 @@ const (
 
 var (
 	instanceID     = uuid.NewString()
-	secretEnvKeyRe = regexp.MustCompile(`(?i)TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL|AUTH`)
+	secretEnvKeyRe = regexp.MustCompile(`(?i)TOKEN|SECRET|PASSWORD|API_?KEY|CREDENTIAL|AUTH|ENCRYPTION_?KEY|PRIVATE_?KEY`)
 	postInitLog    = logger.New("PostInit")
 )
 
@@ -551,9 +551,39 @@ func mergeEnvironment(overrides map[string]string) (envMap map[string]string, en
 	}
 	envSlice = make([]string, 0, len(envMap))
 	for k, v := range envMap {
+		// Preset inputs are script arguments. The server's aggregate settings,
+		// storage key and private provider configuration are not.
+		switch k {
+		case "ENCRYPTION_KEY", "MCP_CONFIG_JSON", "FIBE_SETTINGS_JSON", "OPENCODE_CONFIG_CONTENT":
+			continue
+		}
 		envSlice = append(envSlice, k+"="+v)
 	}
 	return envMap, envSlice
+}
+
+// A script can print an individual input without printing the JSON that
+// transported it. Include sensitive leaves in the streaming redaction set.
+func collectConfigSecrets(value any, sensitive bool, secrets *[]string) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			private := sensitive || secretEnvKeyRe.MatchString(key) ||
+				key == "headers" || key == "env" || key == "environment"
+			collectConfigSecrets(child, private, secrets)
+		}
+	case []any:
+		for _, child := range v {
+			collectConfigSecrets(child, sensitive, secrets)
+		}
+	case string:
+		if sensitive && v != "" {
+			*secrets = append(*secrets, v)
+			if bearer, ok := strings.CutPrefix(v, "Bearer "); ok && bearer != "" {
+				*secrets = append(*secrets, bearer)
+			}
+		}
+	}
 }
 
 func extractSecrets(envMap map[string]string) []string {
@@ -561,6 +591,14 @@ func extractSecrets(envMap map[string]string) []string {
 	for k, v := range envMap {
 		if v == "" {
 			continue
+		}
+		switch k {
+		case "MCP_CONFIG_JSON", "FIBE_SETTINGS_JSON", "OPENCODE_CONFIG_CONTENT":
+			secrets = append(secrets, v)
+			var parsed any
+			if json.Unmarshal([]byte(v), &parsed) == nil {
+				collectConfigSecrets(parsed, false, &secrets)
+			}
 		}
 		if strings.HasPrefix(k, "FIBE_PRESET_INPUT_") || secretEnvKeyRe.MatchString(k) {
 			secrets = append(secrets, v)

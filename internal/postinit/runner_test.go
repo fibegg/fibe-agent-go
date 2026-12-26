@@ -453,3 +453,26 @@ func TestPostInitMultiProcessAtomicClaim(t *testing.T) {
 	require.Equal(t, "claimed", string(raw))
 	require.Equal(t, StateSucceeded, ReadPostInitState(dir).State)
 }
+
+func TestPostInitKeepsServerSettingsPrivateAndRedactsConfigLeaves(t *testing.T) {
+	isolateSecretEnv(t)
+	t.Setenv("FIBE_SETTINGS_JSON", `{"agentPassword":"settings-pass"}`)
+	t.Setenv("MCP_CONFIG_JSON", `{"mcpServers":{"remote":{"headers":{"Authorization":"Bearer private-value"}}}}`)
+	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"mcp":{"local":{"environment":{"CUSTOM":"config-value"}}}}`)
+	t.Setenv("ENCRYPTION_KEY", "storage-key")
+	t.Setenv("FIBE_PRESET_INPUT_REPO", "preset-input")
+	dir := t.TempDir()
+	require.NoError(t, RunPostInitOnce(dir, `
+		test -z "$FIBE_SETTINGS_JSON$MCP_CONFIG_JSON$OPENCODE_CONFIG_CONTENT$ENCRYPTION_KEY" || exit 1
+		test -n "$FIBE_PRESET_INPUT_REPO" || exit 2
+		printf '%s' 'settings-pass private-value config-value storage-key'
+		printf '%s' "$FIBE_PRESET_INPUT_REPO" >&2
+	`, dir))
+	state := ReadPostInitState(dir)
+	require.NotNil(t, state)
+	require.Equal(t, StateSucceeded, state.State)
+	require.Equal(t, 5, strings.Count(state.Output, "[REDACTED]"))
+	for _, value := range []string{"settings-pass", "private-value", "config-value", "storage-key", "preset-input"} {
+		require.NotContains(t, state.Output, value)
+	}
+}
