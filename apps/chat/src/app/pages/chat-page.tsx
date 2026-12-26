@@ -1133,13 +1133,11 @@ export function ChatPage() {
    * Extracted to avoid duplicating the stop→transcribe→fallback flow in
    * both handleSend and handleVoiceToggle.
    */
-  const stopAndTranscribe = useCallback(async (): Promise<string | null> => {
-    const operation = ++voiceOperation.current;
+  const stopAndTranscribe = useCallback(async (operation: number): Promise<string> => {
     // Capture liveText BEFORE stopping: final Web Speech onresult may arrive after onstop resolves
     const liveTextSnapshot = voiceRecorderRef.current.liveText;
     const result = await voiceRecorderRef.current.stopRecording();
-    if (operation !== voiceOperation.current) return null;
-    if (!result) return '';
+    if (operation !== voiceOperation.current || !result) return '';
     let transcript = result.transcript || liveTextSnapshot || '';
     if (!transcript && result.blob.size > 0) {
       transcript = await localSttRef.current
@@ -1149,7 +1147,7 @@ export function ChatPage() {
           return '';
         });
     }
-    return operation === voiceOperation.current ? transcript : null;
+    return transcript;
   }, []);
 
   const handleSend = useCallback(
@@ -1162,8 +1160,9 @@ export function ChatPage() {
       const currentPendingAttachments = [...pendingAttachments];
 
       if (voiceRecorderRef.current.isRecording) {
-        const transcript = await stopAndTranscribe();
-        if (transcript === null) return;
+        const operation = ++voiceOperation.current;
+        const transcript = await stopAndTranscribe(operation);
+        if (operation !== voiceOperation.current) return;
         if (transcript) {
           currentInput = currentInput
             ? `${currentInput} ${transcript}`
@@ -1313,7 +1312,9 @@ export function ChatPage() {
       localSttRef.current.isTranscribing
     ) {
       if (voiceRecorderRef.current.isRecording) {
-        const transcript = await stopAndTranscribe();
+        const operation = ++voiceOperation.current;
+        const transcript = await stopAndTranscribe(operation);
+        if (operation !== voiceOperation.current) return;
         if (transcript) {
           setInputState((prev) => ({
             ...prev,

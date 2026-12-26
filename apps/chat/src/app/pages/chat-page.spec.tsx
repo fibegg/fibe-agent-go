@@ -724,6 +724,48 @@ describe('ChatPage', () => {
     expect(screen.getByTestId('chat-header')).toBeTruthy();
   });
 
+  it.each([
+    ['speech-send', true], ['speech-toggle', true],
+    ['speech-send', false], ['speech-toggle', false],
+  ] as const)('checks the conversation after transcription resolves via %s (switched=%s)', async (action, switched) => {
+    const view = render(<ChatPage />, { wrapper });
+    const recorder = vi.mocked(useVoiceRecorder).mock.results.at(-1)!.value;
+    const input = vi.mocked(useChatInput).mock.results.at(-1)!.value;
+    const conversations = vi.mocked(useConversations).mock.results.at(-1)!.value;
+    const socket = vi.mocked(useChatWebSocket).mock.results.at(-1)!.value;
+    const setInputState = vi.fn();
+    vi.mocked(useChatInput).mockReturnValue({ ...input, inputValue: 'draft', setInputState });
+    vi.mocked(useVoiceRecorder).mockReturnValue({
+      ...recorder, isRecording: true,
+      stopRecording: async () => ({ transcript: 'old speech', blob: new Blob(['sample']) }),
+    });
+    try {
+      view.rerender(<ChatPage />);
+      fireEvent.click(screen.getByTestId(action));
+      // Yield to stopAndTranscribe, then switch before the caller resumes.
+      await Promise.resolve();
+      if (switched) {
+        vi.mocked(useConversations).mockReturnValue({ ...conversations, activeId: 'thread-b' });
+        view.rerender(<ChatPage />);
+      }
+      socket.send.mockClear();
+      setInputState.mockClear();
+      await act(async () => {});
+      if (switched) {
+        expect(socket.send).not.toHaveBeenCalled();
+        expect(setInputState).not.toHaveBeenCalled();
+      } else if (action === 'speech-send') {
+        expect(socket.send).toHaveBeenCalledWith(expect.objectContaining({ text: 'draft old speech' }));
+      } else {
+        expect(setInputState).toHaveBeenCalledOnce();
+        expect(setInputState.mock.calls[0][0]({ value: 'draft' }).value).toBe('draft old speech');
+      }
+    } finally {
+      vi.mocked(useVoiceRecorder).mockReturnValue(recorder);
+      vi.mocked(useChatInput).mockReturnValue(input);
+    }
+  });
+
   it.each(['speech-send', 'speech-toggle'])('drops a delayed transcript on a round trip between conversations via %s', async (action) => {
     const view = render(<ChatPage />, { wrapper });
     const recorder = vi.mocked(useVoiceRecorder).mock.results.at(-1)!.value;
