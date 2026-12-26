@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"math"
 	"regexp"
 )
 
@@ -21,8 +22,9 @@ type glbBuffer struct {
 }
 
 type glbAccessor struct {
-	Count  *int `json:"count"`
-	Sparse any  `json:"sparse"`
+	// JSON 3, 3.0 and 3e0 all represent the same count in the browser.
+	Count  *float64 `json:"count"`
+	Sparse any      `json:"sparse"`
 }
 
 type glbBufferView struct {
@@ -114,7 +116,7 @@ func CheckGLB(bytes []byte) error {
 
 	totalAccessors := int64(0)
 	for _, acc := range model.Accessors {
-		if acc.Count == nil || *acc.Count <= 0 || *acc.Count > 6_000_000 || acc.Sparse != nil {
+		if acc.Count == nil || *acc.Count <= 0 || *acc.Count > 6_000_000 || math.Trunc(*acc.Count) != *acc.Count || acc.Sparse != nil {
 			return fail()
 		}
 		totalAccessors += int64(*acc.Count)

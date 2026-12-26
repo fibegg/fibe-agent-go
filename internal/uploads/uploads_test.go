@@ -60,11 +60,16 @@ func makeTestGIF(t *testing.T, w, h int) []byte {
 // makeMinimalValidGLB builds a minimal self-contained GLB 2.0 passing types.CheckGLB.
 func makeMinimalValidGLB(t *testing.T) []byte {
 	t.Helper()
+	return makeGLBWithCount(t, json.RawMessage("1"))
+}
+
+func makeGLBWithCount(t *testing.T, count json.RawMessage) []byte {
+	t.Helper()
 	doc := map[string]any{
 		"asset":       map[string]any{"version": "2.0"},
 		"buffers":     []any{map[string]any{"byteLength": 4}},
 		"bufferViews": []any{map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": 4}},
-		"accessors":   []any{map[string]any{"count": 1}},
+		"accessors":   []any{map[string]any{"count": count}},
 		"meshes":      []any{map[string]any{"primitives": []any{}}},
 		"nodes":       []any{map[string]any{"mesh": 0}},
 		"scenes":      []any{map[string]any{"nodes": []int{0}}},
@@ -639,4 +644,24 @@ func TestLateOCRFailureCannotReplaceAnAlreadyCompletedResult(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, info, again)
 	require.Equal(t, 1, calls)
+}
+
+func TestGLBCountsAgreeAcrossUploadAndReply(t *testing.T) {
+	for literal, allowed := range map[string]bool{
+		"3": true, "3.0": true, "3e0": true, "6000000.0": true,
+		"3.5": false, "6000001": false, "-1": false, "0": false, "null": false, `"3"`: false,
+	} {
+		t.Run(literal, func(t *testing.T) {
+			data := makeGLBWithCount(t, json.RawMessage(literal))
+			uploadErr := ValidateUploadContent("model/gltf-binary", data)
+			_, replyErr := ValidateReplyFile("object.glb", data)
+			if allowed {
+				require.NoError(t, uploadErr)
+				require.NoError(t, replyErr)
+			} else {
+				require.Error(t, uploadErr)
+				require.Error(t, replyErr)
+			}
+		})
+	}
 }
