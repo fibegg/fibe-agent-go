@@ -61,11 +61,12 @@ func (s *Session) Resize(cols, rows int) error {
 		s.mu.Unlock()
 		return nil
 	}
+	defer s.mu.Unlock()
 	s.Cols = c
 	s.Rows = r
-	f := s.ptmx
-	s.mu.Unlock()
-	return pty.Setsize(f, &pty.Winsize{
+	// Setsize extracts the raw descriptor. Keep Kill from closing it
+	// until the ioctl has completed.
+	return pty.Setsize(s.ptmx, &pty.Winsize{
 		Cols: uint16(c),
 		Rows: uint16(r),
 	})
@@ -100,13 +101,12 @@ func (s *Session) Kill() error {
 		pid = s.cmd.Process.Pid
 	}
 	ptmx := s.ptmx
-	s.mu.Unlock()
-
 	if pid > 0 {
 		// pty.StartWithSize starts the shell in its own session / process group (pgid == pid).
 		_ = syscall.Kill(-pid, syscall.SIGHUP)
 		_ = syscall.Kill(-pid, syscall.SIGTERM)
 	}
+	s.mu.Unlock()
 
 	var closeErr error
 	if ptmx != nil {
@@ -118,11 +118,10 @@ func (s *Session) Kill() error {
 		case <-s.done:
 		case <-time.After(300 * time.Millisecond):
 			s.mu.Lock()
-			stillRunning := !s.exited
-			s.mu.Unlock()
-			if stillRunning {
+			if !s.exited {
 				_ = syscall.Kill(-pid, syscall.SIGKILL)
 			}
+			s.mu.Unlock()
 			select {
 			case <-s.done:
 			case <-time.After(2 * time.Second):

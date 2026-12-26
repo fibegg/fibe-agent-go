@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
@@ -110,6 +111,7 @@ func (m *Manager) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		bufMu       sync.Mutex
 		pendingBuf  = make([]byte, 0, 4096)
 		notifyCh    = make(chan struct{}, 1)
+		spaceCh     = make(chan struct{}, 1)
 		ptyReadDone = make(chan struct{})
 	)
 
@@ -122,7 +124,20 @@ func (m *Manager) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		defer close(ptyReadDone)
 		readBuf := make([]byte, 4096)
 		for {
-			n, readErr := sess.Read(readBuf)
+			// A stalled peer applies backpressure to the shell after one
+			// bounded pending frame. Cancellation must also wake the reader.
+			bufMu.Lock()
+			space := maxBufferedBeforeImmediateFlush - len(pendingBuf)
+			bufMu.Unlock()
+			if space == 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-spaceCh:
+					continue
+				}
+			}
+			n, readErr := sess.Read(readBuf[:min(space, len(readBuf))])
 			if n > 0 {
 				bufMu.Lock()
 				pendingBuf = append(pendingBuf, readBuf[:n]...)
@@ -187,16 +202,32 @@ func (m *Manager) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			bufMu.Unlock()
 
-			if len(scratch) == 0 {
-				return true
+			select {
+			case spaceCh <- struct{}{}:
+			default:
 			}
-			writeCtx, wCancel := context.WithTimeout(ctx, wsWriteTimeout)
-			writeErr := conn.Write(writeCtx, websocket.MessageText, scratch)
-			wCancel()
+
+			// Replacing invalid bytes can increase the output size.
+			for len(scratch) > 0 {
+				n := min(len(scratch), maxBufferedBeforeImmediateFlush)
+				for n < len(scratch) && !utf8.RuneStart(scratch[n]) {
+					n--
+				}
+				writeCtx, wCancel := context.WithTimeout(ctx, wsWriteTimeout)
+				writeErr := conn.Write(writeCtx, websocket.MessageText, scratch[:n])
+				wCancel()
+				if writeErr != nil {
+					return false
+				}
+				if n == len(scratch) {
+					break
+				}
+				scratch = scratch[n:]
+			}
 			if cap(scratch) > maxReusableBufferCap {
 				scratch = make([]byte, 0, 4096)
 			}
-			return writeErr == nil
+			return true
 		}
 
 		for {

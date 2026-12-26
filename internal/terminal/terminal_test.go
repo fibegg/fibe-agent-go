@@ -292,3 +292,56 @@ func TestTerminalWebSocketAuthIOResizeAndExit(t *testing.T) {
 	_, statErr := os.Stat(cwd)
 	require.NoError(t, statErr)
 }
+
+func TestTerminalBurstSplitsFramesAndPreservesOutput(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewManager(ManagerOptions{
+		GetPlaygroundsDir: func() string { return dir },
+		ShellOverride:     "/bin/sh",
+		FlushInterval:     time.Second,
+	})
+	defer mgr.CloseAll()
+	srv := httptest.NewServer(mgr)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws-terminal", nil)
+	require.NoError(t, err)
+	defer conn.CloseNow()
+	conn.SetReadLimit(maxBufferedBeforeImmediateFlush)
+	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte("printf '%0262144d🚀' 0; exit 0\n")))
+	var output strings.Builder
+	frames := 0
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			require.Equal(t, websocket.StatusNormalClosure, websocket.CloseStatus(err))
+			break
+		}
+		require.LessOrEqual(t, len(data), maxBufferedBeforeImmediateFlush)
+		require.True(t, utf8.Valid(data))
+		output.Write(data)
+		frames++
+	}
+	require.GreaterOrEqual(t, frames, 5)
+	require.True(t, strings.Contains(output.String(), strings.Repeat("0", 262144)+"🚀"), "output length %d", output.Len())
+}
+
+func TestConcurrentTerminalResizeAndKill(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewManager(ManagerOptions{GetPlaygroundsDir: func() string { return dir }, ShellOverride: "/bin/sh"})
+	defer mgr.CloseAll()
+	s, err := mgr.Create("resize", 80, 24, dir)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 500 {
+			_ = s.Resize(80+i%20, 24)
+		}
+	}()
+	mgr.Kill("resize")
+	<-done
+	require.NoError(t, s.Resize(80, 24))
+	require.Zero(t, mgr.SessionCount())
+}
