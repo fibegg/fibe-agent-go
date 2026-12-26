@@ -1,7 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { apiRequest } from '../api-url';
+import { ChatLayout } from '../pages/chat-layout';
 import { ChatInputArea } from './chat-input-area';
 import { CHAT_STATES } from './chat-state';
+import { DragDropOverlay } from './drag-drop-overlay';
+import { MAX_PENDING_TOTAL, useChatAttachments } from './use-chat-attachments';
+
+vi.mock('../api-url', () => ({ apiRequest: vi.fn() }));
 
 vi.mock('./mention-input', () => ({
   MentionInput: ({
@@ -76,7 +82,84 @@ const BASE_PROPS = {
   maxPendingTotal: 5,
 };
 
+function Composer({ conversationId }: { conversationId: string }) {
+  const attachments = useChatAttachments({ isAuthenticated: true, conversationId });
+  return (
+    <ChatLayout
+      isDragOver={attachments.isDragOver}
+      onDragEnter={attachments.handleDragEnter}
+      onDragLeave={attachments.handleDragLeave}
+      onDrop={attachments.handleDrop}
+      dragOverlay={<DragDropOverlay />}
+    >
+      <ChatInputArea {...BASE_PROPS} {...attachments} emptyThread maxPendingTotal={MAX_PENDING_TOTAL} />
+    </ChatLayout>
+  );
+}
+
 describe('ChatInputArea', () => {
+  it('balances nested drags even after a drop and a late leave', () => {
+    render(<Composer conversationId="first" />);
+    const root = screen.getByRole('main');
+    const drag = { dataTransfer: { types: ['Files'], files: [] } };
+    fireEvent.dragEnter(root, drag);
+    fireEvent.drop(root, drag);
+    expect(screen.queryByText('Drop files here')).toBeNull();
+    fireEvent.dragLeave(root, drag);
+    fireEvent.dragEnter(root, drag);
+    fireEvent.dragLeave(root, drag);
+    expect(screen.queryByText('Drop files here')).toBeNull();
+    fireEvent.dragEnter(root, drag);
+    fireEvent.dragEnter(screen.getByRole('textbox'), drag);
+    fireEvent.dragLeave(root, drag);
+    expect(screen.getByText('Drop files here')).toBeTruthy();
+    fireEvent.dragLeave(root, drag);
+    expect(screen.queryByText('Drop files here')).toBeNull();
+  });
+
+  it('clears drag depth and upload errors when changing conversations on the same page', async () => {
+    vi.mocked(apiRequest).mockResolvedValueOnce({ ok: false } as Response);
+    const { rerender } = render(<Composer conversationId="first" />);
+    const root = screen.getByRole('main');
+    const drag = { dataTransfer: { types: ['Files'], files: [new File(['a'], 'first.txt')] } };
+    fireEvent.drop(root, drag);
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not upload first.txt');
+    expect(screen.queryByRole('heading')).toBeNull();
+    fireEvent.dragEnter(root, drag);
+    fireEvent.dragEnter(root, drag);
+    expect(screen.getByText('Drop files here')).toBeTruthy();
+    rerender(<Composer conversationId="second" />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Drop files here')).toBeNull();
+    expect(screen.getByRole('heading')).toBeTruthy();
+    fireEvent.dragEnter(root, drag);
+    fireEvent.dragLeave(root, drag);
+    expect(screen.queryByText('Drop files here')).toBeNull();
+    rerender(<Composer conversationId="first" />);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows the next current upload error after a recording alert is dismissed', () => {
+    const props = {
+      ...BASE_PROPS,
+      emptyThread: true,
+      voiceRecorder: { ...BASE_PROPS.voiceRecorder, error: 'Recording stopped' },
+      voiceUploadError: 'Voice failed',
+      attachmentUploadError: 'File failed',
+    };
+    const { rerender } = render(<ChatInputArea {...props} />);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe('Recording stopped');
+    fireEvent.click(screen.getByRole('button', { name: /close/i }));
+    expect(screen.getByRole('alert').textContent).toBe('Voice failed');
+    rerender(<ChatInputArea {...props} voiceUploadError={null} />);
+    expect(screen.getByRole('alert').textContent).toBe('File failed');
+    expect(screen.queryByRole('heading')).toBeNull();
+    rerender(<ChatInputArea {...props} voiceUploadError={null} attachmentUploadError={null} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('heading')).toBeTruthy();
+  });
+
   it('renders the mention input with placeholder', () => {
     render(<ChatInputArea {...BASE_PROPS} />);
     expect(screen.getByPlaceholderText('Type a message...')).toBeTruthy();

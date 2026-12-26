@@ -45,7 +45,9 @@ export function useChatAttachments({ isAuthenticated, conversationId = 'default'
   const [pendingVoiceFilename, setPendingVoiceFilename] = useState<string | null>(null);
   const [voiceUploadError, setVoiceUploadError] = useState<string | null>(null);
   const [attachmentUploadError, setAttachmentUploadError] = useState<string | null>(null);
-  const [isDragOver, setIsDragOver] = useState(false);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const [reservedCount, setReservedCount] = useState(0);
+  const hasRoom = pendingImages.length + pendingAttachments.length + reservedCount < MAX_PENDING_TOTAL;
   const dragCounterRef = useRef(0);
   const imagesRef = useRef(pendingImages);
   const attachmentsRef = useRef(pendingAttachments);
@@ -113,8 +115,10 @@ export function useChatAttachments({ isAuthenticated, conversationId = 'default'
         if (total >= MAX_PENDING_TOTAL) break;
         const image = file.type.startsWith('image/') && imagesRef.current.length + reserved.images < MAX_PENDING_IMAGES;
         const kind = image ? 'images' : 'attachments';
-        if (!image && attachmentsRef.current.length + reserved.attachments >= MAX_PENDING_ATTACHMENTS) break;
+        // A later image can still fit even when this document cannot.
+        if (!image && attachmentsRef.current.length + reserved.attachments >= MAX_PENDING_ATTACHMENTS) continue;
         reserved[kind] += 1;
+        setReservedCount(reserved.images + reserved.attachments);
         try {
           const filename = await uploadAttachment(file);
           if (!mountedRef.current || generation !== generationRef.current) continue;
@@ -132,7 +136,10 @@ export function useChatAttachments({ isAuthenticated, conversationId = 'default'
         } catch {
           if (mountedRef.current && generation === generationRef.current) setAttachmentUploadError(`Could not upload ${file.name}`);
         } finally {
-          if (generation === generationRef.current) reserved[kind] -= 1;
+          if (generation === generationRef.current) {
+            reserved[kind] -= 1;
+            setReservedCount(reserved.images + reserved.attachments);
+          }
         }
       }
     },
@@ -149,9 +156,18 @@ export function useChatAttachments({ isAuthenticated, conversationId = 'default'
     [addFiles]
   );
 
+  const resetDrag = useCallback(() => {
+    dragCounterRef.current = 0;
+    setDraggingFiles(false);
+  }, []);
+
   const clearPending = useCallback(() => {
     generationRef.current += 1;
     reservedRef.current = { images: 0, attachments: 0 };
+    setReservedCount(0);
+    resetDrag();
+    setAttachmentUploadError(null);
+    setVoiceUploadError(null);
     for (const url of ownedUrlsRef.current) releaseUrl(url);
     imagesRef.current = [];
     attachmentsRef.current = [];
@@ -159,15 +175,16 @@ export function useChatAttachments({ isAuthenticated, conversationId = 'default'
     setPendingAttachments([]);
     setPendingVoice(null);
     setPendingVoiceFilename(null);
-  }, [releaseUrl]);
+  }, [releaseUrl, resetDrag]);
 
   useEffect(() => {
     mountedRef.current = true;
     clearPending();
+    const ownedUrls = ownedUrlsRef.current;
     return () => {
       mountedRef.current = false;
       generationRef.current += 1;
-      for (const url of ownedUrlsRef.current) releaseUrl(url);
+      for (const url of ownedUrls) releaseUrl(url);
     };
   }, [conversationId, clearPending, releaseUrl]);
 
@@ -182,33 +199,31 @@ export function useChatAttachments({ isAuthenticated, conversationId = 'default'
       e.preventDefault();
       e.stopPropagation();
       dragCounterRef.current += 1;
-      const atCapacity = pendingImages.length + pendingAttachments.length >= MAX_PENDING_TOTAL;
-      if (e.dataTransfer.types.includes('Files') && isAuthenticated && !atCapacity) {
-        setIsDragOver(true);
+      if (e.dataTransfer.types.includes('Files') && isAuthenticated) {
+        setDraggingFiles(true);
       }
     },
-    [isAuthenticated, pendingImages.length, pendingAttachments.length]
+    [isAuthenticated]
   );
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    dragCounterRef.current -= 1;
-    if (dragCounterRef.current === 0) setIsDragOver(false);
+    // A leave from the old target can arrive after a drop or a conversation change.
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) setDraggingFiles(false);
   }, []);
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      dragCounterRef.current = 0;
-      setIsDragOver(false);
+      resetDrag();
       const files = e.dataTransfer.files;
-      const atCapacity = pendingImages.length + pendingAttachments.length >= MAX_PENDING_TOTAL;
-      if (!files?.length || !isAuthenticated || atCapacity) return;
+      if (!files?.length || !isAuthenticated || !hasRoom) return;
       void addFiles(files);
     },
-    [isAuthenticated, pendingImages.length, pendingAttachments.length, addFiles]
+    [isAuthenticated, hasRoom, addFiles, resetDrag]
   );
 
   const handlePaste = useCallback(
@@ -244,7 +259,7 @@ export function useChatAttachments({ isAuthenticated, conversationId = 'default'
     handleFileChange,
     clearPending,
     uploadAttachment,
-    isDragOver,
+    isDragOver: draggingFiles && isAuthenticated && hasRoom,
     handleDragOver,
     handleDragEnter,
     handleDragLeave,

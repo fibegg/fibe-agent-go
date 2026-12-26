@@ -94,6 +94,100 @@ describe('hasNonEmptyPlainTextOnClipboard', () => {
 
 describe('useChatAttachments', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    { documents: 5, files: ['a.txt', 'b.txt', 'one.png', 'two.png'], sent: ['one.png', 'two.png'] },
+    { documents: 5, files: ['one.png', 'a.txt', 'two.png'], sent: ['one.png', 'two.png'] },
+    { documents: 4, files: ['a.txt', 'b.txt', 'one.png', 'two.png'], sent: ['a.txt', 'one.png', 'two.png'] },
+  ])('keeps eligible images in order with $documents prior documents and $files', async ({ documents, files, sent }) => {
+    const { apiRequest } = await import('../api-url');
+    const requests: string[] = [];
+    vi.mocked(apiRequest).mockImplementation(async (_, options) => {
+      const file = (options?.body as FormData).get('file') as File;
+      requests.push(file.name);
+      return { ok: true, json: async () => ({ filename: file.name }) } as Response;
+    });
+    const { result } = renderHook(() => useChatAttachments({ isAuthenticated: true }));
+    await act(async () => {
+      for (let i = 0; i < documents; i++) result.current.addAttachment(String(i), 'prior');
+      await result.current.addFiles(files.map(name => new File(['x'], name, {
+        type: name.endsWith('.png') ? 'image/png' : 'text/plain',
+      })));
+    });
+    expect(requests).toEqual(sent);
+    expect(result.current.pendingAttachments).toHaveLength(5);
+    expect(result.current.pendingImages.map(image => image.filename)).toEqual(['one.png', 'two.png']);
+    expect(result.current.attachmentUploadError).toBeNull();
+  });
+
+  it('only offers the last slot while it is available during a drag', async () => {
+    const { apiRequest } = await import('../api-url');
+    let finish!: (response: Response) => void;
+    vi.mocked(apiRequest).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => useChatAttachments({ isAuthenticated: true }));
+    const drag = {
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+      dataTransfer: { types: ['Files'] },
+    } as unknown as React.DragEvent;
+    act(() => {
+      for (let i = 0; i < 5; i++) result.current.addAttachment(String(i), 'prior');
+      for (let i = 0; i < 4; i++) result.current.addImage(String(i), 'prior');
+      result.current.handleDragEnter(drag);
+    });
+    expect(result.current.isDragOver).toBe(true);
+    const last = new File(['pixel'], 'last.png', { type: 'image/png' });
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.addFiles([last]); });
+    expect(result.current.isDragOver).toBe(false);
+    act(() => result.current.handleDragEnter(drag));
+    expect(result.current.isDragOver).toBe(false);
+    await act(async () => {
+      finish({ ok: false } as Response);
+      await pending;
+    });
+    expect(result.current.isDragOver).toBe(true);
+    vi.mocked(apiRequest).mockResolvedValueOnce({ ok: true, json: async () => ({ filename: 'last.png' }) } as Response);
+    await act(async () => { await result.current.addFiles([last]); });
+    expect(result.current.isDragOver).toBe(false);
+    expect(result.current.pendingImages).toHaveLength(5);
+    expect(result.current.pendingAttachments).toHaveLength(5);
+    expect(apiRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['return', 'unmount'])('retires old upload batches on %s before further requests or previews', async (action) => {
+    const { apiRequest } = await import('../api-url');
+    const { result, rerender, unmount } = renderHook(
+      (id: string) => useChatAttachments({ isAuthenticated: true, conversationId: id }),
+      { initialProps: 'first' },
+    );
+    const old = new File(['pixel'], 'old.png', { type: 'image/png' });
+    let succeed!: (response: Response) => void;
+    let fail!: (reason: Error) => void;
+    vi.mocked(apiRequest)
+      .mockImplementationOnce(() => new Promise(resolve => { succeed = resolve; }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    let pending!: Promise<void[]>;
+    act(() => {
+      pending = Promise.all([result.current.addFiles([old, old]), result.current.addFiles([old])]);
+    });
+    if (action === 'return') {
+      rerender('second');
+      rerender('first');
+    } else {
+      unmount();
+    }
+    await act(async () => {
+      succeed({ ok: true, json: async () => ({ filename: 'obsolete' }) } as Response);
+      fail(new Error('offline'));
+      await pending;
+    });
+    expect(apiRequest).toHaveBeenCalledTimes(2);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(result.current.pendingImages).toEqual([]);
+    expect(result.current.attachmentUploadError).toBeNull();
+  });
+
   it('releases previews on clear and conversation change without revoking external URLs', async () => {
     const { apiRequest } = await import('../api-url');
     vi.mocked(apiRequest).mockResolvedValue({ ok: true, json: async () => ({ filename: 'owned' }) } as Response);
@@ -235,12 +329,15 @@ describe('useChatAttachments', () => {
     act(() => {
       result.current.addImage('img1', 'f1.png');
       result.current.addAttachment('a.txt', 'A');
+      result.current.setVoiceUploadError('Previous voice upload failed');
     });
+    expect(result.current.voiceUploadError).toBe('Previous voice upload failed');
     act(() => {
       result.current.clearPending();
     });
     expect(result.current.pendingImages).toEqual([]);
     expect(result.current.pendingAttachments).toEqual([]);
+    expect(result.current.voiceUploadError).toBeNull();
   });
 
   it('removePendingVoice clears voice state', () => {
