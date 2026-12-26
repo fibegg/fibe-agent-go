@@ -92,6 +92,26 @@ describe('CountUpNumber', () => {
     expect(container.textContent).toBe('100');
   });
 
+  it('retargets from the displayed count instead of jumping to an unfinished target', () => {
+    const { rerender, container } = render(<CountUpNumber value={0} format="raw" />);
+    rerender(<CountUpNumber value={1000} format="raw" />);
+    act(() => { vi.advanceTimersByTime(20); });
+    const visible = Number(container.textContent);
+    expect(visible).toBeGreaterThan(0);
+    expect(visible).toBeLessThan(300);
+    rerender(<CountUpNumber value={1200} format="raw" />);
+    act(() => { vi.advanceTimersByTime(20); });
+    expect(Number(container.textContent)).toBeGreaterThan(visible);
+    expect(Number(container.textContent)).toBeLessThan(500);
+    act(() => { vi.advanceTimersByTime(450); });
+    expect(container.textContent).toBe('1200');
+  });
+
+  it('carries a rounded thousand thousands into one million', () => {
+    const { container } = render(<CountUpNumber value={999999} />);
+    expect(container.textContent).toBe('1M');
+  });
+
   it('does not animate when value stays the same', async () => {
     const { rerender, container } = render(
       <CountUpNumber value={42} format="raw" />,

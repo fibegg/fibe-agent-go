@@ -561,6 +561,34 @@ describe('MessageList', () => {
     expect(screen.getByText(/text/)).toBeTruthy();
   });
 
+  it('uses the 80-character throttle only while the streaming width is unchanged', async () => {
+    const { estimateStreamingHeight } = await import('./pretext-height');
+    const estimate = vi.mocked(estimateStreamingHeight);
+    estimate.mockClear();
+    const scroll = document.createElement('div');
+    const child = document.createElement('div');
+    scroll.appendChild(child);
+    let width = 300;
+    Object.defineProperty(child,'clientWidth',{ get: () => width });
+    const scrollRef = { current: scroll };
+    const list = (n: number) => (
+      <MessageList messages={[]} streamingText={'a'.repeat(n)} isStreaming scrollRef={scrollRef} />
+    );
+    const { rerender } = render(list(100));
+    expect(estimate).toHaveBeenLastCalledWith('a'.repeat(100), 300);
+    estimate.mockClear();
+    rerender(list(179));
+    expect(estimate).not.toHaveBeenCalled();
+    width = 700;
+    rerender(list(179));
+    expect(estimate).toHaveBeenLastCalledWith('a'.repeat(179), 700);
+    estimate.mockClear();
+    rerender(list(258));
+    expect(estimate).not.toHaveBeenCalled();
+    rerender(list(259));
+    expect(estimate).toHaveBeenLastCalledWith('a'.repeat(259), 700);
+  });
+
   it('applies min-height style to streaming bubble when streamingText is non-empty', () => {
     const { container } = render(
       <MessageList

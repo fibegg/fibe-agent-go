@@ -4,7 +4,7 @@ import { useUiEffectsEnabled } from './use-ui-effects';
 const ANIMATION_DURATION_MS = 400;
 
 function formatCompact(n: number): string {
-  if (n >= 1_000_000)
+  if (n >= 999_950) // Compact thousands round to 1000.0k at this point.
     return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
   return String(n);
@@ -21,17 +21,16 @@ export function CountUpNumber({
 }) {
   const uiEffectsEnabled = useUiEffectsEnabled();
   const [display, setDisplay] = useState(value);
-  const prevRef = useRef(value);
+  const displayRef = useRef(value);
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const from = prevRef.current;
+    const from = displayRef.current;
     const to = value;
-    prevRef.current = value;
-
     if (!uiEffectsEnabled) {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
+      displayRef.current = to;
       setDisplay(to);
       return;
     }
@@ -46,6 +45,7 @@ export function CountUpNumber({
       const progress = Math.min(elapsed / ANIMATION_DURATION_MS, 1);
       const eased = 1 - Math.pow(1 - progress, 3);
       const current = Math.round(from + diff * eased);
+      displayRef.current = current;
       setDisplay(current);
 
       if (progress < 1) {

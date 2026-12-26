@@ -1,3 +1,4 @@
+import { createLazyHighlighter } from './lazy-highlighter';
 import { ModelPreview } from './model-preview';
 import type { AttachmentMetadata } from '@shared/types';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -67,16 +68,7 @@ import {
 import { useI18n } from '../i18n';
 import { copyTextToClipboard } from '../browser-compat';
 
-let prismLoaderPromise: Promise<
-  typeof import('../file-explorer/prism-loader')
-> | null = null;
-
-function getPrismLoader() {
-  if (!prismLoaderPromise) {
-    prismLoaderPromise = import('../file-explorer/prism-loader');
-  }
-  return prismLoaderPromise;
-}
+const schedulePrismHighlightForRoot = createLazyHighlighter(() => import('../file-explorer/prism-loader'));
 
 const PRISM_LANG_LABEL: Record<string, string> = {
   none: 'Plain text',
@@ -113,23 +105,6 @@ function annotateChatCodeBlockLabels(root: HTMLElement): void {
       PRISM_LANG_LABEL[id] ??
         id.charAt(0).toUpperCase() + id.slice(1).replace(/[-_]/g, ' '),
     );
-  });
-}
-
-function schedulePrismHighlightForRoot(
-  root: HTMLElement,
-  shouldAbort: () => boolean,
-): void {
-  getPrismLoader().then((m) => {
-    if (shouldAbort() || !root.isConnected) return;
-    for (const el of root.querySelectorAll('pre code')) {
-      if (shouldAbort() || !root.isConnected) return;
-      try {
-        m.highlightCodeElement(el as HTMLElement);
-      } catch {
-        // Plain text remains usable if highlighting fails.
-      }
-    }
   });
 }
 
@@ -238,7 +213,7 @@ const MarkdownWithPrism = memo(
       const shouldAbort = () => cancelled;
       normalizeBarePreElementsInContainer(root);
       if (codeLangBadge) annotateChatCodeBlockLabels(root);
-      schedulePrismHighlightForRoot(root, shouldAbort);
+      void schedulePrismHighlightForRoot(root, shouldAbort);
       return () => {
         cancelled = true;
       };
@@ -1054,6 +1029,7 @@ export const MessageList = forwardRef<
   const streamingHeightLenRef = useRef<number | null>(null);
   const streamingHeightCacheRef = useRef<number | undefined>(undefined);
   const streamingHeightFontVersionRef = useRef<number>(fontsVersion);
+  const streamingWidthRef = useRef(containerWidthPx);
   // A structured turn streams its display answer as one final JSON chunk.
   const streamingReplyText = useMemo(
     () => assistantReplyText(streamingText),
@@ -1072,12 +1048,14 @@ export const MessageList = forwardRef<
     const fontChanged = streamingHeightFontVersionRef.current !== fontsVersion;
     if (
       !fontChanged &&
+      streamingWidthRef.current === containerWidthPx &&
       lastLen !== null &&
       Math.abs(len - lastLen) < STREAMING_HEIGHT_THROTTLE_CHARS
     ) {
       return streamingHeightCacheRef.current;
     }
     streamingHeightLenRef.current = len;
+    streamingWidthRef.current = containerWidthPx;
     streamingHeightFontVersionRef.current = fontsVersion;
     const h = estimateStreamingHeight(streamingReplyText, containerWidthPx);
     streamingHeightCacheRef.current = h;
