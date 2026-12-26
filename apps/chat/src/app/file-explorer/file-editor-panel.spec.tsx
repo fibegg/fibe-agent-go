@@ -759,6 +759,62 @@ describe('FileEditorPanel', () => {
     }
   });
 
+  it.each([
+    ['truncated', '{"version":'],
+    ['omitted', '{}'],
+    ['empty', '{"version":""}'],
+    ['invalid', '{"version":5}'],
+  ])('does not downgrade a versioned save after a %s response', async (_, reply) => {
+    (apiRequest as Mock)
+      .mockResolvedValueOnce(Response.json({ content: 'first', version: 'v1' }))
+      .mockResolvedValueOnce(new Response(reply))
+      .mockResolvedValueOnce(Response.json({ content: 'outside edit', version: 'v3' }))
+      .mockResolvedValueOnce(Response.json({ version: 'v4' }));
+    const first = render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
+    const editor = await screen.findByTestId('cm-mock');
+    fireEvent.input(editor, { target: { value: 'sent' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(await screen.findByText(/changed after you opened it/)).toBeTruthy();
+    expect(screen.getByText('Unsaved')).toBeTruthy();
+    fireEvent.input(editor, { target: { value: 'keep typing' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(apiRequest).toHaveBeenCalledTimes(2);
+    expect((editor as HTMLTextAreaElement).value).toBe('keep typing');
+
+    first.unmount();
+    render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
+    const fresh = await screen.findByTestId('cm-mock');
+    fireEvent.input(fresh, { target: { value: 'merged' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(await screen.findByText('File saved')).toBeTruthy();
+    const writes = (apiRequest as Mock).mock.calls.filter(([, init]) => init.method === 'PUT');
+    expect(writes.map(([, init]) => JSON.parse(init.body).version)).toEqual(['v1', 'v3']);
+  });
+
+  it('retires the dirty path and isolates delayed saves when reopening the same path in another workspace', async () => {
+    let finish!: (response: Response) => void;
+    (apiRequest as Mock)
+      .mockResolvedValueOnce(Response.json({ content: 'first', version: 'v1' }))
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ content: 'second', version: 'v3' }))
+      .mockResolvedValueOnce(Response.json({ version: 'v4' }));
+    const oldDirty = vi.fn();
+    const newDirty = vi.fn();
+    const { rerender } = render(<FileEditorPanel entry={ENTRY} apiBasePath="/first" onDirtyChange={oldDirty} onClose={mockClose} />);
+    fireEvent.input(await screen.findByTestId('cm-mock'), { target: { value: 'same' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    rerender(<FileEditorPanel entry={ENTRY} apiBasePath="/second" onDirtyChange={newDirty} onClose={mockClose} />);
+    fireEvent.input(await screen.findByTestId('cm-mock'), { target: { value: 'same' } });
+    finish(Response.json({ version: 'v2' }));
+    await waitFor(() => expect(oldDirty).toHaveBeenLastCalledWith(ENTRY.path, false));
+    expect(newDirty).toHaveBeenLastCalledWith(ENTRY.path, true);
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(await screen.findByText('File saved')).toBeTruthy();
+    const [url, init] = (apiRequest as Mock).mock.calls[3];
+    expect(url).toBe('/second');
+    expect(JSON.parse(init.body)).toEqual({ path: ENTRY.path, content: 'same', version: 'v3' });
+  });
+
   it('keeps a late save from changing another file with the same basename', async () => {
     let finish!: (value: unknown) => void;
     (apiRequest as Mock)

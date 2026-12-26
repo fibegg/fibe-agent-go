@@ -233,7 +233,9 @@ function OpenedFile({
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
 
   // Version of the file text the edits are based on, and the editor's latest text.
-  const versionRef = useRef<string | undefined>(undefined);
+  // An unversioned endpoint starts with undefined. A lost acknowledgement
+  // from a versioned endpoint requires a fresh read before another write.
+  const versionRef = useRef<string | undefined | null>(undefined);
   const liveContentRef = useRef<string | null>(null);
   liveContentRef.current = liveContent;
   const savingRef = useRef(false);
@@ -298,6 +300,9 @@ function OpenedFile({
   useEffect(() => {
     onDirtyChangeRef.current?.(entry.path, isDirty);
   }, [entry.path, isDirty]);
+  useEffect(() => () => {
+    onDirtyChangeRef.current?.(entry.path, false);
+  }, [entry.path]);
 
   useEffect(() => {
     setPreviewMode(isHtmlFile ? 'preview' : 'code');
@@ -364,7 +369,11 @@ function OpenedFile({
           );
         }
         const data = (await res.json()) as { content?: string; version?: string };
+        if (ac.signal.aborted) return;
         const text = typeof data.content === 'string' ? data.content : '';
+        if (data.version !== undefined && (typeof data.version !== 'string' || !data.version.trim())) {
+          throw new Error(t('fileEditor.failedLoadFile'));
+        }
         versionRef.current = data.version;
         setOriginalContent(text);
         setLiveContent(text);
@@ -496,6 +505,11 @@ function OpenedFile({
         contentToSave ?? editorHandleRef.current?.getContent() ?? liveContent;
       // A second save would carry the version the first one is replacing.
       if (content === null || savingRef.current) return;
+      const openedVersion = versionRef.current;
+      if (openedVersion === null) {
+        setToast({ message: t('fileEditor.changedSinceOpened'), type: 'error' });
+        return;
+      }
 
       savingRef.current = true;
       setIsSaving(true);
@@ -505,7 +519,7 @@ function OpenedFile({
         const res = await apiRequest(savePath, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: entry.path, content, version: versionRef.current }),
+          body: JSON.stringify({ path: entry.path, content, version: openedVersion }),
         });
 
         if (res.status === 409) throw new Error(t('fileEditor.changedSinceOpened'));
@@ -518,10 +532,13 @@ function OpenedFile({
           );
         }
 
-        try {
-          versionRef.current = ((await res.json()) as { version?: string }).version;
-        } catch {
-          versionRef.current = undefined;
+        const result = await res.json().catch(() => null);
+        const nextVersion = result?.version;
+        if (typeof nextVersion === 'string' && nextVersion.trim()) {
+          versionRef.current = nextVersion;
+        } else if (openedVersion !== undefined) {
+          versionRef.current = null;
+          throw new Error(t('fileEditor.changedSinceOpened'));
         }
         // Text typed while saving stays in the editor, as an unsaved change.
         setOriginalContent(content);
