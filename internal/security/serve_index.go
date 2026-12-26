@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -83,7 +84,9 @@ func sanitizeBasePrefix(raw string) string {
 			b.WriteByte(c)
 		}
 	}
-	return b.String()
+	// A basename plus an API path must resolve on the Agent origin. A
+	// double slash would instead be a network-path reference.
+	return path.Clean("/" + b.String())
 }
 
 // IndexServer caches and serves SPA index.html from a public directory.

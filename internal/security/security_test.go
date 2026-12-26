@@ -542,6 +542,17 @@ func TestRenderIndexHTMLAndIndexServer(t *testing.T) {
 		string(RenderIndexHTML(html, "/tab1/")),
 	)
 
+	for raw, normalized := range map[string]string{
+		"/": "", "//": "", "////": "", "///tab//a//": "/tab/a",
+		"tab": "/tab", "tab/": "/tab", "/!//tab": "/tab",
+	} {
+		want := string(RenderIndexHTML(html, normalized))
+		require.Equal(t, want, string(RenderIndexHTMLWithBasePath(html, "", raw)), raw)
+		require.Equal(t, want, string(RenderIndexHTMLWithBasePath(html, raw, "/unused")), raw)
+		require.NotContains(t, want, `<base href="//`)
+		require.NotContains(t, want, `window.__BASENAME__ = "/"`)
+	}
+
 	// AGENT_BASE_PATH takes precedence over X-Forwarded-Prefix.
 	t.Setenv("AGENT_BASE_PATH", "/tab2")
 	require.Equal(t,
