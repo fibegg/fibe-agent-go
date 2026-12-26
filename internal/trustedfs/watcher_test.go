@@ -268,3 +268,77 @@ func TestWatchBudgetCapsDirectoriesAndWarnsOnce(t *testing.T) {
 	require.Len(t, warnings, 1)
 	warnMu.Unlock()
 }
+
+func TestLiveIgnoreChangesReallocateWatchBudget(t *testing.T) {
+	for _, config := range []string{".gitignore", ".fibe/settings.json"} {
+		t.Run(config, func(t *testing.T) {
+			root := t.TempDir()
+			for _, name := range []string{"before", "after"} {
+				require.NoError(t, os.MkdirAll(filepath.Join(root, name, "deep"), 0755))
+			}
+			target := filepath.Join(root, config)
+			require.NoError(t, os.MkdirAll(filepath.Dir(target), 0755))
+			hide := func(name string) {
+				content := name + "/\n"
+				if config != ".gitignore" {
+					content = fmt.Sprintf(`{"fileBrowser":{"exclude":[%q]}}`, name)
+				}
+				require.NoError(t, os.WriteFile(target, []byte(content), 0600))
+			}
+			hide("after")
+			change := make(chan string, 32)
+			limit := 3
+			if config != ".gitignore" {
+				limit++
+			}
+			w, err := NewWorkspaceWatcher(root, nil, WorkspaceWatcherOptions{
+				MaxPaths: limit, RefreshInterval: 20 * time.Millisecond,
+				OnEvent: func(_ fsnotify.Op, name string) {
+					select {
+					case change <- name:
+					default:
+					}
+				},
+			})
+			require.NoError(t, err)
+			defer w.Close()
+			before := filepath.Join(root, "before", "deep")
+			after := filepath.Join(root, "after", "deep")
+			require.Contains(t, w.WatchedDirs(), before)
+			require.NotContains(t, w.WatchedDirs(), after)
+			hide("before")
+			waitForCondition(t, 3*time.Second, func() bool { return slices.Contains(w.WatchedDirs(), after) })
+			require.NotContains(t, w.WatchedDirs(), before)
+			require.LessOrEqual(t, len(w.WatchedDirs()), limit)
+			file := filepath.Join(after, "edited.txt")
+			require.NoError(t, os.WriteFile(file, []byte("visible"), 0600))
+			timeout := time.After(3 * time.Second)
+			for {
+				select {
+				case name := <-change:
+					if name == file {
+						return
+					}
+				case <-timeout:
+					t.Fatal("newly visible file has no registered watch")
+				}
+			}
+		})
+	}
+}
+
+func TestIgnoreChangeHandsSharedDirectoryToFollower(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "project")
+	require.NoError(t, os.MkdirAll(filepath.Join(sub, "deep"), 0755))
+	first, err := NewWorkspaceWatcher(root, nil, WorkspaceWatcherOptions{})
+	require.NoError(t, err)
+	defer first.Close()
+	second, err := NewWorkspaceWatcher(sub, nil, WorkspaceWatcherOptions{})
+	require.NoError(t, err)
+	defer second.Close()
+	require.Empty(t, second.WatchedDirs())
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".gitignore"), []byte("project/\n"), 0600))
+	waitForCondition(t, 3*time.Second, func() bool { return slices.Contains(second.WatchedDirs(), filepath.Join(sub, "deep")) })
+	require.NotContains(t, first.WatchedDirs(), sub)
+}

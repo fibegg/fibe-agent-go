@@ -140,10 +140,22 @@ func (p *WorkspacePruner) prunesEntry(targetPath string, directory bool) bool {
 
 // Invalidate clears cached `.gitignore` rules for dir and resets directory states.
 func (p *WorkspacePruner) Invalidate(dir string) {
-	dir = filepath.Clean(dir)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.gitignores, dir)
+	delete(p.gitignores, filepath.Clean(dir))
+	p.states = make(map[string]directoryState)
+}
+
+func (p *WorkspacePruner) invalidateSubtree(dir string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// A previously excluded subtree may have changed without generating any
+	// events. Refresh rules below the directory whose visibility changed.
+	for cached := range p.gitignores {
+		if isWithin(cached, dir) {
+			delete(p.gitignores, cached)
+		}
+	}
 	p.states = make(map[string]directoryState)
 }
 
@@ -152,6 +164,7 @@ func (p *WorkspacePruner) InvalidateSettings() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.excluded = nil
+	clear(p.gitignores)
 	p.states = make(map[string]directoryState)
 }
 
@@ -537,8 +550,10 @@ func (w *WorkspaceWatcher) handleEvent(ev fsnotify.Event) {
 }
 
 func (w *WorkspaceWatcher) observe(op fsnotify.Op, eventPath string) {
+	var visibilityRoot string
 	if filepath.Base(eventPath) == ".gitignore" {
-		w.pruner.Invalidate(filepath.Dir(eventPath))
+		visibilityRoot = filepath.Dir(eventPath)
+		w.pruner.invalidateSubtree(visibilityRoot)
 	} else if op.Has(fsnotify.Create) || op.Has(fsnotify.Remove) || op.Has(fsnotify.Rename) {
 		// Invalidate if directory added or removed.
 		wasWatched := w.isWatchedDir(eventPath)
@@ -549,8 +564,9 @@ func (w *WorkspaceWatcher) observe(op fsnotify.Op, eventPath string) {
 		}
 	}
 
-	if isWithin(eventPath, filepath.Join(w.root, ".fibe")) {
+	if eventPath == filepath.Join(w.root, ".fibe", "settings.json") || eventPath == filepath.Join(w.root, ".fibe") {
 		w.pruner.InvalidateSettings()
+		visibilityRoot = w.root
 	}
 
 	if op.Has(fsnotify.Remove) || op.Has(fsnotify.Rename) {
@@ -563,6 +579,53 @@ func (w *WorkspaceWatcher) observe(op fsnotify.Op, eventPath string) {
 			f.watcher.adopt(f)
 		}
 	}
+	if visibilityRoot != "" && (op.Has(fsnotify.Write) || op.Has(fsnotify.Create) || op.Has(fsnotify.Rename) || op.Has(fsnotify.Remove)) {
+		w.reconcileVisibility(visibilityRoot)
+	}
+}
+
+// A changed filter can reveal existing directories without a Create event.
+// Retire excluded paths first so the same bounded budget admits their replacements.
+func (w *WorkspaceWatcher) reconcileVisibility(root string) {
+	hidden := func(dir string) bool { return dir != w.root && isWithin(dir, root) && w.pruner.prunesEntry(dir, true) }
+	for _, dir := range w.WatchedDirs() {
+		if !hidden(dir) {
+			continue
+		}
+		w.mu.Lock()
+		delete(w.watched, dir)
+		delete(w.budget.admitted, dir)
+		w.mu.Unlock()
+		_ = w.fsWatcher.Remove(dir)
+	}
+	// A path may be shared by multiple workspaces. Relinquish only claims
+	// whose paths are hidden in this workspace and hand off their followers.
+	claimsMu.Lock()
+	for dir := range w.following {
+		if hidden(dir) {
+			w.unfollowLocked(dir)
+		}
+	}
+	var released []*watchClaim
+	var orphans []*watchFollower
+	for c := range w.owned {
+		if hidden(c.path) {
+			released = append(released, c)
+			continue
+		}
+		for f := range c.followers {
+			if hidden(f.ownerPath) {
+				delete(c.followers, f)
+				orphans = append(orphans, f)
+			}
+		}
+	}
+	orphans = append(orphans, w.releaseLocked(released)...)
+	claimsMu.Unlock()
+	for _, f := range orphans {
+		f.watcher.adopt(f)
+	}
+	w.scanAndWatch(root)
 }
 
 func (w *WorkspaceWatcher) isWatchedDir(dir string) bool {
