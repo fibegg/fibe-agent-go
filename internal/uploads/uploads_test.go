@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -577,4 +578,65 @@ func TestImageUploadPathsUseOnlyValidatedMIMEExtensions(t *testing.T) {
 		require.True(t, IsImageFilename(name))
 		require.Equal(t, svc.GetUploadsDir("default"), filepath.Dir(svc.GetPath(name, "default")))
 	}
+}
+
+func TestImageMetadataRetriesFailuresButCachesSuccessfulBlankText(t *testing.T) {
+	for _, failure := range []error{context.DeadlineExceeded, context.Canceled, exec.ErrNotFound, errors.New("output exceeded limit")} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			root := t.TempDir()
+			calls := 0
+			opts := Options{DefaultConversationDataDir: func() string { return root }, RunTesseractFunc: func(context.Context, []byte) (string, error) {
+				calls++
+				if calls == 1 {
+					return "partial", failure
+				}
+				return "  ", nil
+			}}
+			svc := NewUploadsService(opts)
+			name, err := svc.SaveImage("data:image/png;base64,"+base64.StdEncoding.EncodeToString(makeTestPNG(t, 3, 2)), "default")
+			require.NoError(t, err)
+			for i := 0; i < 3; i++ {
+				info, err := NewUploadsService(opts).ExtractImageInfo(context.Background(), name, "default")
+				require.NoError(t, err)
+				require.Equal(t, &ImageInfo{Width: 3, Height: 2, Format: "png"}, info)
+			}
+			require.Equal(t, 2, calls)
+		})
+	}
+}
+
+func TestLateOCRFailureCannotReplaceAnAlreadyCompletedResult(t *testing.T) {
+	root := t.TempDir()
+	started, release := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	opts := Options{DefaultConversationDataDir: func() string { return root }, RunTesseractFunc: func(ctx context.Context, _ []byte) (string, error) {
+		close(started)
+		select {
+		case <-ctx.Done():
+		case <-release:
+		}
+		return "partial", context.DeadlineExceeded
+	}}
+	first := NewUploadsService(opts)
+	name, err := first.SaveImage("data:image/png;base64,"+base64.StdEncoding.EncodeToString(makeTestPNG(t, 3, 2)), "default")
+	require.NoError(t, err)
+	done := make(chan *ImageInfo, 1)
+	go func() { info, _ := first.ExtractImageInfo(ctx, name, "default"); done <- info }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("recognizer did not start")
+	}
+	calls := 0
+	opts.RunTesseractFunc = func(context.Context, []byte) (string, error) { calls++; return "available", nil }
+	info, err := NewUploadsService(opts).ExtractImageInfo(ctx, name, "default")
+	require.NoError(t, err)
+	require.Equal(t, "available", info.Text)
+	close(release)
+	require.Equal(t, &ImageInfo{Width: 3, Height: 2, Format: "png"}, <-done)
+	again, err := NewUploadsService(opts).ExtractImageInfo(ctx, name, "default")
+	require.NoError(t, err)
+	require.Equal(t, info, again)
+	require.Equal(t, 1, calls)
 }

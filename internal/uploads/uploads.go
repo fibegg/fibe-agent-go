@@ -412,10 +412,36 @@ func (s *UploadsService) SupportsImageOCR(filename string) bool {
 	return SupportsImageOCR(filename)
 }
 
+type cachedImageInfo struct {
+	ImageInfo
+	OCRComplete bool `json:"ocrComplete"`
+}
+
+// Publish only complete OCR results. A failed or cancelled reader must not
+// replace another reader's completed text. Do not recreate an erased folder.
+func cacheImageInfo(metaPath string, info ImageInfo) {
+	data, err := json.Marshal(cachedImageInfo{ImageInfo: info, OCRComplete: true})
+	if err != nil {
+		return
+	}
+	file, err := os.CreateTemp(filepath.Dir(metaPath), ".ocr-*")
+	if err != nil {
+		return
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	if closeErr := file.Close(); err == nil && closeErr == nil {
+		_ = os.Rename(file.Name(), metaPath)
+	}
+}
+
 // ExtractImageInfo returns cached or freshly extracted dimensions + OCR text for filename.
 // Returns (nil, nil) if the file does not exist, does not support OCR, exceeds conversion caps,
 // or cannot be decoded/converted. Gracefully degrades when ImageMagick or Tesseract is absent.
 func (s *UploadsService) ExtractImageInfo(ctx context.Context, filename, conversationID string) (*ImageInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	p := s.GetPath(filename, conversationID)
 	if p == "" {
 		return nil, nil
@@ -426,11 +452,12 @@ func (s *UploadsService) ExtractImageInfo(ctx context.Context, filename, convers
 
 	metaPath := p + ".meta.json"
 	if raw, err := os.ReadFile(metaPath); err == nil {
-		var cached ImageInfo
-		if err := json.Unmarshal(raw, &cached); err == nil {
-			return &cached, nil
+		var cached cachedImageInfo
+		if err := json.Unmarshal(raw, &cached); err != nil {
+			uploadsLogger.Warn("Failed to read cached metadata for " + filename)
+		} else if cached.OCRComplete || cached.Text != "" {
+			return &cached.ImageInfo, nil
 		}
-		uploadsLogger.Warn("Failed to read cached metadata for " + filename)
 	}
 
 	ocrBuf, fallbackRaw, err := s.prepareImageForOCR(ctx, filename, p)
@@ -454,9 +481,6 @@ func (s *UploadsService) ExtractImageInfo(ctx context.Context, filename, convers
 			Width:  w,
 			Height: h,
 			Format: format,
-		}
-		if encoded, mErr := json.Marshal(info); mErr == nil {
-			_ = os.WriteFile(metaPath, encoded, 0o644)
 		}
 		return info, nil
 	}
@@ -489,8 +513,8 @@ func (s *UploadsService) ExtractImageInfo(ctx context.Context, filename, convers
 		Height: h,
 		Format: format,
 	}
-	if encoded, mErr := json.Marshal(info); mErr == nil {
-		_ = os.WriteFile(metaPath, encoded, 0o644)
+	if ocrErr == nil && ctx.Err() == nil {
+		cacheImageInfo(metaPath, *info)
 	}
 	return info, nil
 }
