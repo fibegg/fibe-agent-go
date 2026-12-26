@@ -224,6 +224,9 @@ func runFakeOpencodeServe(args []string) {
 			for {
 				select {
 				case msg := <-c.ch:
+					if os.Getenv("OPENCODE_FAKE_MODE") == "drop-events" {
+						return
+					}
 					_, _ = w.Write([]byte(msg))
 					flusher.Flush()
 				case <-r.Context().Done():
@@ -1408,9 +1411,9 @@ func TestOpencodeHTTPAppServerProcessAndEdgeCases(t *testing.T) {
 	stalled := NewHTTPAppServerProcess(fakeBin, func(port int) []string {
 		return []string{"serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port)}
 	}, HTTPAppServerOptions{
-		Env:                  append(os.Environ(), "OPENCODE_FAKE_MODE=stall-health"),
-		StartupTimeout:       120 * time.Millisecond,
-		HealthRequestTimeout: 40 * time.Millisecond,
+		Env:                   append(os.Environ(), "OPENCODE_FAKE_MODE=stall-health"),
+		StartupTimeout:        120 * time.Millisecond,
+		HealthRequestTimeout:  40 * time.Millisecond,
 		TerminateProcessGroup: true,
 	})
 	_, err := stalled.BaseURL()
@@ -1543,4 +1546,22 @@ func TestCloseWhilePreparingServerCancelsTheLaunch(t *testing.T) {
 	}
 	require.False(t, p.IsRunning())
 	require.ErrorContains(t, p.Start(context.Background()), "was stopped")
+}
+
+func TestOpenCodeEventStreamDisconnectIsNotSessionLoss(t *testing.T) {
+	home := setupOpencodeTestEnv(t)
+	t.Setenv("OPENCODE_BIN", writeFakeOpencodeWrapper(t, filepath.Join(home, "fake-bin")))
+	t.Setenv("OPENCODE_AGENT_TRANSPORT", "app-server")
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	t.Setenv("OPENCODE_FAKE_MODE", "drop-events")
+	t.Setenv("OPENCODE_FAKE_MESSAGE_RESPONSE", "hang-after-events")
+	t.Setenv("OPENCODE_APP_SERVER_TURN_TIMEOUT_MS", "1500")
+	s := NewOpencodeStrategy(provider.StaticDataDirProvider{DataDir: home}, nil, nil)
+	defer s.Shutdown()
+	require.NoError(t, s.writeStoredSession("ses_existing"))
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	err := s.ExecutePromptStreaming(ctx, "hello", "openai/gpt-5.4", func(string) {}, nil, "", nil)
+	require.ErrorContains(t, err, "event stream ended")
+	require.Equal(t, "ses_existing", s.readStoredSession())
 }

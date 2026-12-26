@@ -699,16 +699,16 @@ type openCodeTokensPayload struct {
 }
 
 type openCodeMessage struct {
-	Structured    any              `json:"structured,omitempty"`
-	HasStructured bool             `json:"-"`
-	ID            string           `json:"id"`
-	SessionID     string           `json:"sessionID"`
-	ParentID      string           `json:"parentID,omitempty"`
-	Role          string           `json:"role"`
-	Cost          *float64         `json:"cost,omitempty"`
-	Tokens        json.RawMessage  `json:"tokens,omitempty"`
-	Error         any              `json:"error,omitempty"`
-	HasError      bool             `json:"-"`
+	Structured    any             `json:"structured,omitempty"`
+	HasStructured bool            `json:"-"`
+	ID            string          `json:"id"`
+	SessionID     string          `json:"sessionID"`
+	ParentID      string          `json:"parentID,omitempty"`
+	Role          string          `json:"role"`
+	Cost          *float64        `json:"cost,omitempty"`
+	Tokens        json.RawMessage `json:"tokens,omitempty"`
+	Error         any             `json:"error,omitempty"`
+	HasError      bool            `json:"-"`
 }
 
 func decodeOpenCodeMessage(raw json.RawMessage) (*openCodeMessage, bool) {
@@ -742,19 +742,19 @@ type openCodePartState struct {
 }
 
 type openCodePart struct {
-	ID        string          `json:"id"`
-	SessionID string          `json:"sessionID"`
-	MessageID string          `json:"messageID"`
-	Type      string          `json:"type"`
-	Reason    string          `json:"reason,omitempty"`
-	Cost      *float64        `json:"cost,omitempty"`
-	Text      string          `json:"text,omitempty"`
-	Tool      string          `json:"tool,omitempty"`
-	CallID    string          `json:"callID,omitempty"`
-	StateRaw  json.RawMessage `json:"state,omitempty"`
+	ID        string             `json:"id"`
+	SessionID string             `json:"sessionID"`
+	MessageID string             `json:"messageID"`
+	Type      string             `json:"type"`
+	Reason    string             `json:"reason,omitempty"`
+	Cost      *float64           `json:"cost,omitempty"`
+	Text      string             `json:"text,omitempty"`
+	Tool      string             `json:"tool,omitempty"`
+	CallID    string             `json:"callID,omitempty"`
+	StateRaw  json.RawMessage    `json:"state,omitempty"`
 	State     *openCodePartState `json:"-"`
-	Tokens    json.RawMessage `json:"tokens,omitempty"`
-	Raw       json.RawMessage `json:"-"`
+	Tokens    json.RawMessage    `json:"tokens,omitempty"`
+	Raw       json.RawMessage    `json:"-"`
 }
 
 func decodeOpenCodePart(raw json.RawMessage) (*openCodePart, bool) {
@@ -1033,14 +1033,14 @@ type OpencodeStrategy struct {
 	appServer                *OpencodeAppServer
 	stopAuthenticatedServers func()
 
-	mu                     sync.Mutex
-	currentConnection      provider.AuthConnection
-	activeAppServer        *HTTPAppServerProcess
-	activeAppServerState   *openCodeEventState
-	activeAppServerSessID  string
-	activeSSECancel        context.CancelFunc
-	activePromptCancel     context.CancelFunc
-	appServerAbortDone     chan struct{}
+	mu                    sync.Mutex
+	currentConnection     provider.AuthConnection
+	activeAppServer       *HTTPAppServerProcess
+	activeAppServerState  *openCodeEventState
+	activeAppServerSessID string
+	activeSSECancel       context.CancelFunc
+	activePromptCancel    context.CancelFunc
+	appServerAbortDone    chan struct{}
 }
 
 // NewOpencodeStrategy constructs a new OpencodeStrategy.
@@ -3029,16 +3029,17 @@ func (s *OpencodeStrategy) openAppServerEventStream(
 	go func() {
 		defer close(done)
 		defer func() { _ = resp.Body.Close() }()
-		if err := s.consumeAppServerEvents(streamCtx, resp.Body, state); err != nil {
-			if streamCtx.Err() == nil {
-				s.Log.Warn("OpenCode event stream ended unexpectedly: " + err.Error())
-			}
+		err := s.consumeAppServerEvents(streamCtx, resp.Body, state)
+		if streamCtx.Err() != nil {
+			return
 		}
-		// Without events nothing reports the end of a tool, so silence counts again.
-		state.mu.Lock()
-		clear(state.runningTools)
-		state.mu.Unlock()
-		state.signalProgress()
+		if err != nil {
+			s.Log.Warn("OpenCode event stream ended unexpectedly: " + err.Error())
+		}
+		// EOF before idle loses the only source of turn completion. Wake
+		// both the pending POST and the event waiter, even if a prompt or
+		// tool paused the silence timer. Transport loss is not a missing session.
+		state.rejectBoth(errors.New("OpenCode event stream ended before turn completion"))
 	}()
 
 	return &sseStreamHandle{
