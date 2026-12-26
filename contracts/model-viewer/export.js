@@ -221,9 +221,22 @@ function send(message) {
   if (apple) return apple.postMessage(message);
   return new Promise((resolve, reject) => {
     if (!port) { reject(Error('No export destination')); return; }
+    // Android replies carry no id. Leave a timed-out listener in place
+    // until its reply drains, so a retry cannot consume that acknowledgement.
+    if (port.onmessage) { reject(Error('Export reply pending')); return; }
     const timer = setTimeout(() => reject(Error('Export timed out')), 15000);
-    port.onmessage = event => { clearTimeout(timer); resolve(event.data); };
-    port.postMessage(message);
+    port.onmessage = event => {
+      clearTimeout(timer);
+      port.onmessage = null;
+      resolve(event.data);
+    };
+    try {
+      port.postMessage(message);
+    } catch (error) {
+      clearTimeout(timer);
+      port.onmessage = null;
+      reject(error);
+    }
   });
 }
 
@@ -252,6 +265,7 @@ export async function save(blob, native, signal) {
   for (let start = 0; start < blob.size; start += step) {
     signal.throwIfAborted();
     const chunk = new Uint8Array(await blob.slice(start, start + step).arrayBuffer());
+    signal.throwIfAborted();
     let binary = '';
     for (let i = 0; i < chunk.length; i += 8192) binary += String.fromCharCode(...chunk.subarray(i, i + 8192));
     if (await send(btoa(binary)) !== 'ok') throw Error('Export refused');
