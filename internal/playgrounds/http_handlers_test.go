@@ -40,6 +40,20 @@ func TestHTTPHandlersPlaygroundsAndAgentFiles(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
+	for endpoint, dir := range map[string]string{"playgrounds": pgDir, "agent-files": agentDir} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "page.html"), []byte("<p>preview</p>"), 0o600))
+		for dest, want := range map[string]string{"document": "attachment", "iframe": "inline"} {
+			req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/"+endpoint+"/file/raw?path=page.html", nil)
+			require.NoError(t, err)
+			req.Header.Set("Sec-Fetch-Dest", dest)
+			res, err := srv.Client().Do(req)
+			require.NoError(t, err)
+			require.NoError(t, res.Body.Close())
+			require.Equal(t, http.StatusOK, res.StatusCode)
+			require.Equal(t, want+`; filename="page.html"`, res.Header.Get("Content-Disposition"))
+		}
+	}
+
 	// 1. Raw file serving via zero-copy http.ServeContent with exact Content-Type & Content-Disposition.
 	for _, endpoint := range []string{"/api/playgrounds/file/raw?path=image.png", "/api/agent-files/file/raw?path=image.png"} {
 		resp, err := http.Get(srv.URL + endpoint)

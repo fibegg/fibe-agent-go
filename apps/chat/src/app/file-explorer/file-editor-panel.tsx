@@ -177,21 +177,32 @@ function FilePreviewRail({
   );
 }
 
-export function FileEditorPanel({
-  entry,
-  onClose,
-  inline = false,
-  apiBasePath,
-  rawApiBasePath,
-  onDirtyChange,
-}: {
+interface FileEditorPanelProps {
   entry: PlaygroundEntry;
   onClose: () => void;
   inline?: boolean;
   apiBasePath?: string;
   rawApiBasePath?: string;
   onDirtyChange?: (path: string, isDirty: boolean) => void;
-}) {
+}
+
+const PREVIEW_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups';
+
+export function FileEditorPanel(props: FileEditorPanelProps) {
+  // Scope pending reads, saves and editor callbacks to the opened file,
+  // even when the next file has the same name or its own in-flight save.
+  const key = JSON.stringify([props.apiBasePath, props.rawApiBasePath, props.entry.path]);
+  return <OpenedFile key={key} {...props} />;
+}
+
+function OpenedFile({
+  entry,
+  onClose,
+  inline = false,
+  apiBasePath,
+  rawApiBasePath,
+  onDirtyChange,
+}: FileEditorPanelProps) {
   const t = useT();
   const [originalContent, setOriginalContent] = useState<string | null>(null);
   const [liveContent, setLiveContent] = useState<string | null>(null);
@@ -269,7 +280,7 @@ export function FileEditorPanel({
     rawApiBasePath ?? API_PATHS.PLAYGROUNDS_FILE_RAW,
     {
       path: entry.path,
-      ...(authToken ? { token: authToken } : {}),
+      ...(authToken && !isHtmlFile ? { token: authToken } : {}),
       ...(rawFileRevision > 0 ? { v: String(rawFileRevision) } : {}),
     },
   );
@@ -552,8 +563,22 @@ export function FileEditorPanel({
   }, [entry.name, isImageFile, liveContent, rawFileUrl]);
 
   const handleOpenRaw = useCallback(() => {
-    window.open(rawFileUrl, '_blank', 'noopener,noreferrer');
-  }, [rawFileUrl]);
+    if (!isHtmlFile) {
+      window.open(rawFileUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (originalContent === null) return;
+    // Keep an external preview in the same isolated frame as the inline
+    // preview. Never navigate the new tab directly to an HTML file.
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', PREVIEW_SANDBOX);
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0';
+    frame.srcdoc = originalContent;
+    const url = URL.createObjectURL(new Blob([frame.outerHTML], { type: 'text/html' }));
+    window.open(url, '_blank', 'noopener,noreferrer');
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }, [isHtmlFile, originalContent, rawFileUrl]);
 
   const handleJumpToPreviewLine = useCallback((lineNumber: number) => {
     editorHandleRef.current?.scrollToLine(lineNumber);
@@ -875,6 +900,7 @@ export function FileEditorPanel({
                       <button
                         type="button"
                         role="menuitem"
+                        disabled={isHtmlFile && originalContent === null}
                         onClick={() => {
                           handleOpenRaw();
                           setOverflowMenuOpen(false);
@@ -1014,10 +1040,12 @@ export function FileEditorPanel({
               >
                 <iframe
                   key={rawFileUrl}
-                  src={rawFileUrl}
+                  src={authToken ? undefined : rawFileUrl}
+                  srcDoc={authToken ? originalContent ?? '' : undefined}
+                  referrerPolicy="no-referrer"
                   title={t('fileEditor.preview')}
                   className="h-full w-full border-0 bg-white"
-                  sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                  sandbox={PREVIEW_SANDBOX}
                 />
               </div>
             )}

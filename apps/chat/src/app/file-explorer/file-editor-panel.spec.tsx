@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, Mock } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { FileEditorPanel } from './file-editor-panel';
-import { apiRequest } from '../api-url';
+import { apiRequest, getAuthTokenForRequest } from '../api-url';
 
 const scrollToLineMock = vi.hoisted(() => vi.fn());
 const searchInFileMock = vi.hoisted(() =>
@@ -732,5 +732,53 @@ describe('FileEditorPanel', () => {
       .slice(1)
       .map(([, init]) => JSON.parse(init.body as string));
     expect(bodies.map((body) => body.version)).toEqual(['v1', 'v2']);
+  });
+
+  it('keeps authenticated HTML in a sandbox without an Agent token in its URL', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const auth = getAuthTokenForRequest as Mock;
+    auth.mockReturnValue('preview-token');
+    try {
+      (apiRequest as Mock).mockResolvedValueOnce({
+        ok: true, json: async () => ({ content: '<h1>Preview</h1>' }),
+      });
+      render(<FileEditorPanel entry={{ name: 'index.html', path: 'index.html', type: 'file' }} onClose={mockClose} />);
+      const preview = await waitFor(() => {
+        const iframe = document.querySelector('iframe');
+        expect(iframe?.getAttribute('srcdoc')).toBe('<h1>Preview</h1>');
+        return iframe!;
+      });
+      expect(preview.getAttribute('src')).toBeNull();
+      expect(preview.getAttribute('sandbox')).not.toContain('allow-same-origin');
+      fireEvent.click(screen.getByRole('button', { name: 'More editor actions' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /open/i }));
+      expect(open).toHaveBeenCalledWith('blob:mock', '_blank', 'noopener,noreferrer');
+    } finally {
+      auth.mockReturnValue('');
+      open.mockRestore();
+    }
+  });
+
+  it('keeps a late save from changing another file with the same basename', async () => {
+    let finish!: (value: unknown) => void;
+    (apiRequest as Mock)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ content: 'first', version: 'a1' }) })
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ content: 'next', version: 'b1' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ version: 'b2' }) });
+    const { rerender } = render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
+    const first = await screen.findByTestId('cm-mock');
+    fireEvent.input(first, { target: { value: 'edited' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    const next = { ...ENTRY, path: 'other/' + ENTRY.name };
+    rerender(<FileEditorPanel entry={next} onClose={mockClose} />);
+    const second = await screen.findByTestId('cm-mock');
+    fireEvent.input(second, { target: { value: 'next edit' } });
+    finish({ ok: true, json: async () => ({ version: 'a2' }) });
+    await waitFor(() => expect(screen.getByText('Unsaved')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledTimes(4));
+    const request = (apiRequest as Mock).mock.calls[3][1];
+    expect(JSON.parse(request.body)).toEqual({ path: next.path, content: 'next edit', version: 'b1' });
   });
 });

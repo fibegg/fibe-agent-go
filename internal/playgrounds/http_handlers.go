@@ -428,7 +428,13 @@ func (h *AgentFilesHandler) HandleUpload(w http.ResponseWriter, r *http.Request)
 
 func serveRawFile(w http.ResponseWriter, r *http.Request, relPath string, raw *RawFileResponse) {
 	w.Header().Set("Content-Type", raw.ContentType)
-	w.Header().Set("Content-Disposition", raw.ContentDisposition)
+	disposition := raw.ContentDisposition
+	// HTML previews are rendered in a sandboxed frame. A direct navigation
+	// must not turn a workspace document into an Agent-origin page.
+	if r.Header.Get("Sec-Fetch-Dest") == "document" && (raw.ContentType == "text/html" || raw.ContentType == "image/svg+xml") {
+		disposition = strings.Replace(disposition, "inline;", "attachment;", 1)
+	}
+	w.Header().Set("Content-Disposition", disposition)
 	if raw.CacheControl != "" {
 		w.Header().Set("Cache-Control", raw.CacheControl)
 	}
