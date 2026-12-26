@@ -82,6 +82,11 @@ func NewActivityStore(opts ActivityStoreOptions) *ActivityStore {
 			s.mu.Unlock()
 			return snap
 		},
+		OnWriteFailure: func(error) {
+			s.mu.Lock()
+			s.flushedSeq = 0
+			s.mu.Unlock()
+		},
 	})
 	if err := s.load(); err != nil {
 		s.corruptHistory = true
@@ -414,7 +419,7 @@ func (s *ActivityStore) FlushStrict(strict bool) error {
 	if dirty {
 		return s.writer.Flush(strict)
 	}
-	return s.writer.ScheduleCheckpoint(func() error { return nil })
+	return s.writer.Drain(strict)
 }
 
 // Quiesce flushes pending activity writes and suspends future scheduled writes until Resume or Retire.
@@ -435,7 +440,7 @@ func (s *ActivityStore) Quiesce() error {
 	if dirty {
 		return s.writer.Flush(false)
 	}
-	return s.writer.ScheduleCheckpoint(func() error { return nil })
+	return s.writer.Drain(false)
 }
 
 // Resume re-enables scheduled writes after a rolled-back retirement.

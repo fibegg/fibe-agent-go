@@ -60,6 +60,11 @@ func NewModelStore(opts ModelStoreOptions) *ModelStore {
 			s.mu.Unlock()
 			return modelFilePayload{Model: val}
 		},
+		OnWriteFailure: func(error) {
+			s.mu.Lock()
+			s.flushedSeq = 0
+			s.mu.Unlock()
+		},
 	})
 	return s
 }
@@ -156,7 +161,7 @@ func (s *ModelStore) Flush() error {
 	if dirty {
 		return s.writer.Flush(false)
 	}
-	return s.writer.ScheduleCheckpoint(func() error { return nil })
+	return s.writer.Drain(false)
 }
 
 // Close flushes pending model writes and stops the background writer goroutine.

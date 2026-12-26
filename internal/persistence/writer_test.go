@@ -93,3 +93,46 @@ func TestSequentialJSONWriterForgetsFailureAfterSuccessfulWrite(t *testing.T) {
 	require.NoError(t, w.Flush(true))
 	assert.FileExists(t, target)
 }
+
+func TestDrainPreservesPendingSnapshot(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "state.json")
+	w := NewSequentialJSONWriter(Options{FilePath: target, Debounce: time.Hour, GetSnapshot: func() any { return 42 }})
+	defer w.Close()
+	w.Schedule()
+	require.NoError(t, w.Drain(true))
+	w.mu.Lock()
+	hasTimer := w.timer != nil
+	w.mu.Unlock()
+	require.True(t, hasTimer, "a drain must not cancel a newer pending edit")
+	require.NoFileExists(t, target)
+	require.NoError(t, w.Flush(true))
+	raw, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "42", string(raw))
+}
+
+func TestWriterBurstCannotBlockConsumerBehindProducer(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	w := NewSequentialJSONWriter(Options{FilePath: filepath.Join(t.TempDir(), "state.json"), GetSnapshot: func() any {
+		once.Do(func() { close(entered); <-release })
+		return 17
+	}})
+	w.Schedule()
+	<-entered
+	done := make(chan error, 1)
+	go func() {
+		for range 1024 {
+			w.Schedule()
+		}
+		done <- w.Flush(true)
+	}()
+	close(release)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(4 * time.Second):
+		t.Fatal("pending snapshots blocked the consumer")
+	}
+	w.Close()
+}

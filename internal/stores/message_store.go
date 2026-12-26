@@ -1611,7 +1611,7 @@ func (s *MessageStore) Flush(strict bool) error {
 	if dirty {
 		return s.writer.Flush(strict)
 	}
-	return s.writer.ScheduleCheckpoint(func() error { return nil })
+	return s.writer.Drain(strict)
 }
 
 // FlushRequestAdmission durably checkpoints an admitted identified request under generation.
@@ -2249,7 +2249,7 @@ func (s *MessageStore) Quiesce() error {
 	if dirty {
 		return s.writer.Flush(false)
 	}
-	return s.writer.ScheduleCheckpoint(func() error { return nil })
+	return s.writer.Drain(false)
 }
 
 // Resume re-enables scheduled writes after a rolled-back retirement.

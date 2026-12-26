@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fibegg/fibe-agent-go/internal/crypto"
@@ -33,12 +34,17 @@ type SequentialJSONWriter struct {
 	opts Options
 	log  *logger.Logger
 
-	mu         sync.Mutex
-	timer      *time.Timer
-	suspended  bool
-	retired    bool
-	writeError error
-	closed     bool
+	mu        sync.Mutex
+	timer     *time.Timer
+	suspended bool
+	closed    bool
+
+	// Producers hold mu while enqueueing. The consumer must never need it,
+	// including when the bounded FIFO is full and a producer is waiting.
+	retired      atomic.Bool
+	pendingWrite atomic.Bool
+	resultMu     sync.Mutex
+	writeError   error
 
 	queue chan queueTask
 	wg    sync.WaitGroup
@@ -69,7 +75,7 @@ func (w *SequentialJSONWriter) loop() {
 func (w *SequentialJSONWriter) Schedule() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.retired || w.suspended || w.closed {
+	if w.retired.Load() || w.suspended || w.closed {
 		return
 	}
 	if w.opts.Debounce <= 0 {
@@ -79,30 +85,41 @@ func (w *SequentialJSONWriter) Schedule() {
 	if w.timer != nil {
 		w.timer.Stop()
 	}
-	w.timer = time.AfterFunc(w.opts.Debounce, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(w.opts.Debounce, func() {
 		w.mu.Lock()
+		if w.timer != timer {
+			w.mu.Unlock()
+			return
+		}
 		w.timer = nil
-		if !w.retired && !w.suspended && !w.closed {
+		if !w.retired.Load() && !w.suspended && !w.closed {
 			w.enqueueWriteLocked(nil)
 		}
 		w.mu.Unlock()
 	})
+	w.timer = timer
 }
 
 func (w *SequentialJSONWriter) enqueueWriteLocked(done chan error) {
-	w.queue <- queueTask{
-		fn:   w.performWrite,
-		done: done,
+	if done == nil {
+		// One pending snapshot covers all changes up to the moment it starts.
+		if w.pendingWrite.Swap(true) {
+			return
+		}
+		w.queue <- queueTask{fn: func() error {
+			w.pendingWrite.Store(false)
+			return w.performWrite()
+		}}
+		return
 	}
+	w.queue <- queueTask{fn: w.performWrite, done: done}
 }
 
 func (w *SequentialJSONWriter) performWrite() error {
-	w.mu.Lock()
-	if w.retired {
-		w.mu.Unlock()
+	if w.retired.Load() {
 		return nil
 	}
-	w.mu.Unlock()
 
 	snap := w.opts.GetSnapshot()
 	data, err := json.MarshalIndent(snap, "", "  ")
@@ -124,20 +141,47 @@ func (w *SequentialJSONWriter) performWrite() error {
 		return err
 	}
 	// The file now holds everything, so an earlier failure no longer matters.
-	w.mu.Lock()
+	w.resultMu.Lock()
 	w.writeError = nil
-	w.mu.Unlock()
+	w.resultMu.Unlock()
 	return nil
 }
 
 func (w *SequentialJSONWriter) recordError(err error) {
-	w.mu.Lock()
+	w.resultMu.Lock()
 	w.writeError = err
-	w.mu.Unlock()
+	w.resultMu.Unlock()
 	if w.opts.OnWriteFailure != nil {
 		w.opts.OnWriteFailure(err)
 	}
 	w.log.Error(fmt.Sprintf("Failed writing %s: %v", w.opts.FilePath, err))
+}
+
+func (w *SequentialJSONWriter) lastWriteError() error {
+	w.resultMu.Lock()
+	defer w.resultMu.Unlock()
+	return w.writeError
+}
+
+// Drain waits for already queued work without cancelling a pending debounce.
+// Unlike a checkpoint, it does not persist the state of a newer edit.
+func (w *SequentialJSONWriter) Drain(strict bool) error {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		if strict {
+			return w.lastWriteError()
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	w.queue <- queueTask{fn: w.lastWriteError, done: done}
+	w.mu.Unlock()
+	err := <-done
+	if strict {
+		return err
+	}
+	return nil
 }
 
 // ScheduleCheckpoint runs fn sequentially on the same FIFO queue as writes,
@@ -171,7 +215,7 @@ func (w *SequentialJSONWriter) Flush(strict bool) error {
 		w.timer = nil
 	}
 	if w.closed {
-		err := w.writeError
+		err := w.lastWriteError()
 		w.mu.Unlock()
 		if strict && err != nil {
 			return err
@@ -179,9 +223,9 @@ func (w *SequentialJSONWriter) Flush(strict bool) error {
 		return nil
 	}
 	done := make(chan error, 1)
-	if !w.retired && !w.suspended {
+	if !w.retired.Load() && !w.suspended {
 		w.enqueueWriteLocked(done)
-	} else if hasTimer && !w.retired {
+	} else if hasTimer && !w.retired.Load() {
 		w.enqueueWriteLocked(done)
 	} else {
 		// Barrier no-op to drain in-flight tasks
@@ -197,10 +241,7 @@ func (w *SequentialJSONWriter) Flush(strict bool) error {
 		if err != nil {
 			return err
 		}
-		w.mu.Lock()
-		wErr := w.writeError
-		w.mu.Unlock()
-		return wErr
+		return w.lastWriteError()
 	}
 	return nil
 }
@@ -214,7 +255,7 @@ func (w *SequentialJSONWriter) Quiesce() error {
 	}
 	w.suspended = true
 	done := make(chan error, 1)
-	if !w.retired && !w.closed {
+	if !w.retired.Load() && !w.closed {
 		w.enqueueWriteLocked(done)
 	} else {
 		done <- nil
@@ -233,7 +274,7 @@ func (w *SequentialJSONWriter) Resume() {
 // Retire permanently fences this writer against any further writes.
 func (w *SequentialJSONWriter) Retire() {
 	w.mu.Lock()
-	w.retired = true
+	w.retired.Store(true)
 	w.suspended = true
 	if w.timer != nil {
 		w.timer.Stop()

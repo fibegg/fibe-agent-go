@@ -396,3 +396,22 @@ func TestFileStatIdentityAndSameDirectory(t *testing.T) {
 	require.False(t, SameDirectory(dirA, dirB))
 	require.False(t, SameDirectory(dirA, filepath.Join(dir, "missing")))
 }
+
+func TestModeFlushRetriesFailedWriteAndRejectsLateSet(t *testing.T) {
+	opts := AgentModeStoreOptions{DataDir: t.TempDir()}
+	s := NewAgentModeStore(opts)
+	defer s.Close()
+	require.NoError(t, os.Mkdir(s.Path(), 0700))
+	value, ok := s.Set("build")
+	require.True(t, ok)
+	require.Error(t, s.Flush())
+	require.NoError(t, os.Remove(s.Path()))
+	require.NoError(t, s.Flush())
+	readback := NewAgentModeStore(opts)
+	defer readback.Close()
+	require.Equal(t, value, readback.Get())
+	require.NoError(t, s.Close())
+	_, ok = s.Set("Overseeing...")
+	require.False(t, ok)
+	require.Equal(t, value, s.Get())
+}

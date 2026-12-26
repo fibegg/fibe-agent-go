@@ -58,6 +58,11 @@ func NewAgentModeStore(opts AgentModeStoreOptions) *AgentModeStore {
 			s.mu.Unlock()
 			return modeFilePayload{Mode: val}
 		},
+		OnWriteFailure: func(error) {
+			s.mu.Lock()
+			s.flushedSeq = 0
+			s.mu.Unlock()
+		},
 	})
 	return s
 }
@@ -117,12 +122,12 @@ func (s *AgentModeStore) Set(raw string) (string, bool) {
 	defer s.schedMu.Unlock()
 
 	s.mu.Lock()
-	s.cached = resolved
-	s.hasCached = true
 	if s.closed {
 		s.mu.Unlock()
-		return resolved, true
+		return "", false
 	}
+	s.cached = resolved
+	s.hasCached = true
 	s.writeSeq++
 	s.mu.Unlock()
 
@@ -140,16 +145,15 @@ func (s *AgentModeStore) Flush() error {
 		return nil
 	}
 	if dirty {
-		return s.writer.Flush(false)
+		return s.writer.Flush(true)
 	}
-	return s.writer.ScheduleCheckpoint(func() error { return nil })
+	return s.writer.Drain(true)
 }
 
 // Close flushes pending mode writes and stops the background writer goroutine.
 func (s *AgentModeStore) Close() error {
-	_ = s.Flush()
-
 	s.schedMu.Lock()
+	err := s.Flush()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -162,5 +166,5 @@ func (s *AgentModeStore) Close() error {
 	s.schedMu.Unlock()
 
 	s.writer.Close()
-	return nil
+	return err
 }

@@ -63,6 +63,11 @@ func NewEffortStore(opts EffortStoreOptions) *EffortStore {
 			}
 			return effortFilePayload{Effort: val}
 		},
+		OnWriteFailure: func(error) {
+			s.mu.Lock()
+			s.flushedSeq = 0
+			s.mu.Unlock()
+		},
 	})
 	return s
 }
@@ -164,7 +169,7 @@ func (s *EffortStore) Flush() error {
 	if dirty {
 		return s.writer.Flush(false)
 	}
-	return s.writer.ScheduleCheckpoint(func() error { return nil })
+	return s.writer.Drain(false)
 }
 
 // Close flushes pending effort writes and stops the background writer goroutine.
