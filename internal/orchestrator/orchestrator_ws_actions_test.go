@@ -1321,3 +1321,57 @@ func TestWebSocketRejectsStaleUploadsBeforeQueueOrSteer(t *testing.T) {
 	require.Empty(t, h.strat.getSteerCalls())
 	require.Empty(t, h.strat.getExecuteCalls())
 }
+
+func TestProviderActionsRetainTransportUntilNativeCallReturns(t *testing.T) {
+	for _, action := range []string{"compact", "fork"} {
+		for _, fail := range []bool{false, true} {
+			name := action
+			if fail {
+				name += " failure"
+			}
+			t.Run(name, func(t *testing.T) {
+				var active, started, released int
+				call := func(ctx context.Context, model string) error {
+					assert.Equal(t, 1, active, "native action lost its transport")
+					assert.Zero(t, released)
+					if fail {
+						return context.Canceled
+					}
+					return nil
+				}
+				h := newTestHarness(t, func(s *fakeStrategy) {
+					s.compactFn = call
+					s.forkFn = func(ctx context.Context, model string) (string, error) {
+						return "new-native-id", call(ctx, model)
+					}
+				})
+				h.orch.holdProviderTurn = func() func() {
+					started++
+					active++
+					return func() { active--; released++ }
+				}
+				meta, err := h.convMgr.Create("Provider action")
+				require.NoError(t, err)
+				run := func() error {
+					if action == "compact" {
+						return h.orch.CompactConversation(t.Context(), meta.ID)
+					}
+					_, err := h.orch.ForkConversation(t.Context(), meta.ID)
+					return err
+				}
+				require.ErrorIs(t, run(), ErrSessionActionUnavailable)
+				require.Zero(t, started)
+				h.convMgr.Get(meta.ID).MessageStore.AddSimple("user", "first")
+				if fail {
+					require.ErrorIs(t, run(), ErrProviderSessionActionFailed)
+				} else {
+					require.NoError(t, run())
+				}
+				assert.Equal(t, 1, started)
+				assert.Equal(t, 1, released)
+				assert.Zero(t, active)
+				assert.False(t, h.orch.sessions.HasSessionAction(meta.ID))
+			})
+		}
+	}
+}

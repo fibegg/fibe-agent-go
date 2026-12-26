@@ -856,6 +856,15 @@ func (o *Orchestrator) GetSessionActions(conversationID string) (SessionActions,
 	return SessionActions{Fork: forkOK, Compact: compactOK}, nil
 }
 
+// Provider children inherit the proxy address. Turning capture off stops
+// recording immediately, but the transport must live until the call returns.
+func (o *Orchestrator) retainProviderTransport() func() {
+	if o.holdProviderTurn == nil {
+		return func() {}
+	}
+	return o.holdProviderTurn()
+}
+
 // ForkConversation forks a provider session and clones history, activities, and referenced uploads
 // (stripping apiRequest/replyRequestId delivery attribution) into a new conversation.
 func (o *Orchestrator) ForkConversation(ctx context.Context, conversationID string) (types.ConversationMeta, error) {
@@ -905,6 +914,8 @@ func (o *Orchestrator) ForkConversation(ctx context.Context, conversationID stri
 	if err != nil || strat == nil {
 		return cleanupFailed()
 	}
+	release := o.retainProviderTransport()
+	defer release()
 	model := o.EffectiveModel()
 	nativeID, err := strat.ForkSession(ctx, model)
 	if err != nil || nativeID == "" {
@@ -1000,6 +1011,8 @@ func (o *Orchestrator) CompactConversation(ctx context.Context, conversationID s
 	if err != nil || strat == nil {
 		return ErrProviderSessionActionFailed
 	}
+	release := o.retainProviderTransport()
+	defer release()
 	if err := strat.CompactSession(ctx, o.EffectiveModel()); err != nil {
 		return ErrProviderSessionActionFailed
 	}
@@ -3140,10 +3153,8 @@ func (o *Orchestrator) runAgentResponse(
 	run *activeRun,
 	alreadyMarkedRunning bool,
 ) error {
-	if o.holdProviderTurn != nil {
-		release := o.holdProviderTurn()
-		defer release()
-	}
+	release := o.retainProviderTransport()
+	defer release()
 	if turnCtx == nil {
 		turnCtx = context.Background()
 	}
