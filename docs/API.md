@@ -153,6 +153,11 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 
 Send endpoints return `400` for empty text, `403` when provider authentication is required, `404` for an unknown conversation, and `409` when the busy policy rejects the request. A `202` response includes `{ accepted, messageId }` and may include `conversationId` and `resolvedPolicy`.
 
+New turns require every referenced upload to exist in the conversation, even
+when the turn includes text. An unavailable file rejects the entire turn before
+it can enter history or the queue. Restoring a file after a permanent rejection
+requires a new request ID. Replaying a completed turn still returns its receipt.
+
 ## File checkpoints
 
 Runtime config and Git diff advertise `fileCheckpoints: true` on supporting Agents. In Chat,

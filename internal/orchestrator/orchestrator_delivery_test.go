@@ -1449,3 +1449,65 @@ func TestModelAttributionFollowsProviderInvocationAcrossSharedSelectionChanges(t
 		waitForCondition(t, 5*time.Second, "turn settled", func() bool { return !h.orch.IsProcessing() })
 	}
 }
+
+func TestDeliveryValidatesEveryUploadBeforeRecordingOrStarting(t *testing.T) {
+	for _, media := range []string{"document", "image"} {
+		for _, text := range []string{"", "review both"} {
+			t.Run(media+"/"+text, func(t *testing.T) {
+				h := newTestHarness(t)
+				id := conversation.InboxConversationID
+				scope := h.orch.ResolveDeliveryScope(id, true)
+				require.True(t, scope.Accepted)
+				bundle := h.convMgr.Get(id)
+				one, err := h.uploadsSvc.SaveFileFromBuffer([]byte("one"), "text/plain", id, "one.txt")
+				require.NoError(t, err)
+				two, err := h.uploadsSvc.SaveFileFromBuffer([]byte("two"), "text/plain", id, "two.txt")
+				require.NoError(t, err)
+				req := SendMessageRequest{Text: text, ConversationID: id, RequestID: uuid.NewString(), StoreGeneration: scope.StoreGeneration, AttachmentFilenames: []string{one, two}}
+				if media == "image" {
+					one, err = h.uploadsSvc.SaveImage("data:image/png;base64,b25l", id)
+					require.NoError(t, err)
+					req.Images = []string{one}
+					req.AttachmentFilenames = []string{two}
+				}
+				source := h.uploadsSvc.GetPath(one, id)
+				require.NotEmpty(t, source)
+				require.NoError(t, os.Remove(source))
+				send := func() APISendResult {
+					r, err := h.orch.SendMessageFromAPI(context.Background(), req)
+					require.NoError(t, err)
+					return r
+				}
+				result := send()
+				require.False(t, result.Accepted)
+				require.Equal(t, "Uploaded file not found", result.Error)
+				_, exists := bundle.MessageStore.GetByID(req.RequestID)
+				require.False(t, exists)
+				require.Empty(t, h.strat.getExecuteCalls())
+				require.NoError(t, os.WriteFile(source, []byte("one"), 0600))
+				retry := send()
+				require.False(t, retry.Accepted)
+				require.Equal(t, result.Error, retry.Error)
+				require.Empty(t, h.strat.getExecuteCalls())
+
+				req.RequestID = uuid.NewString()
+				require.True(t, send().Accepted)
+				waitForCondition(t, 5*time.Second, "both uploads reach provider", func() bool {
+					state, ok := bundle.MessageStore.GetCommittedRequestState(req.RequestID, scope.StoreGeneration)
+					return ok && state.ExecutionState == "completed" && !h.orch.IsProcessing()
+				})
+				saved, exists := bundle.MessageStore.GetByID(req.RequestID)
+				require.True(t, exists)
+				require.Equal(t, req.AttachmentFilenames, saved.AttachmentFilenames)
+				require.Equal(t, req.Images, saved.ImageURLs)
+				calls := h.strat.getExecuteCalls()
+				require.Len(t, calls, 1)
+				require.Contains(t, calls[0].Prompt, one)
+				require.Contains(t, calls[0].Prompt, two)
+				require.NoError(t, os.Remove(source))
+				require.True(t, send().Accepted, "accepted receipts survive later file removal")
+				require.Len(t, h.strat.getExecuteCalls(), 1)
+			})
+		}
+	}
+}

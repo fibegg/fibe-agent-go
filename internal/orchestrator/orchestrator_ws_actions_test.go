@@ -1289,3 +1289,35 @@ func TestSessionActionsRejectDurableWorkBeforeALiveReservationExists(t *testing.
 		})
 	}
 }
+
+func TestWebSocketRejectsStaleUploadsBeforeQueueOrSteer(t *testing.T) {
+	h := newTestHarness(t)
+	id := conversation.InboxConversationID
+	sess, err := h.orch.SessionRegistry().Create(id, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(32)
+	defer sub.Unsubscribe()
+	valid, err := h.uploadsSvc.SaveFileFromBuffer([]byte("ok"), "text/plain", id, "valid.txt")
+	require.NoError(t, err)
+	sess.SetProcessing(true, nil)
+	defer sess.SetProcessing(false, nil)
+	for _, msg := range []WSClientMessage{
+		{Action: types.WSActionSendChatMessage, Text: "review", AttachmentFilenames: []string{valid, "missing.pdf"}},
+		{Action: types.WSActionQueueMessage, Text: "review", Images: []string{"missing.png"}},
+		{Action: types.WSActionSteerMessage, Text: "review", AudioFilename: "missing.wav"},
+	} {
+		require.NoError(t, h.orch.HandleClientMessage(sess, msg))
+		require.Empty(t, sess.QueuedTurnsSnapshot())
+		if msg.Action == types.WSActionSendChatMessage {
+			event, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+			require.Equal(t, "Uploaded file not found", event.Data["message"])
+		} else {
+			event, _ := waitForEvent(t, sub, types.WSEventControlResult, 2*time.Second)
+			require.Equal(t, false, event.Data["accepted"])
+			require.Equal(t, "Uploaded file not found", event.Data["reason"])
+		}
+	}
+	require.Empty(t, h.strat.getSteerCalls())
+	require.Empty(t, h.strat.getExecuteCalls())
+}

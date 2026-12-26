@@ -1888,6 +1888,30 @@ func (o *Orchestrator) SendMessageFromAPI(ctx context.Context, req SendMessageRe
 	return finalRes, nil
 }
 
+const missingUpload = "Uploaded file not found"
+
+// A turn with text is still a request to process every named upload. Check
+// new admissions before recording a user message or choosing a busy route.
+func (o *Orchestrator) uploadsReady(id string, images, files []string, audioFile string) bool {
+	if len(images) == 0 && len(files) == 0 && audioFile == "" {
+		return true
+	}
+	if o.uploads == nil {
+		return false
+	}
+	for _, image := range images {
+		if !uploads.IsImageDataURL(image) && o.uploads.GetPath(image, id) == "" {
+			return false
+		}
+	}
+	for _, file := range files {
+		if o.uploads.GetPath(file, id) == "" {
+			return false
+		}
+	}
+	return audioFile == "" || o.uploads.GetPath(audioFile, id) != ""
+}
+
 func (o *Orchestrator) sendApiMessage(
 	ctx context.Context,
 	text string,
@@ -1902,23 +1926,13 @@ func (o *Orchestrator) sendApiMessage(
 	if trimmedText == "" && len(images) == 0 && len(attachmentFilenames) == 0 {
 		return APISendResult{Accepted: false, Error: "text is required and must be non-empty"}, nil
 	}
-	if trimmedText == "" && (len(images) > 0 || len(attachmentFilenames) > 0) {
+	if len(images) > 0 || len(attachmentFilenames) > 0 {
 		scope := o.ResolveDeliveryScope(conversationID, false)
 		if !scope.Accepted {
 			return APISendResult{Accepted: false, Error: scope.Error}, nil
 		}
-		if o.uploads == nil {
-			return APISendResult{Accepted: false, Error: "Uploaded file not found"}, nil
-		}
-		for _, img := range images {
-			if !uploads.IsImageDataURL(img) && o.uploads.GetPath(img, scope.ConversationID) == "" {
-				return APISendResult{Accepted: false, Error: "Uploaded file not found"}, nil
-			}
-		}
-		for _, fn := range attachmentFilenames {
-			if o.uploads.GetPath(fn, scope.ConversationID) == "" {
-				return APISendResult{Accepted: false, Error: "Uploaded file not found"}, nil
-			}
+		if !o.uploadsReady(scope.ConversationID, images, attachmentFilenames, "") {
+			return APISendResult{Accepted: false, Error: missingUpload}, nil
 		}
 	}
 
@@ -2500,6 +2514,10 @@ type busyPayload struct {
 }
 
 func (o *Orchestrator) handleWSSendChatMessage(ctx context.Context, sess *SessionContext, msg WSClientMessage) error {
+	if !o.uploadsReady(sess.ConversationID(), msg.Images, msg.AttachmentFilenames, msg.AudioFilename) {
+		sess.Send(types.WSEventError, map[string]any{"message": missingUpload})
+		return nil
+	}
 	o.reserveMu.Lock()
 	processing := o.sessions.ReservedForConversation(sess.ConversationID())
 	if processing != nil {
@@ -2639,6 +2657,10 @@ func (o *Orchestrator) handleControlMessage(
 	requesterCtx *SessionContext,
 	payload busyPayload,
 ) error {
+	if !o.uploadsReady(requesterCtx.ConversationID(), payload.images, payload.attachmentFilenames, payload.audioFilename) {
+		o.emitControlResult(requesterCtx, AgentControlResult{Action: action, ConversationID: requesterCtx.ConversationID(), Error: missingUpload, Reason: missingUpload})
+		return nil
+	}
 	o.reserveMu.Lock()
 	target, failRes := o.resolveControlTarget(requesterCtx.ConversationID(), action)
 	// The browser may have queued its message just as the reply finished.
