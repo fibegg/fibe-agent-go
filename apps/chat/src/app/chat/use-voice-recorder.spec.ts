@@ -38,6 +38,66 @@ describe('useVoiceRecorder', () => {
     vi.unstubAllGlobals();
   });
 
+  it('owns just one pending or active stream and releases it on unmount', async () => {
+    const stream = new MockMediaStream();
+    const stopTrack = stream.getTracks()[0].stop;
+    const stopSpeech = vi.fn();
+    vi.stubGlobal('SpeechRecognition', class {
+      start = vi.fn();
+      stop = stopSpeech;
+    });
+    const acquire = vi.fn().mockResolvedValue(stream);
+    navigator.mediaDevices.getUserMedia = acquire;
+    const { result, unmount } = renderHook(() => useVoiceRecorder());
+    await act(async () => {
+      await Promise.all([result.current.startRecording(), result.current.startRecording()]);
+      await result.current.startRecording();
+    });
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(stopSpeech).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['stop', 'unmount'])('releases a microphone granted after %s', async (action) => {
+    const stream = new MockMediaStream();
+    let grant!: (stream: MockMediaStream) => void;
+    navigator.mediaDevices.getUserMedia = vi.fn().mockReturnValue(
+      new Promise<MockMediaStream>((resolve) => { grant = resolve; }),
+    );
+    const { result, unmount } = renderHook(() => useVoiceRecorder());
+    await act(async () => {
+      const pending = result.current.startRecording();
+      if (action === 'stop') await result.current.stopRecording();
+      else unmount();
+      grant(stream);
+      await pending;
+    });
+    expect(stream.getTracks()[0].stop).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(result.current.isRecording).toBe(false);
+  });
+
+  it('can restart if the input device stops unexpectedly', async () => {
+    let recorder!: MockMediaRecorder;
+    vi.stubGlobal('MediaRecorder', class extends MockMediaRecorder {
+      constructor() {
+        super();
+        recorder = this;
+      }
+    });
+    const { result, unmount } = renderHook(() => useVoiceRecorder());
+    await act(async () => { await result.current.startRecording(); });
+    await act(async () => { recorder.stop(); });
+    expect(result.current.isRecording).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => { await result.current.startRecording(); });
+    expect(result.current.isRecording).toBe(true);
+    unmount();
+  });
+
   it('initializes with correct defaults', () => {
     const { result } = renderHook(() => useVoiceRecorder());
     expect(result.current.isRecording).toBe(false);

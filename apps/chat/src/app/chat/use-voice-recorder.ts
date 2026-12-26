@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 declare global {
   interface Window {
@@ -72,6 +72,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   const [liveText, setLiveText] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const recordingRef = useRef<symbol | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -90,7 +91,44 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
     typeof MediaRecorder !== 'undefined' &&
     !isIOS;
 
+  const releaseInput = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (recognition) {
+      recognition.onresult = null;
+      try {
+        recognition.stop();
+      } catch {
+        // Recognition may have already stopped.
+      }
+    }
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+  }, []);
+
+  const discardRecording = useCallback(() => {
+    recordingRef.current = null;
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    releaseInput();
+    if (recorder) {
+      recorder.ondataavailable = null;
+      if (recorder.state !== 'inactive') recorder.stop();
+    }
+  }, [releaseInput]);
+
+  useEffect(() => discardRecording, [discardRecording]);
+
   const startRecording = useCallback(async () => {
+    // Reserve ownership before asking for permission. A late grant belongs
+    // to the original request, even if a new recording has since started.
+    if (recordingRef.current) return;
+    const recording = Symbol();
+    recordingRef.current = recording;
     setError(null);
     setRecordingTimeSec(0);
     setLiveText('');
@@ -98,6 +136,10 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (recordingRef.current !== recording) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const mimeType = getSupportedMimeType();
@@ -110,6 +152,14 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
 
+      // Input devices may stop independently of a user-initiated stop.
+      mediaRecorder.onstop = () => {
+        if (recordingRef.current !== recording) return;
+        discardRecording();
+        setIsRecording(false);
+        setRecordingTimeSec(0);
+        setLiveText('');
+      };
       mediaRecorder.start(100);
 
       const SpeechRecognitionCtor = getSpeechRecognitionCtor();
@@ -133,8 +183,8 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
           const currentFinal = transcriptRef.current.filter(Boolean).join(' ');
           setLiveText((currentFinal + ' ' + interim).trim());
         };
-        recognition.start();
         recognitionRef.current = recognition;
+        recognition.start();
       }
 
       const RECORDING_TICK_MS = 1000;
@@ -144,36 +194,19 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
 
       setIsRecording(true);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setError(message);
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
+      if (recordingRef.current !== recording) return;
+      discardRecording();
+      setError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [discardRecording]);
 
   const stopRecording = useCallback((): Promise<VoiceRecorderResult | null> => {
     return new Promise((resolve) => {
       const mediaRecorder = mediaRecorderRef.current;
-      const stream = streamRef.current;
-
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          /* ignore */
-        }
-        recognitionRef.current = null;
-      }
-
-      stream?.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
+      releaseInput();
 
       if (!mediaRecorder || mediaRecorder.state === 'inactive') {
+        if (!mediaRecorder) recordingRef.current = null;
         setIsRecording(false);
         setRecordingTimeSec(0);
         resolve(null);
@@ -181,6 +214,11 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       }
 
       mediaRecorder.onstop = () => {
+        if (mediaRecorderRef.current !== mediaRecorder) {
+          resolve(null);
+          return;
+        }
+        recordingRef.current = null;
         mediaRecorderRef.current = null;
         setIsRecording(false);
         setRecordingTimeSec(0);
@@ -197,7 +235,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
 
       mediaRecorder.stop();
     });
-  }, []);
+  }, [releaseInput]);
 
   return {
     isRecording,
