@@ -112,64 +112,64 @@ export function TerminalPanel({
     termRef.current = term;
     fitAddonRef.current = fitAddon;
 
-    const fitFrame = requestAnimationFrame(() => {
-      try {
-        fitAddon.fit();
-      } catch {
-        /* ignore */
-      }
-    });
-
     const ws = new WebSocket(buildTerminalWsUrl());
     wsRef.current = ws;
     ws.binaryType = 'arraybuffer';
 
-    ws.onopen = () => {
-      ws.send(
-        JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
-      );
+    let disposed = false;
+    let lastSize = '';
+    const sendSize = () => {
+      if (disposed || ws.readyState !== WebSocket.OPEN) return;
+      const frame = JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows });
+      if (frame !== lastSize) {
+        ws.send(frame);
+        lastSize = frame;
+      }
     };
+    const fit = () => {
+      if (disposed) return;
+      try {
+        fitAddon.fit();
+        if (lastSize) sendSize();
+      } catch {
+        // The container may still be hidden or detached.
+      }
+    };
+    const fitFrame = requestAnimationFrame(fit);
+    ws.onopen = sendSize;
 
     ws.onmessage = ({ data }) => {
+      if (disposed) return;
       term.write(
         typeof data === 'string' ? data : new Uint8Array(data as ArrayBuffer),
       );
     };
 
     ws.onclose = () => {
+      if (disposed) return;
       setClosed(true);
       term.write('\r\n\x1b[90m[Terminal session closed]\x1b[0m\r\n');
     };
 
     ws.onerror = () => {
+      if (disposed) return;
       term.write(
         '\r\n\x1b[31m[WebSocket error: could not connect to terminal]\x1b[0m\r\n',
       );
     };
 
     const onDataDisposable = term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      if (disposed || ws.readyState !== WebSocket.OPEN) return;
+      // Preserve text input for ordinary keystrokes. A literal JSON paste
+      // must stay stdin even if its bytes match a resize control message.
+      ws.send(data.startsWith('{') ? new TextEncoder().encode(data) : data);
     });
 
     let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
     const doResize = () => {
+      if (disposed) return;
       if (resizeTimeout) clearTimeout(resizeTimeout);
-      resizeTimeout = setTimeout(() => {
-        try {
-          fitAddon.fit();
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: 'resize',
-                cols: term.cols,
-                rows: term.rows,
-              }),
-            );
-          }
-        } catch {
-          /* ignore */
-        }
-      }, 50);
+      resizeTimeout = setTimeout(fit, 50);
     };
     const ro =
       typeof ResizeObserver === 'undefined'
@@ -186,6 +186,7 @@ export function TerminalPanel({
     if (vv) vv.addEventListener('resize', doResize);
 
     return () => {
+      disposed = true;
       unsubscribeTheme();
       if (resizeTimeout) clearTimeout(resizeTimeout);
       ro?.disconnect();

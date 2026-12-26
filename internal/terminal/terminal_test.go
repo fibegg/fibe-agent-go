@@ -222,6 +222,12 @@ func TestTerminalWebSocketAuthIOResizeAndExit(t *testing.T) {
 
 	// Send resize frame (must NOT be written to shell stdin).
 	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":100,"rows":30}`)))
+	// The same bytes sent as binary are literal user input. Read into a
+	// variable so a pasted object is never interpreted as a shell command.
+	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte("IFS= read -r pasted; printf 'RECEIVED=%s\\n' \"$pasted\"\n")))
+	literal := `{"type":"resize","cols":1,"rows":501}`
+	require.NoError(t, conn.Write(ctx, websocket.MessageBinary, []byte(literal)))
+	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte("\n")))
 	// Send command outputting UTF-8 and exiting cleanly.
 	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte("printf 'WS_OK_€_🚀\\n'; exit 0\n")))
 
@@ -238,6 +244,7 @@ func TestTerminalWebSocketAuthIOResizeAndExit(t *testing.T) {
 		collected.Write(data)
 	}
 	require.Contains(t, collected.String(), "WS_OK_€_🚀")
+	require.Contains(t, collected.String(), "RECEIVED="+literal)
 
 	// Wait briefly for server goroutine defer cleanup.
 	require.Eventually(t, func() bool {

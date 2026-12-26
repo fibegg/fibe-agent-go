@@ -4,6 +4,7 @@ import { TerminalPanel, buildTerminalWsUrl } from './terminal-panel';
 import * as theme from '../theme';
 
 const mockWrite = vi.fn();
+let terminalSize: { cols: number; rows: number };
 const mockDispose = vi.fn();
 const mockOpen = vi.fn();
 const mockLoadAddon = vi.fn();
@@ -19,6 +20,7 @@ vi.mock('@xterm/xterm', () => ({
     constructor(options: { theme?: Record<string, string> }) {
       this.options = options;
       terminalOptions.push(options);
+      terminalSize = this;
     }
     cols = 80;
     rows = 24;
@@ -178,6 +180,39 @@ describe('TerminalPanel', () => {
     expect(latest().send).toHaveBeenCalledWith(
       JSON.stringify({ type: 'resize', cols: 80, rows: 24 }),
     );
+  });
+
+  it('resends a changed size when the first fit follows socket open', () => {
+    let fit!: () => void;
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => { fit = cb; return 123; });
+    render(<TerminalPanel onClose={vi.fn()} />);
+    latest().onopen?.();
+    terminalSize.cols = 119;
+    terminalSize.rows = 31;
+    act(() => fit());
+    expect(latest().send).toHaveBeenCalledTimes(2);
+    expect(latest().send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'resize', cols: 119, rows: 31 }));
+  });
+
+  it('never sends a pasted literal as a resize control frame', () => {
+    render(<TerminalPanel onClose={vi.fn()} />);
+    const data = JSON.stringify({ type: 'resize', cols: 1, rows: 501 });
+    mockOnData.mock.calls[0][0](data);
+    expect(latest().send).toHaveBeenCalledWith(new TextEncoder().encode(data));
+  });
+
+  it('ignores callbacks already queued when the terminal is disposed', () => {
+    const { unmount } = render(<TerminalPanel onClose={vi.fn()} />);
+    const { onopen, onmessage, onerror, onclose, send } = latest();
+    const onData = mockOnData.mock.calls[0][0];
+    unmount();
+    onopen?.();
+    onmessage?.(new MessageEvent('message', { data: 'late' }));
+    onerror?.();
+    onclose?.();
+    onData('late');
+    expect(mockWrite).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('disposes the terminal on unmount', () => {

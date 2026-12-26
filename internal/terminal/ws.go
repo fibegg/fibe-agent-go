@@ -274,14 +274,18 @@ func (m *Manager) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Main goroutine: Read WS frames -> resize control or PTY stdin.
 	for {
-		_, data, readErr := conn.Read(ctx)
+		frameType, data, readErr := conn.Read(ctx)
 		if readErr != nil {
 			cancel()
 			break
 		}
-		if cols, rows, ok := ParseResizeMessage(data); ok {
-			m.Resize(sessionID, cols, rows)
-			continue
+		// Binary frames are always literal PTY input, including a paste
+		// that happens to contain a valid JSON resize command.
+		if frameType == websocket.MessageText {
+			if cols, rows, ok := ParseResizeMessage(data); ok {
+				m.Resize(sessionID, cols, rows)
+				continue
+			}
 		}
 		_ = m.Write(sessionID, data)
 	}
