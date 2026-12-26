@@ -137,6 +137,12 @@ type UsageRefreshContext struct {
 	Model       string
 }
 
+// ForkDiscarder removes a freshly cloned local session if adoption or
+// conversation persistence fails. A remote provider may own its own retention.
+type ForkDiscarder interface {
+	DiscardFork(id string) error
+}
+
 // Strategy is the contract implemented by all 8 fibe-agent provider backends.
 type Strategy interface {
 	ProviderUsageCredentialFiles() []string
@@ -169,7 +175,7 @@ type Strategy interface {
 	HasNativeSessionSupport() bool
 	SessionReady() bool
 	ForkSession(ctx context.Context, model string) (string, error)
-	AdoptSession(id string)
+	AdoptSession(id string) error
 	// ClearSession forgets the provider's session and unsent steer text, so the next message starts from nothing.
 	ClearSession() error
 	CompactSession(ctx context.Context, model string) error
@@ -447,7 +453,9 @@ func (b *BaseCLI) SessionReady() bool { return false }
 func (b *BaseCLI) ForkSession(context.Context, string) (string, error) {
 	return "", errors.New("session fork is not supported by this provider")
 }
-func (b *BaseCLI) AdoptSession(string) {}
+func (b *BaseCLI) AdoptSession(string) error {
+	return errors.New("session adoption is not supported by this provider")
+}
 func (b *BaseCLI) CompactSession(context.Context, string) error {
 	return errors.New("session compaction is not supported by this provider")
 }

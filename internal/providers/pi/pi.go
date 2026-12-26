@@ -799,8 +799,28 @@ func (s *Strategy) ForkSession(ctx context.Context, _ string) (string, error) {
 	return sessionFile, nil
 }
 
-// AdoptSessionE validates and moves a cloned Pi session file into this conversation's session slot.
-func (s *Strategy) AdoptSessionE(file string) error {
+// DiscardFork removes a staged clone from the source directory, never
+// the active session file or a file outside the conversation.
+func (s *Strategy) DiscardFork(file string) error {
+	source := s.sessionFilePath()
+	if filepath.Dir(file) != filepath.Dir(source) || filepath.Clean(file) == filepath.Clean(source) || filepath.Ext(file) != ".jsonl" {
+		return errors.New("invalid Pi fork")
+	}
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	sourceID, err := s.sessionID(source)
+	if err != nil {
+		return err
+	}
+	if cloneID, err := s.sessionID(file); err != nil || cloneID == sourceID {
+		return errors.New("invalid Pi fork")
+	}
+	return os.Remove(file)
+}
+
+// AdoptSession validates and moves a cloned Pi session file into this conversation's session slot.
+func (s *Strategy) AdoptSession(file string) error {
 	target := s.sessionFilePath()
 	if !strings.HasSuffix(filepath.Base(file), ".jsonl") {
 		return errors.New("Invalid Pi fork")
@@ -857,10 +877,4 @@ func installSession(source, target string, rename func(string, string) error) er
 func (s *Strategy) ClearSession() error {
 	s.ConsumePendingMessages()
 	return s.paths.ClearSessionMarker()
-}
-
-func (s *Strategy) AdoptSession(file string) {
-	if err := s.AdoptSessionE(file); err != nil {
-		s.Log.Warn("AdoptSession failed: " + err.Error())
-	}
 }

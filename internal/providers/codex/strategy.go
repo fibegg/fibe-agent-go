@@ -750,8 +750,8 @@ func (s *OpenaiCodexStrategy) SessionReady() bool {
 	return useAppServerTransport() && s.readSessionID() != ""
 }
 
-func (s *OpenaiCodexStrategy) AdoptSession(id string) {
-	_ = s.writeSessionID(id)
+func (s *OpenaiCodexStrategy) AdoptSession(id string) error {
+	return s.writeSessionID(id)
 }
 
 func (s *OpenaiCodexStrategy) SupportsSteerContent() bool {

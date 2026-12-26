@@ -838,8 +838,22 @@ func (s *ClaudeStrategy) SessionReady() bool {
 	return s.readSessionMarker(s.GetWorkingDir()) != ""
 }
 
-func (s *ClaudeStrategy) AdoptSession(id string) {
-	s.writeSessionMarker(s.GetWorkingDir(), id)
+func (s *ClaudeStrategy) AdoptSession(id string) error {
+	return s.writeSessionMarker(s.GetWorkingDir(), id)
+}
+
+// DiscardFork removes only the generated UUID in the source transcript's directory.
+func (s *ClaudeStrategy) DiscardFork(id string) error {
+	dir := s.GetWorkingDir()
+	source := s.readSessionMarker(dir)
+	if source == "" || id == source || !forkSessionUUIDRe.MatchString(id) || !forkSessionUUIDRe.MatchString(source) {
+		return errors.New("invalid Claude fork")
+	}
+	_, projectDir, err := locateSessionJSONL(source, ForkOptions{Dir: dir})
+	if err != nil {
+		return err
+	}
+	return provider.RemoveIfExists(filepath.Join(projectDir, id+".jsonl"))
 }
 
 func (s *ClaudeStrategy) ForkSession(_ context.Context, _ string) (string, error) {
@@ -1734,15 +1748,15 @@ func (s *ClaudeStrategy) usesWorkspaceMarker() bool {
 	return stateDir == "" || defaultDir == "" || stateDir == defaultDir
 }
 
-func (s *ClaudeStrategy) writeSessionMarker(workspaceDir, sessionID string) {
+func (s *ClaudeStrategy) writeSessionMarker(workspaceDir, sessionID string) error {
 	if s.DataDir == nil {
-		return
+		return errors.New("no Claude session directory")
 	}
 	markerPath := s.getSessionMarkerPath()
 	if markerPath == "" {
 		markerPath = filepath.Join(workspaceDir, sessionMarkerFile)
 	}
-	_ = os.WriteFile(markerPath, []byte(sessionID), 0o600)
+	return os.WriteFile(markerPath, []byte(sessionID), 0o600)
 }
 
 func (s *ClaudeStrategy) clearSessionMarker(workspaceDir string) error {

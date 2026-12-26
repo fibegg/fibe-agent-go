@@ -1216,7 +1216,7 @@ func TestClaudeStrategyErrorsListModelsCompactAndFork(t *testing.T) {
 	strat.clearSessionMarker(strat.GetWorkingDir())
 	require.Error(t, strat.CompactSession(context.Background(), ""))
 	sourceUUID := uuid.NewString()
-	strat.AdoptSession(sourceUUID)
+	require.NoError(t, strat.AdoptSession(sourceUUID))
 	require.True(t, strat.SessionReady())
 	require.NoError(t, strat.CompactSession(context.Background(), "sonnet"))
 
@@ -1235,6 +1235,14 @@ func TestClaudeStrategyErrorsListModelsCompactAndFork(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, sourceUUID, forkedID)
 	require.FileExists(t, filepath.Join(projDir, forkedID+".jsonl"))
+	require.Error(t, strat.DiscardFork(sourceUUID))
+	require.NoError(t, strat.DiscardFork(forkedID))
+	require.NoFileExists(t, filepath.Join(projDir, forkedID+".jsonl"))
+	require.FileExists(t, filepath.Join(projDir, sourceUUID+".jsonl"))
+	marker := strat.getSessionMarkerPath()
+	require.NoError(t, os.Remove(marker))
+	require.NoError(t, os.Mkdir(marker, 0700))
+	require.Error(t, strat.AdoptSession(forkedID))
 }
 
 type mockAuthConn struct {

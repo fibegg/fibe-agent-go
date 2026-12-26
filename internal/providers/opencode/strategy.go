@@ -1095,8 +1095,8 @@ func (s *OpencodeStrategy) SessionReady() bool {
 	return useAppServerTransport() && strings.HasPrefix(s.readStoredSession(), "ses_")
 }
 
-func (s *OpencodeStrategy) AdoptSession(id string) {
-	_ = s.writeStoredSession(id)
+func (s *OpencodeStrategy) AdoptSession(id string) error {
+	return s.writeStoredSession(id)
 }
 
 func (s *OpencodeStrategy) SupportsStructuredOutput() bool {

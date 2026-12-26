@@ -136,8 +136,9 @@ func (s *Strategy) ForkSession(_ context.Context, _ string) (string, error) {
 	return uuid.NewString(), nil
 }
 
-func (s *Strategy) AdoptSession(_ string) {
+func (s *Strategy) AdoptSession(_ string) error {
 	// Mock turns have no provider state.
+	return nil
 }
 
 func (s *Strategy) ClearSession() error {

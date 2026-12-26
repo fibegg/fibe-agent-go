@@ -644,6 +644,31 @@ func TestWSActions_FailedSaveIsReportedAndDoesNotBlockLaterMessages(t *testing.T
 	assert.Contains(t, calls[1].Prompt, "second")
 }
 
+func TestForkAdoptionFailureRollsBackAndCanBeRetried(t *testing.T) {
+	h := newTestHarness(t)
+	source, err := h.convMgr.Create("Original")
+	require.NoError(t, err)
+	_, err = h.convMgr.Get(source.ID).MessageStore.Add(stores.AddMessageOptions{Role: "user", Body: "Original message"})
+	require.NoError(t, err)
+	before := h.convMgr.List()
+	h.strat.mu.Lock()
+	h.strat.adoptErr = errors.New("marker write failed")
+	h.strat.mu.Unlock()
+	failed, err := h.orch.ForkConversation(context.Background(), source.ID)
+	require.ErrorIs(t, err, ErrProviderSessionActionFailed)
+	require.Empty(t, failed.ID)
+	require.Equal(t, before, h.convMgr.List())
+	require.Equal(t, []string{"forked-session-id"}, h.strat.discardedIDs)
+	h.strat.mu.Lock()
+	h.strat.adoptErr = nil
+	h.strat.mu.Unlock()
+	retried, err := h.orch.ForkConversation(context.Background(), source.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, retried.ID)
+	require.NotNil(t, h.convMgr.Get(retried.ID))
+	require.Equal(t, []string{"forked-session-id"}, h.strat.discardedIDs)
+}
+
 func TestSessionActions_ForkAndCompact(t *testing.T) {
 	h := newTestHarness(t)
 

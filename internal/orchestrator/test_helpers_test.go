@@ -72,6 +72,8 @@ type fakeStrategy struct {
 	logoutCount    int
 	clearCredCount int
 	adoptedIDs     []string
+	discardedIDs   []string
+	adoptErr       error
 	forkCalls      int
 	compactCount   int
 }
@@ -311,10 +313,18 @@ func (f *fakeStrategy) ForkSession(ctx context.Context, model string) (string, e
 	return "forked-session-id", nil
 }
 
-func (f *fakeStrategy) AdoptSession(id string) {
+func (f *fakeStrategy) AdoptSession(id string) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.adoptedIDs = append(f.adoptedIDs, id)
-	f.mu.Unlock()
+	return f.adoptErr
+}
+
+func (f *fakeStrategy) DiscardFork(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.discardedIDs = append(f.discardedIDs, id)
+	return nil
 }
 
 func (f *fakeStrategy) ClearSession() error {

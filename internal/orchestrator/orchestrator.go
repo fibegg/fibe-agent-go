@@ -879,12 +879,18 @@ func (o *Orchestrator) ForkConversation(ctx context.Context, conversationID stri
 	defer o.sessions.DeleteSessionAction(conversationID)
 
 	var targetID string
+	var discardFork func() error
 	cleanupFailed := func() (types.ConversationMeta, error) {
 		if targetID != "" {
 			failed := targetID
 			o.conversations.Delete(failed, func() {
 				o.sessions.DestroyConversation(failed)
 			})
+		}
+		if discardFork != nil {
+			if err := discardFork(); err != nil {
+				o.log.Warn("Could not discard the unused provider session after fork failure")
+			}
 		}
 		return types.ConversationMeta{}, ErrProviderSessionActionFailed
 	}
@@ -901,8 +907,13 @@ func (o *Orchestrator) ForkConversation(ctx context.Context, conversationID stri
 	}
 	model := o.EffectiveModel()
 	nativeID, err := strat.ForkSession(ctx, model)
-	if err != nil || nativeID == "" ||
-		o.conversations.Get(conversationID) != source ||
+	if err != nil || nativeID == "" {
+		return cleanupFailed()
+	}
+	if local, ok := strat.(provider.ForkDiscarder); ok {
+		discardFork = func() error { return local.DiscardFork(nativeID) }
+	}
+	if o.conversations.Get(conversationID) != source ||
 		o.conversations.IsRetiring(conversationID) {
 		return cleanupFailed()
 	}
@@ -921,19 +932,6 @@ func (o *Orchestrator) ForkConversation(ctx context.Context, conversationID stri
 	}
 	forkStrat, err := o.sessions.StrategyFor(targetID)
 	if err != nil || forkStrat == nil {
-		return cleanupFailed()
-	}
-
-	adoptFailed := false
-	func() {
-		defer func() {
-			if recover() != nil {
-				adoptFailed = true
-			}
-		}()
-		forkStrat.AdoptSession(nativeID)
-	}()
-	if adoptFailed {
 		return cleanupFailed()
 	}
 
@@ -960,6 +958,10 @@ func (o *Orchestrator) ForkConversation(ctx context.Context, conversationID stri
 		return cleanupFailed()
 	}
 	if err := dest.ActivityStore.FlushStrict(true); err != nil {
+		return cleanupFailed()
+	}
+
+	if err := forkStrat.AdoptSession(nativeID); err != nil {
 		return cleanupFailed()
 	}
 
