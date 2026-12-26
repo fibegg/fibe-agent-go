@@ -681,6 +681,31 @@ func (s *PlaygroundsService) GetFolderFileContents(ctx context.Context, relPath 
 	return collectFolderContents(ctx, absPath, filepath.ToSlash(rel), settings, scope, 0, nil), nil
 }
 
+// trackedDiff compares the worktree to HEAD, including staged changes.
+// An unborn branch needs an empty base. Ask Git for the empty tree ID in the
+// repository's object format without writing a tree or changing the index.
+func (s *PlaygroundsService) trackedDiff(ctx context.Context, repoDir string, files ...string) string {
+	opts := CommandOptions{Dir: repoDir, MaxBuffer: defaultGitDiffMaxBuffer}
+	diff := func(base string) (CommandResult, error) {
+		args := append([]string{"diff", base, "--"}, files...)
+		return s.cmd.Run(ctx, "git", args, opts)
+	}
+	if res, err := diff("HEAD"); err == nil {
+		return res.Stdout
+	}
+	if _, err := s.cmd.Run(ctx, "git", []string{"rev-parse", "--verify", "--quiet", "HEAD"}, opts); err == nil || ctx.Err() != nil {
+		return ""
+	}
+	empty, err := s.cmd.Run(ctx, "git", []string{"hash-object", "-t", "tree", "--stdin"}, opts)
+	if err != nil {
+		return ""
+	}
+	if res, err := diff(strings.TrimSpace(empty.Stdout)); err == nil {
+		return res.Stdout
+	}
+	return ""
+}
+
 // GetDiff returns full repository status, unified diff (including untracked files), branch, upstream, and counts.
 func (s *PlaygroundsService) GetDiff(ctx context.Context, repo string) (PlaygroundDiffResult, error) {
 	if ctx == nil {
@@ -715,15 +740,13 @@ func (s *PlaygroundsService) GetDiff(ctx context.Context, repo string) (Playgrou
 	wg.Add(4)
 	go func() {
 		defer wg.Done()
-		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--porcelain", "-unormal", "-z"}, CommandOptions{Dir: repoDir}); rerr == nil {
+		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--porcelain", "-uall", "-z"}, CommandOptions{Dir: repoDir}); rerr == nil {
 			statusOut = res.Stdout
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if res, rerr := s.cmd.Run(ctx, "git", []string{"diff", "HEAD"}, CommandOptions{Dir: repoDir, MaxBuffer: defaultGitDiffMaxBuffer}); rerr == nil {
-			diffOut = res.Stdout
-		}
+		diffOut = s.trackedDiff(ctx, repoDir)
 	}()
 	go func() {
 		defer wg.Done()
@@ -819,15 +842,13 @@ func (s *PlaygroundsService) GetGitFileDiff(ctx context.Context, file, repo stri
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--porcelain", "-unormal", "-z", "--", safePath}, CommandOptions{Dir: repoDir}); rerr == nil {
+		if res, rerr := s.cmd.Run(ctx, "git", []string{"status", "--porcelain", "-uall", "-z", "--", safePath}, CommandOptions{Dir: repoDir}); rerr == nil {
 			statusOut = res.Stdout
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if res, rerr := s.cmd.Run(ctx, "git", []string{"diff", "HEAD", "--", safePath}, CommandOptions{Dir: repoDir, MaxBuffer: defaultGitDiffMaxBuffer}); rerr == nil {
-			diffOut = res.Stdout
-		}
+		diffOut = s.trackedDiff(ctx, repoDir, safePath)
 	}()
 	wg.Wait()
 
@@ -1383,6 +1404,9 @@ func parseGitStatus(stdout string) []ChangedFile {
 func (s *PlaygroundsService) untrackedDiff(ctx context.Context, repoDir string, files []ChangedFile) (string, error) {
 	var chunks []string
 	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if f.Index != "?" && f.Worktree != "?" {
 			continue
 		}

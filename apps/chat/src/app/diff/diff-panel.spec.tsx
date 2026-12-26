@@ -40,6 +40,24 @@ describe('DiffPanel', () => {
     ]);
   });
 
+  it('uses the original filenames in comments on quoted Git paths', () => {
+    const lines = diffLines(
+      [
+        String.raw`--- "a/\321\202\320\265\321\201\321\202.txt"`,
+        String.raw`+++ "b/a \"quoted\" file\t\303\251.txt"`,
+        '@@ -1 +1,2 @@',
+        '--- old',
+        '+++ b/other.txt',
+        '+end',
+      ].join('\n'),
+    );
+    expect(lines.flatMap((row) => (row.anchor ? [row.anchor] : []))).toEqual([
+      { path: 'тест.txt', number: 1, side: 'old' },
+      { path: 'a "quoted" file\té.txt', number: 1, side: 'new' },
+      { path: 'a "quoted" file\té.txt', number: 2, side: 'new' },
+    ]);
+  });
+
   it('collects comments by line, keeping their original references after a refresh', async () => {
     const onReview = vi.fn();
     function Panel() {

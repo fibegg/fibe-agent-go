@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -586,6 +587,69 @@ func TestSaveFileContentRefusesAStaleVersion(t *testing.T) {
 	require.Equal(t, "changed by the agent", string(got))
 
 	require.NoError(t, svc.SaveFileContent(ctx, "notes.txt", "from the editor", contentVersion(got)))
+}
+
+func TestReviewPatchesMatchStatusAcrossFirstCommit(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	ctx := context.Background()
+	for _, file := range []string{"plain.txt", "two words.txt", "folder/item.txt", "тест.txt"} {
+		t.Run(file, func(t *testing.T) {
+			root := t.TempDir()
+			initTestGitRepo(t, root)
+			svc := NewPlaygroundsService(StaticConfig{PlaygroundsDir: root}, nil, nil, nil)
+			svc.getReposOverride = func(context.Context, time.Duration) ([]LocalPlaygroundRepo, error) {
+				return []LocalPlaygroundRepo{makeRepoEntry(root, "web")}, nil
+			}
+			git := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = root
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "git %v failed: %s", args, string(out))
+			}
+			check := func(phase, change string) {
+				t.Helper()
+				for _, single := range []bool{false, true} {
+					var got PlaygroundDiffResult
+					var err error
+					if single {
+						got, err = svc.GetGitFileDiff(ctx, file, "")
+					} else {
+						got, err = svc.GetDiff(ctx, "")
+					}
+					require.NoError(t, err)
+					require.True(t, got.HasDiff, phase)
+					require.Len(t, got.Files, 1, phase)
+					require.Equal(t, file, got.Files[0].Path, phase)
+					require.Equal(t, 1, strings.Count(got.Diff, "diff --git "), phase)
+					require.Contains(t, got.Diff, change, phase)
+					require.NotContains(t, got.Diff, "ignored content")
+				}
+			}
+			full := filepath.Join(root, file)
+			require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("ignored.txt\n"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(full), "ignored.txt"), []byte("ignored content\n"), 0o644))
+			write := func(data string) { require.NoError(t, os.WriteFile(full, []byte(data), 0o644)) }
+			write("new file\n")
+			check("untracked", "+new file")
+			git("add", "--", file)
+			check("staged before first commit", "+new file")
+			write("edited before commit\n")
+			check("unstaged over unborn index", "+edited before commit")
+			git("commit", "-m", "first")
+			check("unstaged after first commit", "+edited before commit")
+			write("-- old\n")
+			git("add", "--", file)
+			check("staged after first commit", "+-- old")
+			git("commit", "-m", "second")
+			write("++ b/other.txt\nend\n")
+			check("header-like changes", "--- old\n+++ b/other.txt\n+end")
+			require.NoError(t, os.Remove(full))
+			check("deleted", "--- old")
+		})
+	}
 }
 
 func TestGitPanelHandlesNamesWithSpacesAccentsAndRenames(t *testing.T) {
