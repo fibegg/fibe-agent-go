@@ -36,13 +36,13 @@ func (e *JSONLineRPCResponseError) Error() string { return e.Msg }
 
 // JSONLineRPCOptions configures a JSONLineRPCProcess.
 type JSONLineRPCOptions struct {
-	Dir              string
-	Env              []string
-	Logger           *logger.Logger
-	RequestTimeout   time.Duration
-	MaxLineBytes     int
-	StderrTailBytes  int
-	HandleRequest    func(ctx context.Context, method string, params json.RawMessage) (any, bool, error)
+	Dir             string
+	Env             []string
+	Logger          *logger.Logger
+	RequestTimeout  time.Duration
+	MaxLineBytes    int
+	StderrTailBytes int
+	HandleRequest   func(ctx context.Context, method string, params json.RawMessage) (any, bool, error)
 }
 
 type pendingRPC struct {
@@ -54,6 +54,15 @@ type rpcReply struct {
 	err    error
 }
 
+// An RPC child owns its own stdin and callback lifetime. A late reply can
+// never acquire the handle belonging to a later incarnation of the process.
+type rpcChild struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	stdin   io.WriteCloser
+	writeMu sync.Mutex
+}
+
 // JSONLineRPCProcess manages a long-lived or per-turn newline-delimited JSON-RPC child process.
 // Memory-conscious: uses a 4 KiB initial scanner buffer (growing only when needed) and caps stderr tail to 8 KiB.
 type JSONLineRPCProcess struct {
@@ -63,18 +72,14 @@ type JSONLineRPCProcess struct {
 
 	mu            sync.Mutex
 	cmd           *exec.Cmd
-	stdin         io.WriteCloser
-	writeMu       sync.Mutex
+	child         *rpcChild
 	nextID        int64
 	closed        bool
-	started       bool
 	stderrTail    []byte
 	pending       map[string]*pendingRPC
 	notifHandlers map[int]func(JSONLineRPCMessage)
 	closeHandlers map[int]func(error)
 	nextHandlerID int
-	procCtx       context.Context
-	procCancel    context.CancelFunc
 }
 
 func NewJSONLineRPCProcess(command string, args []string, opts JSONLineRPCOptions) *JSONLineRPCProcess {
@@ -87,7 +92,6 @@ func NewJSONLineRPCProcess(command string, args []string, opts JSONLineRPCOption
 	if opts.StderrTailBytes <= 0 {
 		opts.StderrTailBytes = 8 * 1024
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	return &JSONLineRPCProcess{
 		command:       command,
 		args:          args,
@@ -96,8 +100,6 @@ func NewJSONLineRPCProcess(command string, args []string, opts JSONLineRPCOption
 		pending:       make(map[string]*pendingRPC),
 		notifHandlers: make(map[int]func(JSONLineRPCMessage)),
 		closeHandlers: make(map[int]func(error)),
-		procCtx:       ctx,
-		procCancel:    cancel,
 	}
 }
 
@@ -119,14 +121,14 @@ func normalizeRPCIDKey(raw json.RawMessage) string {
 	return string(trimmed)
 }
 
-func (p *JSONLineRPCProcess) ensureStarted() error {
+func (p *JSONLineRPCProcess) ensureStarted() (*rpcChild, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return errors.New("app-server process is closed")
+		return nil, errors.New("app-server process is closed")
 	}
-	if p.started {
-		return nil
+	if p.child != nil {
+		return p.child, nil
 	}
 
 	cmd := exec.Command(p.command, p.args...)
@@ -138,25 +140,28 @@ func (p *JSONLineRPCProcess) ensureStarted() error {
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		return err
+		return nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdin.Close()
-		return err
+		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
 
 	p.cmd = cmd
-	p.stdin = stdin
-	p.started = true
+	ctx, cancel := context.WithCancel(context.Background())
+	child := &rpcChild{ctx: ctx, cancel: cancel, stdin: stdin}
+	p.child = child
+	p.stderrTail = nil
+	var scanErr error
 
 	var ioWg sync.WaitGroup
 	ioWg.Add(2)
@@ -183,19 +188,26 @@ func (p *JSONLineRPCProcess) ensureStarted() error {
 	go func() {
 		defer ioWg.Done()
 		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 4096), p.opts.MaxLineBytes)
+		scanner.Buffer(make([]byte, min(4096, p.opts.MaxLineBytes)), p.opts.MaxLineBytes)
 		for scanner.Scan() {
-			p.handleLine(scanner.Bytes())
+			p.handleLine(child, scanner.Bytes())
+		}
+		if scanErr = scanner.Err(); scanErr != nil {
+			// A live peer may otherwise wait forever for a reply we cannot read.
+			_ = cmd.Process.Kill()
 		}
 	}()
 
 	go func() {
 		ioWg.Wait()
 		waitErr := cmd.Wait()
+		child.cancel()
 		p.mu.Lock()
 		detail := strings.TrimSpace(string(p.stderrTail))
 		var exitErr error
-		if detail != "" {
+		if scanErr != nil {
+			exitErr = fmt.Errorf("read app-server response: %w", scanErr)
+		} else if detail != "" {
 			exitErr = errors.New(detail)
 		} else if waitErr != nil {
 			exitErr = fmt.Errorf("app-server exited: %w", waitErr)
@@ -203,8 +215,7 @@ func (p *JSONLineRPCProcess) ensureStarted() error {
 			exitErr = errors.New("app-server exited with code 0")
 		}
 		p.cmd = nil
-		p.stdin = nil
-		p.started = false
+		p.child = nil
 		pendings := make([]*pendingRPC, 0, len(p.pending))
 		for k, pr := range p.pending {
 			pendings = append(pendings, pr)
@@ -224,31 +235,34 @@ func (p *JSONLineRPCProcess) ensureStarted() error {
 		}
 	}()
 
-	return nil
+	return child, nil
 }
 
-func (p *JSONLineRPCProcess) writeJSON(msg any) error {
+func (child *rpcChild) writeJSON(ctx context.Context, msg any) error {
 	b, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	p.mu.Lock()
-	stdin := p.stdin
-	closed := p.closed
-	p.mu.Unlock()
-	if closed || stdin == nil {
-		return errors.New("app-server stdin is not writable")
+	child.writeMu.Lock()
+	defer child.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	_, err = stdin.Write(b)
+	if err := child.ctx.Err(); err != nil {
+		return err
+	}
+	_, err = child.stdin.Write(b)
 	return err
 }
 
 // Request sends a JSON-RPC request and awaits the matching response or timeout/ctx cancellation.
 func (p *JSONLineRPCProcess) Request(ctx context.Context, method string, params any, timeout ...time.Duration) (json.RawMessage, error) {
-	if err := p.ensureStarted(); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	child, err := p.ensureStarted()
+	if err != nil {
 		return nil, err
 	}
 	to := p.opts.RequestTimeout
@@ -257,6 +271,10 @@ func (p *JSONLineRPCProcess) Request(ctx context.Context, method string, params 
 	}
 
 	p.mu.Lock()
+	if p.child != child {
+		p.mu.Unlock()
+		return nil, errors.New("app-server exited before request")
+	}
 	id := p.nextID
 	p.nextID++
 	key := fmt.Sprintf("n:%d", id)
@@ -271,7 +289,7 @@ func (p *JSONLineRPCProcess) Request(ctx context.Context, method string, params 
 	if params != nil {
 		payload["params"] = params
 	}
-	if err := p.writeJSON(payload); err != nil {
+	if err := child.writeJSON(ctx, payload); err != nil {
 		p.mu.Lock()
 		delete(p.pending, key)
 		p.mu.Unlock()
@@ -297,14 +315,15 @@ func (p *JSONLineRPCProcess) Request(ctx context.Context, method string, params 
 
 // Notify sends a JSON-RPC notification without expecting a response.
 func (p *JSONLineRPCProcess) Notify(method string, params any) error {
-	if err := p.ensureStarted(); err != nil {
+	child, err := p.ensureStarted()
+	if err != nil {
 		return err
 	}
 	payload := map[string]any{"method": method}
 	if params != nil {
 		payload["params"] = params
 	}
-	return p.writeJSON(payload)
+	return child.writeJSON(child.ctx, payload)
 }
 
 // OnNotification registers a handler for server notifications and returns an unsubscribe function.
@@ -341,13 +360,20 @@ func (p *JSONLineRPCProcess) Close(sig ...syscall.Signal) {
 	if len(sig) > 0 {
 		signalToUse = sig[0]
 	}
-	p.procCancel()
+	p.closeChild(nil, signalToUse)
+}
+
+func (p *JSONLineRPCProcess) closeChild(expected *rpcChild, signalToUse syscall.Signal) {
 	p.mu.Lock()
+	if expected != nil && p.child != expected {
+		p.mu.Unlock()
+		return
+	}
 	p.closed = true
 	cmd := p.cmd
-	stdin := p.stdin
+	child := p.child
 	p.cmd = nil
-	p.stdin = nil
+	p.child = nil
 	pendings := make([]*pendingRPC, 0, len(p.pending))
 	for k, pr := range p.pending {
 		pendings = append(pendings, pr)
@@ -355,8 +381,9 @@ func (p *JSONLineRPCProcess) Close(sig ...syscall.Signal) {
 	}
 	p.mu.Unlock()
 
-	if stdin != nil {
-		_ = stdin.Close()
+	if child != nil {
+		child.cancel()
+		_ = child.stdin.Close()
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Signal(signalToUse)
@@ -367,7 +394,7 @@ func (p *JSONLineRPCProcess) Close(sig ...syscall.Signal) {
 	}
 }
 
-func (p *JSONLineRPCProcess) handleLine(rawLine []byte) {
+func (p *JSONLineRPCProcess) handleLine(child *rpcChild, rawLine []byte) {
 	trimmed := bytes.TrimSpace(rawLine)
 	if len(trimmed) == 0 {
 		return
@@ -391,7 +418,7 @@ func (p *JSONLineRPCProcess) handleLine(rawLine []byte) {
 	if hasID && len(bytes.TrimSpace(rawID)) > 0 && !bytes.Equal(bytes.TrimSpace(rawID), []byte("null")) && methodStr != "" {
 		params := rawFields["params"]
 		idCopy := append(json.RawMessage(nil), rawID...)
-		go p.replyToServerRequest(idCopy, methodStr, params)
+		go p.replyToServerRequest(child, idCopy, methodStr, params)
 		return
 	}
 
@@ -445,11 +472,8 @@ func (p *JSONLineRPCProcess) handleLine(rawLine []byte) {
 	}
 }
 
-func (p *JSONLineRPCProcess) replyToServerRequest(rawID json.RawMessage, method string, params json.RawMessage) {
-	p.mu.Lock()
-	closed := p.closed
-	p.mu.Unlock()
-	if closed {
+func (p *JSONLineRPCProcess) replyToServerRequest(child *rpcChild, rawID json.RawMessage, method string, params json.RawMessage) {
+	if child.ctx.Err() != nil {
 		return
 	}
 
@@ -460,7 +484,7 @@ func (p *JSONLineRPCProcess) replyToServerRequest(rawID json.RawMessage, method 
 			"error": map[string]any{"code": -32601, "message": "Method not found"},
 		}
 	} else {
-		res, handled, err := p.opts.HandleRequest(p.procCtx, method, params)
+		res, handled, err := p.opts.HandleRequest(child.ctx, method, params)
 		if err != nil {
 			resp = map[string]any{
 				"id":    rawID,
@@ -479,8 +503,8 @@ func (p *JSONLineRPCProcess) replyToServerRequest(rawID json.RawMessage, method 
 		}
 	}
 
-	if err := p.writeJSON(resp); err != nil {
-		p.Close()
+	if err := child.writeJSON(child.ctx, resp); err != nil && child.ctx.Err() == nil {
+		p.closeChild(child, syscall.SIGTERM)
 	}
 }
 

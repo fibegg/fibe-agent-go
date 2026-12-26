@@ -406,3 +406,14 @@ sleep 30
 		return len(strings.Split(strings.TrimSpace(string(b)), "\n")) >= 2 && daemon.ProbeHealth(context.Background()) == nil
 	}, 3*time.Second, 20*time.Millisecond)
 }
+
+func TestRewriteMCPConfigPreservesExactNumbers(t *testing.T) {
+	const raw = `{"revision":9007199254740993,"mcpServers":{"fibe":{"command":"fibe","args":["mcp","serve"]},"other":{"settings":{"id":9007199254740995}}}}`
+	updated, changed := RewriteMCPConfigJSON(raw, "http://127.0.0.1:1234/mcp")
+	require.True(t, changed)
+	require.Contains(t, updated, `"revision":9007199254740993`)
+	require.Contains(t, updated, `"id":9007199254740995`)
+	again, changed := RewriteMCPConfigJSON(updated, "http://127.0.0.1:1235/mcp")
+	require.False(t, changed)
+	require.Equal(t, updated, again)
+}

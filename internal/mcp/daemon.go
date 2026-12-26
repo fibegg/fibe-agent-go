@@ -99,7 +99,9 @@ func RewriteMCPConfigJSON(rawJSON string, daemonURL string) (string, bool) {
 		return rawJSON, false
 	}
 	var doc map[string]any
-	if err := json.Unmarshal([]byte(rawJSON), &doc); err != nil || doc == nil {
+	decoder := json.NewDecoder(strings.NewReader(rawJSON))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil || doc == nil {
 		return rawJSON, false
 	}
 	servers, ok := doc["mcpServers"].(map[string]any)
