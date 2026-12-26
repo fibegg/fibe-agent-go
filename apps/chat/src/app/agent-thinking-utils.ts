@@ -25,6 +25,20 @@ export type StoryEntry = {
   path?: string;
 };
 
+export function commandRunEnd(
+  entries: Array<StoryEntry & { _activityId?: string; _runId?: string }>,
+  start: number,
+): number {
+  let end = start;
+  while (
+    end < entries.length &&
+    entries[end].type === 'tool_call' &&
+    entries[end]._activityId === entries[start]._activityId &&
+    entries[end]._runId === entries[start]._runId
+  ) end++;
+  return end;
+}
+
 export function getActivityIcon(type: string): LucideIcon {
   switch (type) {
     case 'stream_start':

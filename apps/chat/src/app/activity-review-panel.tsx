@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
 import { CountUpNumber } from './count-up-number';
 import {
+  commandRunEnd,
   getActivityIcon,
   getBlockVariant,
   type StoryEntry,
@@ -197,6 +198,10 @@ export function StoryDetail({
 
 const COMMAND_GROUP_MIN = 3;
 
+function storyKey(story: StoryEntry & { _activityId?: string }) {
+  return JSON.stringify([story._activityId, story.id]);
+}
+
 type ActivityDisplayItem =
   | { kind: 'entry'; story: StoryEntry; originalIndex: number }
   | {
@@ -216,14 +221,13 @@ function buildActivityDisplayList(
       i++;
       continue;
     }
-    let j = i;
-    while (j < stories.length && stories[j].type === 'tool_call') j++;
+    const j = commandRunEnd(stories, i);
     const runLength = j - i;
     if (runLength >= COMMAND_GROUP_MIN) {
       const startIndex = i;
       result.push({
         kind: 'command_group',
-        id: `cg-${stories[i].id}`,
+        id: `cg-${storyKey(stories[i])}`,
         entries: stories
           .slice(i, j)
           .map((s, k) => ({ story: s, originalIndex: startIndex + k })),
@@ -241,11 +245,11 @@ function buildActivityDisplayList(
 function CommandGroupListRow({
   entries,
   isAnySelected,
-  onSelectFirst,
+  onSelectStory,
 }: {
   entries: Array<{ story: StoryEntry; originalIndex: number }>;
   isAnySelected: boolean;
-  onSelectFirst: () => void;
+  onSelectStory: (index: number) => void;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
@@ -257,7 +261,7 @@ function CommandGroupListRow({
       <button
         type="button"
         onClick={() => {
-          onSelectFirst();
+          onSelectStory(first.originalIndex);
           setExpanded((v) => !v);
         }}
         className={`${TREE_NODE_BASE} ${
@@ -282,11 +286,11 @@ function CommandGroupListRow({
       </button>
       {expanded && (
         <div className="flex flex-col mt-0.5 mb-0.5 ml-6 gap-px max-h-40 overflow-y-auto">
-          {entries.map(({ story }) => (
+          {entries.map(({ story, originalIndex }) => (
             <button
               key={story.id}
               type="button"
-              onClick={onSelectFirst}
+              onClick={() => onSelectStory(originalIndex)}
               className="flex items-center gap-1.5 rounded px-1.5 py-0.5 text-left min-w-0 hover:bg-primary/10 transition-colors"
             >
               <span className="text-amber-400/60 shrink-0 text-[10px] font-mono select-none">
@@ -348,13 +352,13 @@ export function ActivityStoryList({
               key={item.id}
               entries={item.entries}
               isAnySelected={isAnySelected}
-              onSelectFirst={() => onSelectStory(item.entries[0].originalIndex)}
+              onSelectStory={onSelectStory}
             />
           );
         }
         return (
           <StoryListRow
-            key={item.story.id}
+            key={storyKey(item.story)}
             story={item.story}
             isSelected={item.originalIndex === safeIndex}
             onSelect={() => onSelectStory(item.originalIndex)}

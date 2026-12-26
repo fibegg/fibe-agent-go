@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Loader2, Terminal } from 'lucide-react';
 import type { StoryEntry } from './agent-thinking-utils';
 import {
+  commandRunEnd,
   getActivityIcon,
   getActivityLabel,
   getBlockVariant,
@@ -68,13 +69,7 @@ export function buildDisplayList(entries: StoryEntryWithActivityId[]): DisplayIt
       i++;
       continue;
     }
-    let j = i;
-    while (
-      j < entries.length &&
-      entries[j].type === 'tool_call' &&
-      entries[j]._activityId === entries[i]._activityId &&
-      entries[j]._runId === entries[i]._runId
-    ) j++;
+    const j = commandRunEnd(entries, i);
     const runLength = j - i;
     const slice = entries.slice(i, j);
     const activityId = clickTarget(slice[0]!);

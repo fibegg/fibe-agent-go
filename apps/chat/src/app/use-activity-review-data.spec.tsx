@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { usePersistedTypeFilter } from './use-persisted-type-filter';
 import { useActivityReviewData } from './use-activity-review-data';
 
 const { mockApiRequest, mockNavigate } = vi.hoisted(() => ({
@@ -24,10 +25,6 @@ vi.mock('react-router-dom', async (importOriginal) => {
     useNavigate: () => mockNavigate,
   };
 });
-
-vi.mock('./use-persisted-type-filter', () => ({
-  usePersistedTypeFilter: () => [[], vi.fn()],
-}));
 
 vi.mock('./agent-thinking-utils', () => ({
   filterVisibleStoryItems: (arr: unknown[]) => arr,
@@ -83,10 +80,12 @@ describe('useActivityReviewData', () => {
     localStorage.clear();
   });
 
-  it('starts with loading=true', () => {
+  it('starts with loading=true', async () => {
     mockApiRequest.mockResolvedValue({ ok: true, json: async () => [] });
     const { result } = renderHook(() => useActivityReviewData({}), { wrapper });
     expect(result.current.loading).toBe(true);
+    await flush();
+    expect(result.current.loading).toBe(false);
   });
 
   it('loads activities successfully', async () => {
@@ -209,6 +208,48 @@ describe('useActivityReviewData', () => {
         s.message.toLowerCase().includes('bash'),
       ),
     ).toBe(true);
+  });
+
+  it('retains the URL story when another subscriber changes a filter that includes it', async () => {
+    mockApiRequest.mockResolvedValue({
+      ok: true,
+      json: async () => [SAMPLE_ACTIVITY],
+    });
+    const controls = renderHook(() => usePersistedTypeFilter());
+    const { result } = renderHook(
+      () => useActivityReviewData({ activityId: SAMPLE_ACTIVITY.id, storyId: 'story-1' }),
+      { wrapper },
+    );
+    await flush();
+    expect(result.current.selectedStory?.id).toBe('story-1');
+    act(() => controls.result.current[1](['tool_call', 'file_created']));
+    expect(result.current.filteredStories).toHaveLength(2);
+    expect(result.current.selectedStory?.id).toBe('story-1');
+    act(() => controls.result.current[1](['file_created']));
+    expect(result.current.selectedStory?.id).toBe('story-2');
+    act(() => controls.result.current[1]([]));
+    expect(result.current.selectedStory?.id).toBe('story-1');
+  });
+
+  it('scopes duplicate story IDs to the activity selected by the two-part URL', async () => {
+    const old = SAMPLE_ACTIVITY.story[0];
+    const newer = { ...old, message: 'New run' };
+    mockApiRequest.mockResolvedValue({
+      ok: true,
+      json: async () => [
+        { ...SAMPLE_ACTIVITY, story: [old, old] },
+        { ...SAMPLE_ACTIVITY, id: '22222222-2222-2222-2222-222222222222', story: [newer] },
+      ],
+    });
+    const { result } = renderHook(
+      () => useActivityReviewData({ activityId: SAMPLE_ACTIVITY.id, storyId: old.id }),
+      { wrapper },
+    );
+    await flush();
+    expect(result.current.filteredStories).toHaveLength(2);
+    expect(result.current.selectedStory?.message).toBe(old.message);
+    act(() => result.current.handleSelectStory(0));
+    expect(mockNavigate).toHaveBeenCalledWith('/activity/22222222-2222-2222-2222-222222222222/story-1');
   });
 
   it('resets selectedIndex when typeFilter changes', async () => {

@@ -1,10 +1,39 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import {
+  ActivityStoryList,
   StoryListRow,
   StoryDetail,
   ActivityStoryDetailPanel,
 } from './activity-review-panel';
+
+describe('ActivityStoryList', () => {
+  it('keeps command groups within an activity and selects each expanded row', () => {
+    const command = (activity: string, id: string) => ({
+      _activityId: activity,
+      id,
+      type: 'tool_call',
+      message: id,
+      command: id,
+      timestamp: '2025-01-15T12:00:00Z',
+    });
+    const onSelectStory = vi.fn();
+    render(
+      <ActivityStoryList
+        stories={[command('B', 'b1'), command('A', 'a1'), command('A', 'a2'), command('A', 'a3')]}
+        selectedIndex={0}
+        onSelectStory={onSelectStory}
+        emptyMessage="Empty"
+      />,
+    );
+    fireEvent.click(screen.getByText('b1'));
+    expect(onSelectStory).toHaveBeenLastCalledWith(0);
+    fireEvent.click(screen.getByRole('button', { name: /3 commands/ }));
+    expect(onSelectStory).toHaveBeenLastCalledWith(1);
+    fireEvent.click(screen.getByText('a3'));
+    expect(onSelectStory).toHaveBeenLastCalledWith(3);
+  });
+});
 
 describe('StoryListRow', () => {
   it('covers branch logic for file_created', () => {

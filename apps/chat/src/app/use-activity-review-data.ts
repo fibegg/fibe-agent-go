@@ -52,8 +52,10 @@ function flattenAllStories(
     if (!Array.isArray(a.story)) continue;
     for (let si = a.story.length - 1; si >= 0; si--) {
       const s = a.story[si];
-      if (!s?.id || seen.has(s.id)) continue;
-      seen.add(s.id);
+      if (!s?.id) continue;
+      const key = JSON.stringify([a.id, s.id]);
+      if (seen.has(key)) continue;
+      seen.add(key);
       out.push({
         ...s,
         timestamp: s.timestamp,
@@ -229,6 +231,12 @@ export function useActivityReviewData(params: UseActivityReviewDataParams) {
     Math.max(0, filteredStories.length - 1),
   );
 
+  // Default to the newest visible item. A matching route below takes
+  // precedence, including when another tab changes the saved filter.
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [typeFilter]);
+
   useEffect(() => {
     if (filteredStories.length === 0) return;
     if (routeActivityId && routeStoryId) {
@@ -252,10 +260,6 @@ export function useActivityReviewData(params: UseActivityReviewDataParams) {
     const idx = filteredStories.findIndex((s) => s.id === single);
     if (idx !== -1) setSelectedIndex(idx);
   }, [routeActivityId, routeStoryId, activityStoryId, filteredStories]);
-
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [typeFilter]);
 
   // Auto-follow: when new stories arrive and isFollowing is on, jump to newest (index 0)
   useEffect(() => {
