@@ -882,3 +882,73 @@ func TestLocalMCPService_CancelConversationPromptsAndClose(t *testing.T) {
 		require.False(t, errors.Is(ErrStalePrompt, ErrInvalidAnswers))
 	})
 }
+
+func TestPromptPushSkipsOpenAnsweredBySubscriber(t *testing.T) {
+	var pushes []string
+	svc := NewLocalMCPService(LocalMCPConfig{
+		OnMobilePush: func(kind, id string) { pushes = append(pushes, kind) },
+	})
+	defer svc.Close()
+	defer svc.Subscribe(func(ev OutboundEvent) {
+		if ev.Type == types.WSEventAskUserPrompt {
+			require.NoError(t, svc.AnswerPrompt("chat", ev.Data["promptId"].(string), types.PromptAnswer{Answer: strPtr("ok")}))
+		}
+	})()
+	result, err := svc.askUser(context.Background(), "Question?", "", "chat", nil)
+	require.NoError(t, err)
+	require.Equal(t, "ok", result["answer"])
+	require.Empty(t, svc.PendingPrompts("chat"))
+	require.Equal(t, []string{"idle"}, pushes)
+}
+
+func TestPromptPushSkipsCloseSupersededByConfirmation(t *testing.T) {
+	pushed := make(chan string, 8)
+	svc := NewLocalMCPService(LocalMCPConfig{
+		OnMobilePush: func(kind, id string) { pushed <- kind },
+	})
+	defer svc.Close()
+	done := make(chan error, 1)
+	entry := svc.registerPending(types.PendingPrompt{PromptID: "earlier", ConversationID: "chat", Kind: "question", Question: "Question?"})
+	defer svc.Subscribe(func(ev OutboundEvent) {
+		if ev.Type != types.WSEventPromptClosed || ev.Data["promptId"] != entry.prompt.PromptID {
+			return
+		}
+		go func() {
+			_, err := svc.confirmAction(context.Background(), "Proceed?", "yes", "no", "chat")
+			done <- err
+		}()
+		select {
+		case kind := <-pushed:
+			require.Equal(t, "approval_needed", kind)
+		case <-time.After(2 * time.Second):
+			t.Fatal("confirmation did not open")
+		}
+	})()
+	require.NoError(t, svc.AnswerPrompt("chat", "earlier", types.PromptAnswer{Answer: strPtr("yes")}))
+	prompts := svc.PendingPrompts("chat")
+	require.Len(t, prompts, 1)
+	require.Equal(t, "confirmation", prompts[0].Kind)
+	require.Empty(t, pushed, "stale close cannot report idle over another pending decision")
+	require.NoError(t, svc.AnswerPrompt("chat", prompts[0].PromptID, types.PromptAnswer{Confirmed: boolPtr(true)}))
+	require.NoError(t, <-done)
+	require.Len(t, pushed, 1)
+	require.Equal(t, "idle", <-pushed)
+}
+
+func TestPromptPushSerializesReentrantAnswerWithoutLockingService(t *testing.T) {
+	svc := NewLocalMCPService()
+	defer svc.Close()
+	var pushes []string
+	svc.SetOnMobilePush(func(kind, id string) {
+		if kind == "input_needed" {
+			prompts := svc.PendingPrompts(id)
+			require.Len(t, prompts, 1)
+			require.NoError(t, svc.AnswerPrompt(id, prompts[0].PromptID, types.PromptAnswer{Answer: strPtr("ok")}))
+		}
+		pushes = append(pushes, kind)
+	})
+	_, err := svc.askUser(context.Background(), "Question?", "", "chat", nil)
+	require.NoError(t, err)
+	require.Empty(t, svc.PendingPrompts("chat"))
+	require.Equal(t, []string{"input_needed", "idle"}, pushes)
+}

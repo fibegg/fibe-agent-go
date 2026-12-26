@@ -51,6 +51,11 @@ type promptResult struct {
 	err   error
 }
 
+type promptPush struct {
+	kind   string
+	openID string // empty for an idle/working transition
+}
+
 type pendingEntry struct {
 	seq      uint64
 	prompt   types.PendingPrompt
@@ -74,20 +79,21 @@ type LocalMCPService struct {
 	log        *logger.Logger
 	askTimeout time.Duration
 
-	mu               sync.Mutex
-	nextSeq          uint64
-	pending          map[string]*pendingEntry
-	attachmentTurns  map[string]*turnAttachmentBinding
-	subscribers      []eventSubscriber
-	fallbackMode     string
-	modeGetter       func() string
-	modeSetter       func(mode string) string
-	titleSetter      func(conversationID, title string)
-	attachFileHook   AttachFileFunc
-	hasListener      func(conversationID string) bool
-	isProcessing     func(conversationID string) bool
-	onNotify         func(conversationID, message, level string)
-	onMobilePush     func(kind, conversationID string)
+	mu              sync.Mutex
+	nextSeq         uint64
+	pending         map[string]*pendingEntry
+	promptPushes    map[string][]promptPush
+	attachmentTurns map[string]*turnAttachmentBinding
+	subscribers     []eventSubscriber
+	fallbackMode    string
+	modeGetter      func() string
+	modeSetter      func(mode string) string
+	titleSetter     func(conversationID, title string)
+	attachFileHook  AttachFileFunc
+	hasListener     func(conversationID string) bool
+	isProcessing    func(conversationID string) bool
+	onNotify        func(conversationID, message, level string)
+	onMobilePush    func(kind, conversationID string)
 }
 
 // NewLocalMCPService creates a LocalMCPService with optional configuration.
@@ -113,6 +119,7 @@ func NewLocalMCPService(cfgs ...LocalMCPConfig) *LocalMCPService {
 		log:             logger.New("LocalMcpService"),
 		askTimeout:      timeout,
 		pending:         make(map[string]*pendingEntry),
+		promptPushes:    make(map[string][]promptPush),
 		attachmentTurns: make(map[string]*turnAttachmentBinding),
 		fallbackMode:    types.DefaultAgentMode,
 		modeGetter:      cfg.ModeGetter,
@@ -484,7 +491,7 @@ func (s *LocalMCPService) askUser(
 		Type: types.WSEventAskUserPrompt,
 		Data: promptToEventData(prompt),
 	})
-	s.notifyMobile("input_needed", conversationID)
+	s.notifyMobile(conversationID, promptPush{kind: "input_needed", openID: prompt.PromptID})
 
 	res, err := s.awaitPending(ctx, entry, false)
 	if err != nil {
@@ -523,7 +530,7 @@ func (s *LocalMCPService) confirmAction(
 		Type: types.WSEventConfirmActionPrompt,
 		Data: promptToEventData(prompt),
 	})
-	s.notifyMobile("approval_needed", conversationID)
+	s.notifyMobile(conversationID, promptPush{kind: "approval_needed", openID: prompt.PromptID})
 
 	res, err := s.awaitPending(ctx, entry, false)
 	if err != nil {
@@ -574,7 +581,7 @@ func (s *LocalMCPService) AskForm(
 		Type: types.WSEventAskUserPrompt,
 		Data: promptToEventData(prompt),
 	})
-	s.notifyMobile("input_needed", conversationID)
+	s.notifyMobile(conversationID, promptPush{kind: "input_needed", openID: prompt.PromptID})
 
 	val, err := s.awaitPending(ctx, entry, true)
 	if err != nil {
@@ -866,20 +873,43 @@ func (s *LocalMCPService) emitPromptClosed(prompt types.PendingPrompt, stillWait
 		if isProcessing != nil && isProcessing(prompt.ConversationID) {
 			kind = "working"
 		}
-		s.notifyMobile(kind, prompt.ConversationID)
+		s.notifyMobile(prompt.ConversationID, promptPush{kind: kind})
 	}
 }
 
-func (s *LocalMCPService) notifyMobile(kind, conversationID string) {
+// Subscriptions and mobile callbacks may synchronously answer a question
+// or open another. Recheck pending state after subscribers run, and let one
+// caller drain each conversation without holding the service lock on hooks.
+func (s *LocalMCPService) notifyMobile(conversationID string, update promptPush) {
 	if conversationID == "" {
 		return
 	}
 	s.mu.Lock()
-	fn := s.onMobilePush
-	s.mu.Unlock()
-	if fn != nil {
-		fn(kind, conversationID)
+	if s.onMobilePush == nil {
+		s.mu.Unlock()
+		return
 	}
+	pending := s.promptPushes[conversationID]
+	s.promptPushes[conversationID] = append(pending, update)
+	if len(pending) > 0 {
+		s.mu.Unlock()
+		return
+	}
+	for len(s.promptPushes[conversationID]) > 0 {
+		next := s.promptPushes[conversationID][0]
+		valid := s.pending[next.openID] != nil
+		if next.openID == "" {
+			valid = !s.hasPendingForConversationLocked(conversationID)
+		}
+		if fn := s.onMobilePush; valid && fn != nil {
+			s.mu.Unlock()
+			fn(next.kind, conversationID)
+			s.mu.Lock()
+		}
+		s.promptPushes[conversationID] = s.promptPushes[conversationID][1:]
+	}
+	delete(s.promptPushes, conversationID)
+	s.mu.Unlock()
 }
 
 func (s *LocalMCPService) emit(event OutboundEvent) {
