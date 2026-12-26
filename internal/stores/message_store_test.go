@@ -1375,3 +1375,161 @@ func TestAdmissionRecoveryDoesNotRenewUnprovedReplies(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryLaterDeliveryCheckpoints(t *testing.T) {
+	for _, step := range []string{"readmit", "start", "outcome", "completion", "failed"} {
+		for phase, label := range []string{"guard", "history", "confirmation"} {
+			t.Run(step+"/"+label, func(t *testing.T) {
+				dir := t.TempDir()
+				s := openTestMessageStore(t, dir, "encrypted")
+				gen, err := s.DeliveryGeneration()
+				require.NoError(t, err)
+				first, _ := admitHelper(t, s, gen, "first")
+				id, _ := admitHelper(t, s, gen, "interrupted")
+				sibling, _ := admitHelper(t, s, gen, "waiting")
+				cancelled, _ := admitHelper(t, s, gen, "cancelled")
+				require.NoError(t, s.FlushRequestAdmission(gen))
+				cancelledOK, err := s.CancelQueuedRequest(cancelled)
+				require.NoError(t, err)
+				require.True(t, cancelledOK)
+				require.NoError(t, s.MarkRequestRunning(first))
+				answer, err := s.Add(AddMessageOptions{Role: "assistant", Body: "earlier <reply> & text", ReplyRequestID: first})
+				require.NoError(t, err)
+				require.NoError(t, s.CommitScheduledReply(first, answer.ID, nil))
+				want := "pending"
+				var affectedReply types.StoredMessage
+				if step == "completion" || step == "failed" {
+					want = "outcome_unknown"
+					require.NoError(t, s.MarkRequestRunning(id))
+					affectedReply, err = s.Add(AddMessageOptions{Role: "assistant", Body: "uncertain reply", ReplyRequestID: id})
+					require.NoError(t, err)
+				}
+				rename := s.fs.rename
+				calls := 0
+				s.fs.rename = func(from, to string) error {
+					calls++
+					if calls == phase+1 {
+						return errors.New("short disk failure")
+					}
+					return rename(from, to)
+				}
+				switch step {
+				case "readmit":
+					err = s.FlushRequestAdmission(gen)
+				case "start":
+					err = s.MarkRequestRunning(id)
+				case "outcome":
+					err = s.SaveRequestOutcome(id, types.StoredApiRequestOutcome{Accepted: true})
+				case "completion":
+					err = s.CommitScheduledReply(id, affectedReply.ID, nil)
+				case "failed":
+					err = s.MarkRequestFailed(id, &ReplyProof{ReplyMessageID: affectedReply.ID})
+				}
+				s.fs.rename = rename
+				require.ErrorContains(t, err, "short disk failure")
+				require.False(t, s.CanAcceptDelivery(gen))
+				peer := openTestMessageStore(t, dir, "encrypted")
+				require.False(t, peer.PrepareDelivery(gen))
+				require.False(t, s.PrepareDelivery(uuid.NewString()))
+				_, ok := s.GetCommittedRequestState(id, gen)
+				require.False(t, ok)
+				require.True(t, s.PrepareDelivery(gen))
+
+				check := func(store *MessageStore) {
+					t.Helper()
+					require.True(t, store.WasRequestCancelled(cancelled))
+					earlier, ok := store.GetCommittedRequestState(first, gen)
+					require.True(t, ok)
+					require.NotNil(t, earlier.ReplyMessageID)
+					require.Equal(t, answer.ID, *earlier.ReplyMessageID)
+					interrupted, ok := store.GetCommittedRequestState(id, gen)
+					require.True(t, ok)
+					require.Equal(t, want, interrupted.ExecutionState)
+					require.Nil(t, interrupted.ReplyMessageID)
+					queued, ok := store.GetCommittedRequestState(sibling, gen)
+					require.True(t, ok)
+					require.Equal(t, "pending", queued.ExecutionState)
+				}
+				retry, err := s.AdmitScheduledRequest(ScheduledRequestAdmission{
+					RequestID: id, Text: "interrupted", Fingerprint: "interrupted", StoreGeneration: gen,
+				})
+				if want == "pending" {
+					require.NoError(t, err)
+					require.Equal(t, id, retry.ID)
+				} else {
+					require.ErrorIs(t, err, ErrRequestOutcomeUnknown)
+				}
+				check(s)
+				fresh := ScheduledRequestAdmission{RequestID: uuid.NewString(), Text: "later", Fingerprint: "later", StoreGeneration: gen}
+				_, err = s.AdmitScheduledRequest(fresh)
+				require.NoError(t, err)
+				require.NoError(t, s.MarkRequestRunning(fresh.RequestID))
+				require.NoError(t, s.Close())
+				check(openTestMessageStore(t, dir, "encrypted"))
+			})
+		}
+	}
+}
+
+func TestInterruptedSettlementStillRequiresTheOriginalProof(t *testing.T) {
+	for _, name := range []string{"another outage", "earlier reply edited", "receipt set changed", "cancellation changed"} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestMessageStore(t, t.TempDir())
+			gen, err := s.DeliveryGeneration()
+			require.NoError(t, err)
+			earlier, _ := admitHelper(t, s, gen, "done")
+			id, _ := admitHelper(t, s, gen, "interrupted")
+			require.NoError(t, s.FlushRequestAdmission(gen))
+			require.NoError(t, s.MarkRequestRunning(earlier))
+			answer, err := s.Add(AddMessageOptions{Role: "assistant", ReplyRequestID: earlier, Body: "original"})
+			require.NoError(t, err)
+			require.NoError(t, s.CommitScheduledReply(earlier, answer.ID, nil))
+			require.NoError(t, s.MarkRequestRunning(id))
+			rename := s.fs.rename
+			s.fs.rename = func(from, to string) error {
+				if to == s.StorePath() {
+					return errors.New("unavailable")
+				}
+				return rename(from, to)
+			}
+			err = s.MarkRequestFailed(id, nil)
+			require.ErrorContains(t, err, "unavailable")
+			if name == "another outage" {
+				require.False(t, s.PrepareDelivery(gen))
+				require.False(t, s.CanAcceptDelivery(gen))
+			}
+			s.fs.rename = rename
+			switch name {
+			case "earlier reply edited":
+				require.True(t, s.UpdateBody(answer.ID, "revised"))
+			case "receipt set changed":
+				admitHelper(t, s, gen, "new unconfirmed request")
+				require.False(t, s.PrepareDelivery(gen))
+				return
+			case "cancellation changed":
+				meta, err := s.readGenerationMetadataNoLock()
+				require.NoError(t, err)
+				meta.Cancelled = []string{id}
+				data, err := json.Marshal(meta)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(s.GenerationPath(), data, 0600))
+				require.False(t, s.PrepareDelivery(gen))
+				require.True(t, s.WasRequestCancelled(id))
+				return
+			}
+			require.True(t, s.PrepareDelivery(gen))
+			state, ok := s.GetCommittedRequestState(id, gen)
+			require.True(t, ok)
+			require.Equal(t, "outcome_unknown", state.ExecutionState)
+			require.Nil(t, state.ReplyMessageID)
+			prior, ok := s.GetCommittedRequestState(earlier, gen)
+			require.True(t, ok)
+			require.Equal(t, "completed", prior.ExecutionState)
+			if name == "earlier reply edited" {
+				require.Nil(t, prior.ReplyMessageID)
+			} else {
+				require.NotNil(t, prior.ReplyMessageID)
+			}
+		})
+	}
+}

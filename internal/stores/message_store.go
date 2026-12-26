@@ -34,15 +34,16 @@ type snapshotFailure struct {
 	writer     string
 	directory  string
 	generation string
-	admission  *failedAdmission
+	checkpoint *failedCheckpoint
 }
 
-// A new request never reached the provider. Recovery must first prove the
-// request was removed, without changing any prior receipt or cancellation.
-type failedAdmission struct {
-	requestID    string
-	guard        *generationMetadata
-	priorHistory *[sha256.Size]byte
+// Retain the exact pre-write proof and distinguish a new request that
+// must be removed from an interrupted settlement that must never replay.
+type failedCheckpoint struct {
+	newRequestID  string
+	interruptedID string
+	guard         *generationMetadata
+	priorHistory  *[sha256.Size]byte
 }
 
 func canonicalStorePath(p string) string {
@@ -125,6 +126,8 @@ type generationMetadata struct {
 
 type checkpointOptions struct {
 	newRequestID       string
+	retryWrite         bool
+	interruptedID      string
 	cancelID           string
 	requirePublication bool
 }
@@ -338,7 +341,7 @@ func (s *MessageStore) mayCarrySnapshot(meta *generationMetadata) bool {
 	unavailablePathsMu.RLock()
 	failure, latched := unavailablePaths[key]
 	unavailablePathsMu.RUnlock()
-	return !latched || (failure != nil && failure.admission == nil &&
+	return !latched || (failure != nil && failure.checkpoint == nil &&
 		failure.writer == s.writerID && failure.generation == meta.Generation &&
 		failure.directory == meta.Publication.Directory)
 }
@@ -932,21 +935,22 @@ func (s *MessageStore) rememberFailure(failure snapshotFailure) {
 	defer unavailablePathsMu.Unlock()
 	if prior, exists := unavailablePaths[key]; exists {
 		if prior == nil || prior.writer != failure.writer || prior.directory != failure.directory ||
-			prior.generation != failure.generation || failure.admission != nil {
+			prior.generation != failure.generation || failure.checkpoint != nil {
 			unavailablePaths[key] = nil
 			return
 		}
-		// A failed retry still needs the original admission guard.
-		failure.admission = prior.admission
+		// A failed retry still needs the original checkpoint guard.
+		failure.checkpoint = prior.checkpoint
 	}
 	unavailablePaths[key] = &failure
 }
 
 // rollbackDigest identifies the exact plaintext of an open history file. The
 // ordinary writer escapes HTML characters, whereas the checkpoint writer does
-// not. Both writers encrypt with fresh randomness. Only failed admissions pay
-// for reading the previous publication and comparing the rollback.
-func (s *MessageStore) rollbackDigest(f *os.File) (string, *[sha256.Size]byte) {
+// not. Both writers encrypt with fresh randomness. During interrupted
+// settlement, compare all rows except the affected request and its unproven
+// answers. That request can only become outcome_unknown, without a reply.
+func (s *MessageStore) rollbackDigest(f *os.File, interruptedID string) (string, *[sha256.Size]byte) {
 	version, err := FDFileVersion(f.Fd())
 	if err != nil {
 		return "", nil
@@ -966,6 +970,28 @@ func (s *MessageStore) rollbackDigest(f *os.File) (string, *[sha256.Size]byte) {
 		}
 		data = []byte(plain)
 	}
+	if interruptedID != "" {
+		var rows []json.RawMessage
+		if err := json.Unmarshal(data, &rows); err != nil {
+			return "", nil
+		}
+		kept := rows[:0]
+		for _, raw := range rows {
+			var row types.StoredMessage
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return "", nil
+			}
+			if (row.ID == interruptedID && row.Role == "user") ||
+				(row.ReplyRequestID == interruptedID && row.Role == "assistant") {
+				continue
+			}
+			kept = append(kept, raw)
+		}
+		data, err = json.Marshal(kept)
+		if err != nil {
+			return "", nil
+		}
+	}
 	if bytes.ContainsAny(data, "<>&") {
 		var escaped bytes.Buffer
 		json.HTMLEscape(&escaped, data)
@@ -975,9 +1001,55 @@ func (s *MessageStore) rollbackDigest(f *os.File) (string, *[sha256.Size]byte) {
 	return version, &digest
 }
 
-// PrepareDelivery retries a failed snapshot or rolled-back new admission.
-// Reads and background workers never lift a latch. Failures after acceptance
-// remain closed until retirement or restart.
+// recoverReceiptSet allows the original writer to re-save only the approved
+// set of receipts. For a failed settlement, retire the running receipt as
+// unknown before the retry flush. Never publish its unconfirmed answer.
+func (s *MessageStore) recoverReceiptSet(failure *failedCheckpoint, meta *generationMetadata, restore bool) bool {
+	if failure.newRequestID != "" {
+		return true // Caller has already verified removal.
+	}
+	if meta.Publication == nil || meta.Publication.ReceiptStates == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	approved := func() bool {
+		return reflect.DeepEqual(s.receiptDigestsLocked(meta.Generation), *meta.Publication.ReceiptStates)
+	}
+	if failure.interruptedID == "" {
+		return approved()
+	}
+	target := s.indexByID[failure.interruptedID]
+	if target == nil || target.Role != "user" || target.ApiRequest == nil {
+		return false
+	}
+	request := target.ApiRequest
+	if request.StoreGeneration != meta.Generation || request.ReplyMessageID != "" || request.ReplyPublication != nil ||
+		(request.State != "running" && request.State != "outcome_unknown") {
+		return false
+	}
+	// A repeated flush may already have the conservative state in memory.
+	// Verify its original running state against the same immutable guard.
+	current := request.State
+	request.State = "running"
+	matched := approved()
+	request.State = current
+	if !matched || (restore && current != "outcome_unknown") {
+		return false
+	}
+	if current == "running" {
+		request.State = "outcome_unknown"
+		s.writeSeq++
+	}
+	if restore {
+		updated := s.receiptDigestsLocked(meta.Generation)
+		meta.Publication.ReceiptStates = &updated
+	}
+	return true
+}
+
+// PrepareDelivery retries a failed snapshot or a proven rollback.
+// Reads and background workers never lift a latch.
 func (s *MessageStore) PrepareDelivery(generation string) bool {
 	key := canonicalStorePath(s.storePath)
 	unavailablePathsMu.RLock()
@@ -993,7 +1065,7 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 		s.proofMu.Lock()
 		defer s.proofMu.Unlock()
 		s.mu.RLock()
-		blocked := s.suspended || s.closed || (failure.admission != nil && s.indexByID[failure.admission.requestID] != nil)
+		blocked := s.suspended || s.closed || (failure.checkpoint != nil && failure.checkpoint.newRequestID != "" && s.indexByID[failure.checkpoint.newRequestID] != nil)
 		s.mu.RUnlock()
 		if blocked || !s.matchesGenerationNoLock(generation) || s.tombstoned() {
 			return false
@@ -1005,17 +1077,17 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 		// Flush replaced the file. Only a live rollback to the entire previously
 		// confirmed history can carry its reply proof onto that replacement.
 		var recoveredFile string
-		if restore && failure.admission != nil && failure.admission.priorHistory != nil {
+		if restore && failure.checkpoint != nil && failure.checkpoint.priorHistory != nil {
 			f, err := os.Open(s.storePath)
 			if err != nil {
 				return false
 			}
-			version, digest := s.rollbackDigest(f)
+			version, digest := s.rollbackDigest(f, failure.checkpoint.interruptedID)
 			_ = f.Close()
 			if digest == nil {
 				return false
 			}
-			if *digest == *failure.admission.priorHistory {
+			if *digest == *failure.checkpoint.priorHistory {
 				recoveredFile = version
 			}
 		}
@@ -1023,13 +1095,13 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 		if err != nil || meta == nil || meta.Generation != generation || (meta.Publication != nil && meta.Publication.Directory != dir) {
 			return false
 		}
-		if failure.admission == nil {
+		if failure.checkpoint == nil {
 			return !meta.Unconfirmed
 		}
 
 		// The phase-one guard may or may not have reached disk. The generation,
 		// receipt proofs and cancellation fence must match the pre-send state.
-		expected := *failure.admission.guard
+		expected := *failure.checkpoint.guard
 		expected.Unconfirmed = meta.Unconfirmed
 		if !reflect.DeepEqual(&expected, meta) {
 			return false
@@ -1037,8 +1109,11 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 		unavailablePathsMu.RLock()
 		current := unavailablePaths[key] == failure
 		unavailablePathsMu.RUnlock()
-		if !current || !restore {
-			return current
+		if !current || !s.recoverReceiptSet(failure.checkpoint, meta, restore) {
+			return false
+		}
+		if !restore {
+			return true
 		}
 
 		if recoveredFile != "" && meta.Publication != nil {
@@ -1046,7 +1121,7 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 			if ok, err := s.matchesPublication(meta.Publication); err != nil || !ok {
 				return false
 			}
-		} else if !meta.Unconfirmed {
+		} else if !meta.Unconfirmed && failure.checkpoint.interruptedID == "" {
 			return true
 		}
 		meta.Unconfirmed = false
@@ -1881,6 +1956,7 @@ func (s *MessageStore) FlushNewRequestAdmission(generation, requestID string) er
 func (s *MessageStore) FlushRequestAdmission(generation string) error {
 	return s.checkpoint(generation, nil, checkpointOptions{
 		requirePublication: generation != "",
+		retryWrite:         generation != "",
 	})
 }
 
@@ -1930,7 +2006,7 @@ func (s *MessageStore) SaveRequestOutcome(id string, outcome types.StoredApiRequ
 				request.Outcome = previous
 			}
 		}, nil
-	}, checkpointOptions{requirePublication: true})
+	}, checkpointOptions{requirePublication: true, retryWrite: true})
 }
 
 // UpdateRequestState transitions request id to state via a two-phase durable checkpoint,
@@ -1955,6 +2031,10 @@ func (s *MessageStore) UpdateRequestState(id string, state string, reply *ReplyP
 		}
 	}
 
+	var interruptedID string
+	if state != "running" {
+		interruptedID = id
+	}
 	err := s.checkpoint(gen, func(replyEpoch any) (func() func(), error) {
 		s.mu.RLock()
 		cur := s.indexByID[id]
@@ -2012,6 +2092,8 @@ func (s *MessageStore) UpdateRequestState(id string, state string, reply *ReplyP
 		}, nil
 	}, checkpointOptions{
 		requirePublication: state == "running" || reply != nil,
+		retryWrite:         true,
+		interruptedID:      interruptedID,
 	})
 	if err != nil {
 		return err
@@ -2329,6 +2411,7 @@ func (s *MessageStore) checkpoint(
 		var rollback func()
 		var recoveryGuard *generationMetadata
 		var priorFile *os.File
+		var retryWrite bool
 		var directory string
 
 		fail := func(err error, holdingProofMu bool) error {
@@ -2340,16 +2423,16 @@ func (s *MessageStore) checkpoint(
 			if errors.Is(err, ErrStoreGenerationChanged) && rollback == nil {
 				return err
 			}
-			if holdingProofMu && opts.newRequestID != "" && rollback == nil && recoveryGuard != nil {
-				admission := &failedAdmission{requestID: opts.newRequestID, guard: recoveryGuard}
+			if holdingProofMu && recoveryGuard != nil && (retryWrite || (opts.newRequestID != "" && rollback == nil)) {
+				checkpoint := &failedCheckpoint{newRequestID: opts.newRequestID, interruptedID: opts.interruptedID, guard: recoveryGuard}
 				if priorFile != nil {
-					if version, digest := s.rollbackDigest(priorFile); version == recoveryGuard.Publication.File {
-						admission.priorHistory = digest
+					if version, digest := s.rollbackDigest(priorFile, opts.interruptedID); version == recoveryGuard.Publication.File {
+						checkpoint.priorHistory = digest
 					}
 				}
 				s.rememberFailure(snapshotFailure{
 					writer: s.writerID, directory: directory, generation: generation,
-					admission: admission,
+					checkpoint: checkpoint,
 				})
 				return err
 			}
@@ -2448,8 +2531,8 @@ func (s *MessageStore) checkpoint(
 
 		if canPublish {
 			// A failed confirmation can leave the new file at the active path.
-			// Keep the previous inode available until this admission finishes.
-			if opts.newRequestID != "" && previous != nil {
+			// Keep the previous inode available until this checkpoint finishes.
+			if (opts.newRequestID != "" || opts.retryWrite) && previous != nil {
 				if f, err := os.Open(s.storePath); err == nil {
 					priorFile = f
 					defer f.Close()
@@ -2466,6 +2549,7 @@ func (s *MessageStore) checkpoint(
 				return fail(mErr, true)
 			}
 			if _, wErr := s.writeDurably(s.generationPath, string(guardJSON), false, true); wErr != nil {
+				retryWrite = opts.retryWrite
 				return fail(wErr, true)
 			}
 		}
@@ -2492,6 +2576,7 @@ func (s *MessageStore) checkpoint(
 
 		file, err := s.writeDurably(s.storePath, payload, canPublish, true)
 		if err != nil {
+			retryWrite = opts.retryWrite
 			return fail(err, true)
 		}
 		s.mu.Lock()
@@ -2528,6 +2613,7 @@ func (s *MessageStore) checkpoint(
 			// History and directory are already synced. Omit dir sync on the final proof rename
 			// so a post-proof dir sync failure can never reject an exposed settlement.
 			if _, wErr := s.writeDurably(s.generationPath, string(confirmedJSON), false, false); wErr != nil {
+				retryWrite = opts.retryWrite
 				return fail(wErr, true)
 			}
 			s.attributionFile, s.attributionDigest = file, digest

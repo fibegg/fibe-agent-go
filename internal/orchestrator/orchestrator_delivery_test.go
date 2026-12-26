@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1626,4 +1627,63 @@ func TestStructuredNumbersAcrossValidationPublicationReloadAndReplay(t *testing.
 			}
 		})
 	}
+}
+
+func TestFailedSettlementDoesNotReplayOrBlockTheNextRequest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod cannot make a temporary directory unwritable to root")
+	}
+	calls := make(chan string, 4)
+	finish := make(chan struct{})
+	release := sync.OnceFunc(func() { close(finish) })
+	defer release()
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			calls <- prompt
+			select {
+			case <-finish:
+				onChunk("answer")
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
+	const conv = conversation.InboxConversationID
+	scope := h.orch.ResolveDeliveryScope(conv, true)
+	require.True(t, scope.Accepted)
+	store := h.convMgr.Get(conv).MessageStore
+	dir := filepath.Dir(store.StorePath())
+	first := SendMessageRequest{Text: "first", ConversationID: conv, RequestID: uuid.NewString(), StoreGeneration: scope.StoreGeneration}
+	result, err := h.orch.SendMessageFromAPI(t.Context(), first)
+	require.NoError(t, err)
+	require.True(t, result.Accepted)
+	waitForCondition(t, 5*time.Second, "provider started", func() bool { return len(calls) == 1 })
+	require.NoError(t, os.Chmod(dir, 0500))
+	defer os.Chmod(dir, 0700)
+	release()
+	waitForCondition(t, 5*time.Second, "settlement rejected", func() bool {
+		return !h.orch.IsProcessing() && !store.CanAcceptDelivery(scope.StoreGeneration)
+	})
+	require.NoError(t, os.Chmod(dir, 0700))
+	replay, err := h.orch.SendMessageFromAPI(t.Context(), first)
+	require.NoError(t, err)
+	require.False(t, replay.Accepted)
+	require.Equal(t, "REQUEST_OUTCOME_UNKNOWN", replay.Error)
+	require.Len(t, calls, 1)
+
+	next := first
+	next.Text = "next"
+	next.RequestID = uuid.NewString()
+	result, err = h.orch.SendMessageFromAPI(t.Context(), next)
+	require.NoError(t, err)
+	require.True(t, result.Accepted)
+	waitForCondition(t, 5*time.Second, "next request completed", func() bool {
+		state, ok := store.GetCommittedRequestState(next.RequestID, next.StoreGeneration)
+		return ok && state.ExecutionState == "completed" && state.ReplyMessageID != nil && !h.orch.IsProcessing()
+	})
+	require.Len(t, calls, 2)
+	// The Agent may prefix the user's prompt with the current mode.
+	require.True(t, strings.HasSuffix(<-calls, first.Text))
+	require.True(t, strings.HasSuffix(<-calls, next.Text))
 }
