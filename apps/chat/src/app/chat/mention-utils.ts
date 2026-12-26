@@ -66,7 +66,7 @@ export function parseMessageBodyParts(body: string): MessageBodyPart[] {
   const markdown = new MarkdownCode();
   // Mask only @ signs so every match still points into the original body.
   const searchable = body.split('\n').map((line) =>
-    markdown.line(line).map(({ text, code }) => code ? text.replaceAll('@', ' ') : text).join('')
+    markdown.line(line).map(({ text, code }) => code ? text.replace(/@/g, ' ') : text).join('')
   ).join('\n');
   const parts: MessageBodyPart[] = [];
   let lastEnd = 0;
