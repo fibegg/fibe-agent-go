@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -372,8 +373,14 @@ func TestPiStrategyEndToEnd(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	var errA, errB error
-	go func() { defer wg.Done(); errA = a.ExecutePromptStreaming(context.Background(), "a", model, func(string) {}, nil, "", nil) }()
-	go func() { defer wg.Done(); errB = b.ExecutePromptStreaming(context.Background(), "b", model, func(string) {}, nil, "", nil) }()
+	go func() {
+		defer wg.Done()
+		errA = a.ExecutePromptStreaming(context.Background(), "a", model, func(string) {}, nil, "", nil)
+	}()
+	go func() {
+		defer wg.Done()
+		errB = b.ExecutePromptStreaming(context.Background(), "b", model, func(string) {}, nil, "", nil)
+	}()
 	wg.Wait()
 	require.NoError(t, errA)
 	require.NoError(t, errB)
@@ -509,4 +516,28 @@ func TestPiStrategyEndToEnd(t *testing.T) {
 	err = makeStrategy("missing").ExecutePromptStreaming(context.Background(), "hello", model, func(string) {}, nil, "", nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Could not launch Pi")
+}
+
+func TestPiCrossDeviceSessionInstall(t *testing.T) {
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "fork.jsonl"), filepath.Join(dir, "session.jsonl")
+	move := func(string, string) error {
+		return &os.LinkError{Op: "rename", Old: source, New: target, Err: syscall.EXDEV}
+	}
+	require.NoError(t, os.WriteFile(source, []byte("original"), 0644))
+	require.NoError(t, installSession(source, target, move))
+	require.NoFileExists(t, source)
+	info, err := os.Stat(target)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	require.NoError(t, os.WriteFile(source, []byte("late"), 0600))
+	require.ErrorIs(t, installSession(source, target, move), os.ErrExist)
+	for file, want := range map[string]string{source: "late", target: "original"} {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.Equal(t, want, string(data))
+	}
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
 }

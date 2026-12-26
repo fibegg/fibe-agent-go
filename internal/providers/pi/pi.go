@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/fibegg/fibe-agent-go/internal/provider"
@@ -800,10 +801,43 @@ func (s *Strategy) AdoptSessionE(file string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return err
 	}
-	if err := os.Rename(file, target); err != nil {
+	return installSession(file, target, os.Rename)
+}
+
+func installSession(source, target string, rename func(string, string) error) error {
+	if err := rename(source, target); err == nil {
+		return os.Chmod(target, 0600)
+	} else if !errors.Is(err, syscall.EXDEV) {
 		return err
 	}
-	return os.Chmod(target, 0o600)
+
+	// Fork staging and conversation data can be on different volumes.
+	// Publish only the fully written copy and never replace a concurrent fork.
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".pi-fork-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = io.Copy(tmp, in)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Link(tmp.Name(), target); err != nil {
+		return err
+	}
+	return os.Remove(source)
 }
 
 // ClearSession removes the transcript. The runtime of the conversation must be stopped, because it keeps the file open.
