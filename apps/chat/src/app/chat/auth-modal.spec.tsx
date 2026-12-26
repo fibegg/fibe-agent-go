@@ -10,6 +10,29 @@ const DEFAULT_AUTH_MODAL: AuthModalState = {
 };
 
 describe('AuthModal', () => {
+  it('discards the pending code and re-enables submission on the next challenge', () => {
+    const onSubmitCode = vi.fn();
+    const modal = (open: boolean) => (
+      <AuthModal
+        open={open}
+        authModal={{ ...DEFAULT_AUTH_MODAL, authUrl: 'https://auth.example.com' }}
+        onClose={vi.fn()}
+        onSubmitCode={onSubmitCode}
+      />
+    );
+    const { rerender } = render(modal(true));
+    const submit = (value: string) => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }));
+    };
+    submit('first');
+    rerender(modal(false));
+    rerender(modal(true));
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('');
+    submit('second');
+    expect(onSubmitCode.mock.calls).toEqual([['first'], ['second']]);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

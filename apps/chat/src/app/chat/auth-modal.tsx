@@ -16,18 +16,20 @@ interface AuthModalProps {
   onSubmitCode: (code: string) => void;
 }
 
-export function AuthModal({
-  open,
+export function AuthModal({ open, ...props }: AuthModalProps) {
+  // Closing a challenge must also discard its input and pending-submit state.
+  return open ? <AuthChallenge {...props} /> : null;
+}
+
+function AuthChallenge({
   authModal,
   onClose,
   onSubmitCode,
-}: AuthModalProps) {
+}: Omit<AuthModalProps, 'open'>) {
   const t = useT();
   const [code, setCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
-
-  if (!open) return null;
 
   const showUrl = authModal.authUrl && !authModal.isManualToken;
   const isDeviceCode = Boolean(
@@ -46,7 +48,7 @@ export function AuthModal({
 
   const handleSubmit = () => {
     const value = codeValue.trim();
-    if (!value && !readOnly) return;
+    if (submitting || (!value && !readOnly)) return;
     setSubmitting(true);
     onSubmitCode(value);
     setCode('');

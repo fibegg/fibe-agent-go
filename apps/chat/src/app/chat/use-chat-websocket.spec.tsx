@@ -1345,6 +1345,38 @@ describe('useChatWebSocket message handlers', () => {
     isAuthenticated.mockReturnValue(true);
   });
 
+  it('can schedule both timers again after switching while disconnected', () => {
+    vi.useFakeTimers();
+    const sockets: MockWS[] = [];
+    class MockWS {
+      close = vi.fn();
+      onclose?: (event: { code: number }) => void;
+      constructor() {
+        sockets.push(this);
+      }
+    }
+    vi.stubGlobal('WebSocket', MockWS);
+    const { result, rerender, unmount } = renderHook(
+      (id: string) => useChatWebSocket(
+        undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, id,
+      ),
+      { wrapper, initialProps: 'first' },
+    );
+    try {
+      act(() => sockets[0].onclose?.({ code: 1006 }));
+      rerender('second');
+      expect(sockets).toHaveLength(2);
+      act(() => sockets[1].onclose?.({ code: 1006 }));
+      act(() => { vi.runAllTimers(); });
+      expect(sockets).toHaveLength(3);
+      expect(result.current.state).toBe(CHAT_STATES.AGENT_OFFLINE);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it('schedules reconnect on unknown close code, and clears timer on open/unmount/reconnect', () => {
     vi.useFakeTimers();
 

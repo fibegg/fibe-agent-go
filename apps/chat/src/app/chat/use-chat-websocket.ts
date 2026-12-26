@@ -645,9 +645,11 @@ export function useChatWebSocket(
       );
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
       }
       if (offlineTimerRef.current) {
         clearTimeout(offlineTimerRef.current);
+        offlineTimerRef.current = null;
       }
       clearResponseTimer();
       wsRef.current?.close();
