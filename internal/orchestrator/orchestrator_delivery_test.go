@@ -1557,3 +1557,73 @@ func TestFailedNewAdmissionRetryRunsOnceAfterStorageRecovers(t *testing.T) {
 	require.Equal(t, "completed", replay.ExecutionState)
 	require.Len(t, calls, 1)
 }
+
+func TestStructuredNumbersAcrossValidationPublicationReloadAndReplay(t *testing.T) {
+	const output = `{"score":9007199254740993}`
+	for _, tc := range []struct{ name, constraint, state string }{
+		{"adjacent integer", `"const":9007199254740992`, "failed"},
+		{"exact integer", `"const":9007199254740993`, "completed"},
+		{"no constraint", `"type":"integer"`, "completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			format := json.RawMessage(`{"type":"json_schema","schema":{"type":"object","properties":{"score":{` + tc.constraint + `}},"required":["score"]}}`)
+			h := newTestHarness(t, func(s *fakeStrategy) {
+				s.executeFn = func(_ context.Context, _, _ string, _ func(string), cb *provider.StreamingCallbacks, _ string, opts *provider.RuntimeOptions) error {
+					value, err := types.ParseStructuredOutput(output)
+					if err != nil {
+						return err
+					}
+					cb.OnStructuredOutput(value)
+					return nil
+				}
+			})
+			const id = conversation.InboxConversationID
+			sess, err := h.orch.SessionRegistry().Create(id, true)
+			require.NoError(t, err)
+			sub := sess.Subscribe(64)
+			defer sub.Unsubscribe()
+			store := h.convMgr.Get(id).MessageStore
+			req := SendMessageRequest{Text: "score", ConversationID: id, ResponseFormat: format, RequestID: uuid.NewString(), StoreGeneration: h.orch.ResolveDeliveryScope(id, true).StoreGeneration}
+			res, err := h.orch.SendMessageFromAPI(t.Context(), req)
+			require.NoError(t, err)
+			require.True(t, res.Accepted)
+			waitForCondition(t, 5*time.Second, "settlement", func() bool {
+				receipt, ok := store.GetCommittedRequestState(req.RequestID, req.StoreGeneration)
+				return ok && (receipt.ExecutionState == "completed" || receipt.ExecutionState == "failed") && !h.orch.IsProcessing()
+			})
+			replay, err := h.orch.SendMessageFromAPI(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, tc.state, replay.ExecutionState)
+			require.Len(t, h.strat.getExecuteCalls(), 1)
+			var chunks, events []string
+			for _, event := range drainEvents(sub, 10*time.Millisecond) {
+				switch event.Type {
+				case types.WSEventStreamChunk:
+					chunks = append(chunks, event.Data["text"].(string))
+				case types.WSEventStructuredOutput:
+					events = append(events, string(mustRawJSON(t, event.Data["output"])))
+				}
+			}
+			receipt, _ := store.GetCommittedRequestState(req.RequestID, req.StoreGeneration)
+			require.Equal(t, tc.state, receipt.ExecutionState)
+			if tc.state == "failed" {
+				require.Nil(t, receipt.ReplyMessageID)
+				require.Empty(t, chunks)
+				require.Empty(t, events)
+				require.Len(t, store.All(), 1)
+				return
+			}
+			require.Equal(t, []string{output}, chunks)
+			require.Equal(t, []string{output}, events)
+			require.NotNil(t, receipt.ReplyMessageID)
+			reopened := stores.NewMessageStore(stores.MessageStoreOptions{DataDir: filepath.Dir(store.StorePath())})
+			defer reopened.Close()
+			for _, history := range []*stores.MessageStore{store, reopened} {
+				msg, ok := history.GetByID(*receipt.ReplyMessageID)
+				require.True(t, ok)
+				require.Equal(t, output, msg.Body)
+				require.Equal(t, output, string(mustRawJSON(t, msg.StructuredOutput)))
+			}
+		})
+	}
+}

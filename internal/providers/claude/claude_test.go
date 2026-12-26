@@ -1561,3 +1561,12 @@ func TestClaudeReservesDuringInitializeAndCancelsOnRemoval(t *testing.T) {
 		require.Empty(t, call.UserMessages)
 	}
 }
+
+func TestStructuredNumbersSurviveSDKMessage(t *testing.T) {
+	const output = `{"scores":[9007199254740993,0.1234567890123456789]}`
+	msg, _ := parseSDKMessage([]byte(`{"type":"result","structured_output":` + output + `}`))
+	require.True(t, msg.HasStructuredOutput)
+	raw, err := json.Marshal(msg.StructuredOutput)
+	require.NoError(t, err)
+	require.Equal(t, output, string(raw))
+}

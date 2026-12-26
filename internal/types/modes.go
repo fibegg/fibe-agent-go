@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/json"
 	"regexp"
 	"regexp/syntax"
 	"strings"
@@ -266,7 +267,7 @@ func WithoutAnnouncedMode(output any) any {
 		return output
 	}
 	switch m["version"].(type) {
-	case float64, int, int64:
+	case float64, int, int64, json.Number:
 	default:
 		return output
 	}

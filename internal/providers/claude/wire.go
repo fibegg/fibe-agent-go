@@ -1248,7 +1248,9 @@ func parseSDKMessage(raw []byte) (SDKMessage, bool) {
 	}
 	if r, ok := fields["structured_output"]; ok {
 		msg.HasStructuredOutput = true
-		_ = json.Unmarshal(r, &msg.StructuredOutput)
+		dec := json.NewDecoder(bytes.NewReader(r))
+		dec.UseNumber()
+		_ = dec.Decode(&msg.StructuredOutput)
 	}
 	if r, ok := fields["usage"]; ok {
 		_ = json.Unmarshal(r, &msg.Usage)

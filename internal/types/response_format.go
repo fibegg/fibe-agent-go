@@ -30,8 +30,8 @@ func (e *StructuredOutputError) Error() string {
 
 // ResponseFormat represents the wire { type: "json_schema", schema: {...} } request field.
 type ResponseFormat struct {
-	Type   string         `json:"type"`
-	Schema map[string]any `json:"schema"`
+	Type   string          `json:"type"`
+	Schema map[string]any  `json:"schema"`
 	Raw    json.RawMessage `json:"-"`
 }
 
@@ -209,10 +209,8 @@ func CompileResponseFormat(raw json.RawMessage) (*CompiledResponseFormat, error)
 		return nil, nil
 	}
 
-	var top any
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	if err := dec.Decode(&top); err != nil {
+	top, err := jsonschema.UnmarshalJSON(bytes.NewReader(trimmed))
+	if err != nil {
 		return nil, &StructuredOutputError{
 			Code:    ErrCodeInvalidResponseFormat,
 			Message: "responseFormat must be an object",
@@ -289,14 +287,11 @@ func CompileResponseFormat(raw json.RawMessage) (*CompiledResponseFormat, error)
 		}
 	}
 
-	// Re-decode schema without json.Number for clean map[string]any usage by strategies
-	var cleanSchema map[string]any
-	_ = json.Unmarshal(schemaBytes, &cleanSchema)
-
+	// Strategies must receive the same numeric constraints as the validator.
 	return &CompiledResponseFormat{
 		Format: ResponseFormat{
 			Type:   "json_schema",
-			Schema: cleanSchema,
+			Schema: schemaObj,
 			Raw:    append(json.RawMessage(nil), trimmed...),
 		},
 		compiled: compiled,
@@ -329,16 +324,8 @@ func ParseStructuredOutput(text string) (any, error) {
 			Message: "The provider did not return valid final JSON.",
 		}
 	}
-	// Also normalize numbers to standard Go any (float64/map/slice) for JSON re-serialization
-	var standard any
-	if err := json.Unmarshal([]byte(text), &standard); err != nil {
-		return nil, &StructuredOutputError{
-			Code:    ErrCodeStructuredOutputInvalid,
-			Message: "The provider did not return valid final JSON.",
-		}
-	}
-	_ = val
-	return standard, nil
+	// Keep json.Number through mode removal, validation and publication.
+	return val, nil
 }
 
 // Validate checks a parsed value against the compiled JSON Schema without type coercion.

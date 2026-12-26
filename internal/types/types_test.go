@@ -221,3 +221,28 @@ func TestReplyModeUnterminatedPrefixHasBoundedLookahead(t *testing.T) {
 		require.Equal(t, raw, first+stream.Push(raw[cut:])+stream.Flush())
 	}
 }
+
+func TestStructuredNumbersKeepProviderSchemaAndModeNormalizationExact(t *testing.T) {
+	const number = "9007199254740993"
+	const score = "1.00000000000000000000001"
+	format := json.RawMessage(`{"type":"json_schema","schema":{"type":"object","properties":{"version":{"const":` + number + `},"score":{"minimum":` + score + `}}}}`)
+	compiled, err := CompileResponseFormat(format)
+	require.NoError(t, err)
+	schema, err := json.Marshal(compiled.Format.Schema)
+	require.NoError(t, err)
+	require.Contains(t, string(schema), `"const":`+number)
+	require.Contains(t, string(schema), `"minimum":`+score)
+	out, err := ParseStructuredOutput(`{"version":` + number + `,"score":` + score + `,"text":"[MODE:BUILD] Hello","a2uiMessages":[]}`)
+	require.NoError(t, err)
+	clean := WithoutAnnouncedMode(out)
+	require.NoError(t, compiled.Validate(clean))
+	require.Equal(t, "Hello", clean.(map[string]any)["text"])
+	encoded, err := json.Marshal(clean)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"version":`+number)
+	require.Contains(t, string(encoded), `"score":`+score)
+	_, err = ParseStructuredOutput(`{"version":1} {}`)
+	require.Error(t, err)
+	_, err = CompileResponseFormat(append(format, ` {}`...))
+	require.Error(t, err)
+}

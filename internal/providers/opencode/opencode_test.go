@@ -1587,3 +1587,13 @@ func TestOpenCodeInterleavedSnapshotsAndDeltas(t *testing.T) {
 		require.Equal(t, tc.want, text.String(), tc.events)
 	}
 }
+
+func TestStructuredNumbersSurviveServerMessage(t *testing.T) {
+	const output = `{"scores":[9007199254740993,0.1234567890123456789]}`
+	msg, ok := decodeOpenCodeMessage(json.RawMessage(`{"role":"assistant","structured":` + output + `}`))
+	require.True(t, ok)
+	require.True(t, msg.HasStructured)
+	raw, err := json.Marshal(msg.Structured)
+	require.NoError(t, err)
+	require.Equal(t, output, string(raw))
+}

@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -715,18 +716,21 @@ func decodeOpenCodeMessage(raw json.RawMessage) (*openCodeMessage, bool) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, false
 	}
-	var m openCodeMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
 		return nil, false
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil {
-		if s, ok := fields["structured"]; ok && len(s) > 0 {
-			m.HasStructured = true
-		}
-		if e, ok := fields["error"]; ok && len(e) > 0 && string(e) != "null" {
-			m.HasError = true
-		}
+	var m openCodeMessage
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		return nil, false
+	}
+	if s, ok := fields["structured"]; ok && len(s) > 0 {
+		m.HasStructured = true
+	}
+	if e, ok := fields["error"]; ok && len(e) > 0 && string(e) != "null" {
+		m.HasError = true
 	}
 	return &m, true
 }

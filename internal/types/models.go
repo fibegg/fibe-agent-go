@@ -1,6 +1,9 @@
 package types
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 // StoredStoryEntry represents one item in an activity's story timeline.
 type StoredStoryEntry struct {
@@ -248,6 +251,15 @@ type StoredMessage struct {
 	Attachments         []AttachmentMetadata `json:"attachments,omitempty"`
 	ApiRequest          *StoredApiRequest    `json:"apiRequest,omitempty"`
 	ReplyRequestID      string               `json:"replyRequestId,omitempty"`
+}
+
+// UnmarshalJSON keeps structured numbers exact on reload and hydration.
+// The receipt, visible body and structured value describe the same reply.
+func (m *StoredMessage) UnmarshalJSON(data []byte) error {
+	type storedMessage StoredMessage
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode((*storedMessage)(m))
 }
 
 // PublicApiRequest omits internal reply-proof fields from StoredApiRequest.
