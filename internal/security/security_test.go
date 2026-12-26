@@ -606,3 +606,17 @@ func mustReadFile(t *testing.T, p string) string {
 	require.NoError(t, err)
 	return string(b)
 }
+
+func TestExplicitAuthorizationNeverFallsBackToAmbientCredentials(t *testing.T) {
+	guard := NewAuthGuard(func() string { return "valid" })
+	for _, headers := range [][]string{{""}, {"Basic ignored"}, {"Bearer valid", "Bearer valid"}} {
+		req := httptest.NewRequest(http.MethodGet, "/api/messages?token=valid", nil)
+		req.Header.Set("X-Agent-Password", "valid")
+		req.AddCookie(&http.Cookie{Name: "agent_token", Value: "valid"})
+		for _, header := range headers {
+			req.Header.Add("Authorization", header)
+		}
+		_, err := guard.Authenticate(req)
+		require.Error(t, err)
+	}
+}

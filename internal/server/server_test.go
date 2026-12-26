@@ -761,3 +761,13 @@ func TestWebSocketTerminalAuthAndPTY(t *testing.T) {
 	require.Contains(t, out.String(), "fibe-pty-ws-ok")
 	_ = termConn.Close(websocket.StatusNormalClosure, "done")
 }
+
+func TestLocalToolCallRequiresLoopbackPeerEvenWithCredentials(t *testing.T) {
+	h := newTestHarness(t, nil, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/local-tool-call", strings.NewReader(`{"tool":"unknown_tool"}`))
+	req.RemoteAddr = "192.0.2.1:5000"
+	req.Header.Set("Authorization", "Bearer "+h.authToken)
+	rec := httptest.NewRecorder()
+	h.app.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+}

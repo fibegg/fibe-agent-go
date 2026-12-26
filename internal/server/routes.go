@@ -1065,6 +1065,10 @@ func (a *App) handleConversationProviderTraffic(w http.ResponseWriter, r *http.R
 }
 
 func (a *App) handleLocalToolCall(w http.ResponseWriter, r *http.Request) {
+	if !security.IsLoopbackRequest(r) {
+		security.WriteHTTPError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
 	var req mcp.LocalToolCallRequest
 	if err := decodeOptionalJSONBody(r, &req); err != nil {
 		security.WriteHTTPError(w, http.StatusBadRequest, "Invalid JSON body")

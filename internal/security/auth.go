@@ -132,9 +132,11 @@ func extractRequestToken(r *http.Request, allowQueryToken bool) string {
 	if r == nil {
 		return ""
 	}
-	authHeader := r.Header.Get("Authorization")
-	if strings.HasPrefix(authHeader, "Bearer ") {
-		return authHeader[len("Bearer "):]
+	if headers := r.Header.Values("Authorization"); len(headers) > 0 {
+		if len(headers) != 1 || !strings.HasPrefix(headers[0], "Bearer ") {
+			return ""
+		}
+		return headers[0][len("Bearer "):]
 	}
 	if pwdHeader := r.Header.Get("X-Agent-Password"); pwdHeader != "" {
 		return pwdHeader
