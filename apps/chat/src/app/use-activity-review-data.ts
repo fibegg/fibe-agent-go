@@ -317,12 +317,13 @@ export function useActivityReviewData(params: UseActivityReviewDataParams) {
         if (cancelled) return;
         if (!res.ok) {
           const text = await res.text();
+          if (cancelled) return;
           setError(text || 'Failed to load activities');
           setActivities([]);
           return;
         }
         const data = (await res.json()) as ActivityReviewData[];
-        setActivities(Array.isArray(data) ? data : []);
+        if (!cancelled) setActivities(Array.isArray(data) ? data : []);
       })
       .catch(() => {
         if (!cancelled) setError('Failed to load activities');
@@ -337,18 +338,28 @@ export function useActivityReviewData(params: UseActivityReviewDataParams) {
 
   useEffect(() => {
     if (loading) return;
+    let cancelled = false;
+    let started = 0;
+    let applied = 0;
     const poll = () => {
+      const request = ++started;
       apiRequest(API_PATHS.ACTIVITIES)
         .then(async (res) => {
           if (!res.ok) return;
           const data = (await res.json()) as ActivityReviewData[];
-          setActivities(Array.isArray(data) ? data : []);
+          if (cancelled || request < applied || !Array.isArray(data)) return;
+          // A failed newer poll must not suppress a still-useful older one.
+          applied = request;
+          setActivities(data);
           setError(null);
         })
         .catch(() => undefined);
     };
     const interval = setInterval(poll, ACTIVITY_POLL_INTERVAL_MS);
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [loading]);
 
   return {

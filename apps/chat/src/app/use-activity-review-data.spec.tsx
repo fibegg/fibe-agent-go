@@ -361,6 +361,41 @@ describe('useActivityReviewData', () => {
     expect(result.current.brainState).toBe('complete');
   });
 
+  it.each(['newer-first', 'older-first', 'newer-fails'])(
+    'orders overlapping successful polls and accepts a newer shorter result, %s', async order => {
+      vi.useFakeTimers();
+      try {
+        const original = SAMPLE_ACTIVITY;
+        const older = { ...original, story: [...original.story, ...original.story] };
+        const latest = { ...original, story: [original.story[0]] };
+        let finishOlder!: () => void;
+        let finishNext!: () => void;
+        mockApiRequest.mockResolvedValueOnce(Response.json([original]))
+          .mockImplementationOnce(() => new Promise(resolve => {
+            finishOlder = () => resolve(Response.json([older]));
+          }))
+          .mockImplementationOnce(() => new Promise(resolve => {
+            finishNext = () => resolve(order === 'newer-fails' ? new Response(null, {status:503}) : Response.json([latest]));
+          }));
+        const { result, unmount } = renderHook(() => useActivityReviewData({}), { wrapper });
+        await flush();
+        act(() => { vi.advanceTimersByTime(8000); });
+        const newerFirst = order !== 'older-first';
+        await act(async () => { (newerFirst ? finishNext : finishOlder)(); });
+        expect(result.current.activities[0].story).toEqual(
+          order === 'newer-fails' ? original.story : newerFirst ? latest.story : older.story,
+        );
+        await act(async () => { (newerFirst ? finishOlder : finishNext)(); });
+        expect(result.current.activities[0].story).toEqual(order === 'newer-fails' ? older.story : latest.story);
+        unmount();
+        act(() => { vi.advanceTimersByTime(8000); });
+        expect(mockApiRequest).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('brainState transitions complete → idle after timeout', async () => {
     vi.useFakeTimers();
     const recentTs = new Date().toISOString();
