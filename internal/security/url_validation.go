@@ -110,7 +110,7 @@ func ValidateRequestURL(method, rawURI string) error {
 func URLValidationMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rawURI := r.RequestURI
-		if rawURI == "" && r.URL != nil {
+		if r.URL != nil && (rawURI == "" || (r.URL.IsAbs() && !strings.HasPrefix(rawURI, "/"))) {
 			rawURI = r.URL.RequestURI()
 		}
 		if err := ValidateRequestURL(r.Method, rawURI); err != nil {

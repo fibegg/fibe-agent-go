@@ -669,3 +669,15 @@ func TestLoginForwardingTrustIsExplicit(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, check("192.0.2.1"))
 	}
 }
+
+func TestAbsoluteFormAPIRequestsUseSameParameterLimits(t *testing.T) {
+	h := URLValidationMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	for _, base := range []string{"", "http://example.test"} {
+		for length, want := range map[int]int{MaxParamLength: http.StatusNoContent, MaxParamLength + 1: http.StatusRequestURITooLong} {
+			req := httptest.NewRequest(http.MethodGet, base+"/api/items/"+strings.Repeat("x", length)+"?query=1", nil)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			require.Equal(t, want, w.Code)
+		}
+	}
+}
