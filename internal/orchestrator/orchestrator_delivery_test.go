@@ -999,3 +999,79 @@ func TestStructuredOutput_ValidInvalidUnsupportedAndInterrupted(t *testing.T) {
 		assert.True(t, okNew)
 	})
 }
+
+func TestForksDoNotShadowTheOriginalDelivery(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+	original, err := h.convMgr.Create("Original")
+	require.NoError(t, err)
+	id := uuid.NewString()
+	store := h.convMgr.Get(original.ID).MessageStore
+	gen, err := store.DeliveryGeneration()
+	require.NoError(t, err)
+	send := SendMessageRequest{RequestID: id, Text: "remember this", ConversationID: original.ID, StoreGeneration: gen, BusyPolicy: BusyPolicyQueue}
+	fp, err := stores.RequestFingerprint(send.Text, original.ID, nil, nil, "queue", nil)
+	require.NoError(t, err)
+	seed := func(target *stores.MessageStore, conv, generation string) {
+		t.Helper()
+		_, err := target.Add(stores.AddMessageOptions{Role: "user", Body: send.Text, Request: &stores.RequestAddition{ID: id, Metadata: types.StoredApiRequest{
+			StoreGeneration: generation, State: "completed", Text: send.Text, ConversationID: conv, Fingerprint: fp, BusyPolicy: "queue",
+		}}})
+		require.NoError(t, err)
+		require.NoError(t, target.SaveRequestOutcome(id, types.StoredApiRequestOutcome{Accepted: true, ConversationID: conv, MessageID: id, ExecutionState: "completed"}))
+	}
+	seed(store, original.ID, gen)
+	check := func(req SendMessageRequest, wantErr string) {
+		t.Helper()
+		res, err := h.orch.SendMessageFromAPI(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, wantErr, res.Error)
+		require.Equal(t, wantErr == "", res.Accepted)
+		if wantErr == "" {
+			require.Equal(t, id, res.MessageID)
+			require.Equal(t, "completed", res.ExecutionState)
+			require.Equal(t, original.ID, res.ConversationID)
+		}
+		require.Len(t, store.All(), 1)
+		require.Empty(t, h.strat.getExecuteCalls())
+	}
+	check(send, "")
+	parent := original.ID
+	for range 2 {
+		fork, err := h.orch.ForkConversation(ctx, parent)
+		require.NoError(t, err)
+		forkStore := h.convMgr.Get(fork.ID).MessageStore
+		_, attributed := forkStore.GetRequestReceipt(id)
+		require.False(t, attributed)
+		require.Len(t, forkStore.All(), 1)
+		for _, newest := range []string{fork.ID, original.ID} {
+			require.Eventually(t, func() bool {
+				h.convMgr.Touch(newest)
+				order := h.convMgr.List()
+				return order[0].ID == newest && order[0].LastMessageAt > order[1].LastMessageAt
+			}, time.Second, time.Millisecond)
+			check(send, "")
+		}
+		other := send
+		other.ConversationID = fork.ID
+		other.StoreGeneration, err = forkStore.DeliveryGeneration()
+		require.NoError(t, err)
+		check(other, "REQUEST_ID_CONFLICT")
+		parent = fork.ID
+	}
+	changed := send
+	changed.Text = "different"
+	check(changed, "REQUEST_ID_CONFLICT")
+	changed = send
+	changed.StoreGeneration = uuid.NewString()
+	check(changed, "STORE_GENERATION_CHANGED")
+
+	// Two attributed histories are ambiguous, even if a stale import kept the fingerprint.
+	other, err := h.convMgr.Create("Another owner")
+	require.NoError(t, err)
+	otherStore := h.convMgr.Get(other.ID).MessageStore
+	otherGen, err := otherStore.DeliveryGeneration()
+	require.NoError(t, err)
+	seed(otherStore, other.ID, otherGen)
+	check(send, "REQUEST_ID_CONFLICT")
+}

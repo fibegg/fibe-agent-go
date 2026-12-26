@@ -1497,9 +1497,9 @@ func (o *Orchestrator) apiRequestMessages() []apiRequestRecord {
 	return out
 }
 
-func (o *Orchestrator) findMessageByIDAcrossConversations(id string) *apiRequestRecord {
+func (o *Orchestrator) findMessageByIDAcrossConversations(id string) (*apiRequestRecord, bool) {
 	if o.conversations == nil {
-		return nil
+		return nil, false
 	}
 	idSet := map[string]struct{}{
 		conversation.DefaultConversationID: {},
@@ -1512,20 +1512,31 @@ func (o *Orchestrator) findMessageByIDAcrossConversations(id string) *apiRequest
 			ids = append(ids, meta.ID)
 		}
 	}
+	var owner *apiRequestRecord
+	found := false
 	for _, convID := range ids {
 		b := o.conversations.Get(convID)
 		if b == nil {
 			continue
 		}
 		if msg, ok := b.MessageStore.GetByID(id); ok && msg != nil {
-			return &apiRequestRecord{
+			found = true
+			// A fork retains the visible message ID, but only the original owns
+			// the delivery receipt. Recency must never break ties between owners.
+			if msg.ApiRequest == nil {
+				continue
+			}
+			if owner != nil {
+				return nil, true
+			}
+			owner = &apiRequestRecord{
 				store:          b.MessageStore,
 				message:        *msg,
 				conversationID: convID,
 			}
 		}
 	}
-	return nil
+	return owner, found
 }
 
 // SendMessageFromAPI implements identified & unidentified REST message admission with exact
@@ -1616,13 +1627,13 @@ func (o *Orchestrator) SendMessageFromAPI(ctx context.Context, req SendMessageRe
 		}
 	}
 
-	existing := o.findMessageByIDAcrossConversations(requestID)
-	if existing != nil {
-		storedReq := existing.message.ApiRequest
-		if storedReq == nil || storedReq.Fingerprint != fingerprint {
+	existing, found := o.findMessageByIDAcrossConversations(requestID)
+	if found {
+		if existing == nil || existing.conversationID != convID || existing.message.ApiRequest.Fingerprint != fingerprint {
 			o.admissionsMu.Unlock()
 			return APISendResult{Accepted: false, Error: "REQUEST_ID_CONFLICT"}, nil
 		}
+		storedReq := existing.message.ApiRequest
 		if storedReq.StoreGeneration != req.StoreGeneration {
 			o.admissionsMu.Unlock()
 			return APISendResult{Accepted: false, MessageID: requestID, Error: "REQUEST_OUTCOME_UNKNOWN"}, nil
