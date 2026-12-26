@@ -150,15 +150,26 @@ func claudeProjectMcpConfigPath() string {
 	)
 }
 
+// CursorConfigHome is shared by the Cursor CLI processes in this Agent.
+// Unlike the working directory it is independent of the current conversation.
+func CursorConfigHome() string {
+	if dir := os.Getenv("CURSOR_CONFIG_HOME"); dir != "" {
+		return dir
+	}
+	if dir := mcpSessionDir(); dir != "" {
+		return dir
+	}
+	if dir := mcpHomeDir(); dir != "" {
+		return filepath.Join(dir, ".cursor")
+	}
+	return "/home/node/.cursor"
+}
+
 func cursorMcpConfigPath() string {
 	hasConversationID := strings.TrimSpace(os.Getenv("FIBE_AGENT_ID")) != "" ||
 		strings.TrimSpace(os.Getenv("CONVERSATION_ID")) != ""
 	if !hasConversationID {
-		dir := mcpSessionDir()
-		if dir == "" {
-			dir = filepath.Join(mcpHomeDir(), ".cursor")
-		}
-		return filepath.Join(dir, "mcp.json")
+		return filepath.Join(CursorConfigHome(), "mcp.json")
 	}
 	return filepath.Join(
 		mcpDataDir(),
@@ -812,18 +823,39 @@ func writeOpencodeMcpConfig(servers map[string]McpServerEntry, fullManifest bool
 }
 
 func writeCursorMcpConfig(servers map[string]McpServerEntry, fullManifest bool) error {
+	// Continue managing the existing default project config. Publish only
+	// managed entries to the Agent's session home so other conversations
+	// receive tools without inheriting project-specific additions.
 	configPath := cursorMcpConfigPath()
-	existing := readJSONObjectBestEffort(configPath)
-
-	nativeServers := make(map[string]any, len(servers))
-	for name, entry := range servers {
-		nativeServers[name] = toCursorJSONEntry(entry)
+	paths := []string{configPath}
+	homePath := filepath.Join(CursorConfigHome(), "mcp.json")
+	if strings.TrimSpace(os.Getenv("FIBE_AGENT_ID")) != "" && homePath != configPath {
+		paths = append(paths, homePath)
 	}
-	existing["mcpServers"] = mergeMcpServers(existing["mcpServers"], nativeServers, fullManifest)
-	if err := writeIndentedJSONFile(configPath, existing); err != nil {
-		return err
+	for _, filename := range paths {
+		existing := make(map[string]any)
+		raw, err := os.ReadFile(filename)
+		if err == nil {
+			if err := json.Unmarshal(raw, &existing); err != nil || existing == nil {
+				return fmt.Errorf("invalid Cursor MCP configuration in %s", filename)
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		nativeServers := make(map[string]any, len(servers))
+		for name, entry := range servers {
+			nativeServers[name] = toCursorJSONEntry(entry)
+		}
+		existing["mcpServers"] = mergeMcpServers(existing["mcpServers"], nativeServers, fullManifest)
+		encoded, err := marshalJSONIndent(existing)
+		if err != nil {
+			return err
+		}
+		if err := writePrivateConfig(filename, string(encoded)); err != nil {
+			return err
+		}
+		mcpLog.Log(fmt.Sprintf("Wrote Cursor MCP config to %s", filename))
 	}
-	mcpLog.Log(fmt.Sprintf("Wrote Cursor MCP config to %s", configPath))
 	return nil
 }
 

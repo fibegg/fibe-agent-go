@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fibegg/fibe-agent-go/internal/config"
 	"github.com/fibegg/fibe-agent-go/internal/provider"
 	"github.com/fibegg/fibe-agent-go/internal/types"
 )
@@ -52,17 +53,7 @@ func getCursorBinName() string {
 }
 
 func getCursorHome() string {
-	if v, ok := os.LookupEnv("CURSOR_CONFIG_HOME"); ok && v != "" {
-		return v
-	}
-	if v, ok := os.LookupEnv("SESSION_DIR"); ok && v != "" {
-		return v
-	}
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "/home/node"
-	}
-	return filepath.Join(home, ".cursor")
+	return config.CursorConfigHome()
 }
 
 func getCursorCommand() string {

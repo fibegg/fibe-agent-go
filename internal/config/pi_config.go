@@ -64,6 +64,10 @@ func ReadPiConfig(file string) (map[string]any, error) {
 // WritePiFile atomically writes value to file using a 0700 parent directory
 // and an exclusive 0600 temporary file renamed into place.
 func WritePiFile(file string, value string) error {
+	return writePrivateConfig(file, value)
+}
+
+func writePrivateConfig(file string, value string) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}

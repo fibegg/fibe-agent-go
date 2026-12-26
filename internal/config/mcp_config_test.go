@@ -16,6 +16,7 @@ func setupMcpTestEnv(t *testing.T) string {
 	clearManagedEnv(t,
 		"HOME",
 		"SESSION_DIR",
+		"CURSOR_CONFIG_HOME",
 		"DATA_DIR",
 		"AGENT_PROVIDER",
 		"MCP_CONFIG_JSON",
@@ -584,4 +585,31 @@ func TestOnlyLocalToolsReceiveOperatorResponseDeadline(t *testing.T) {
 			require.NotContains(t, codex["external"], "tool_timeout_sec")
 		})
 	}
+}
+
+func TestCursorManagedToolsReachOtherChatsWithoutSharingProjectSettings(t *testing.T) {
+	home := setupMcpTestEnv(t)
+	t.Setenv("FIBE_AGENT_ID", "agent-1")
+	t.Setenv("AGENT_PROVIDER", "cursor")
+	t.Setenv("DATA_DIR", home)
+	t.Setenv("SESSION_DIR", filepath.Join(home, "other"))
+	t.Setenv("CURSOR_CONFIG_HOME", filepath.Join(home, "cursor"))
+	project := filepath.Join(home, "agent-1", "cursor_workspace", ".cursor", "mcp.json")
+	shared := filepath.Join(home, "cursor", "mcp.json")
+	require.NoError(t, writePrivateConfig(project, `{"mcpServers":{"project-only":{"command":"project"}}}`))
+	require.NoError(t, writePrivateConfig(shared, `{"mcpServers":{"home-only":{"command":"home"},"github":{"command":"retired"}}}`))
+	t.Setenv("MCP_CONFIG_JSON", `{"mcpServers":{"fibe":{"command":"fibe"}}}`)
+	WriteMcpConfig()
+	for _, filename := range []string{shared, project} {
+		servers := readJSONMap(t, filename)["mcpServers"]
+		require.Contains(t, servers, "fibe")
+		require.NotContains(t, servers, "github")
+		info, err := os.Stat(filename)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
+	require.NotContains(t, readJSONMap(t, shared)["mcpServers"], "project-only")
+	require.Contains(t, readJSONMap(t, shared)["mcpServers"], "home-only")
+	require.NotContains(t, readJSONMap(t, project)["mcpServers"], "home-only")
+	require.NoFileExists(t, filepath.Join(home, "other", "mcp.json"))
 }
