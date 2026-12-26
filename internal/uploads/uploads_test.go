@@ -748,3 +748,60 @@ func TestGLBCountsAgreeAcrossUploadAndReply(t *testing.T) {
 		})
 	}
 }
+
+func TestStagedDocumentsKeepEmptyAndSingleBytePayloadsThroughFork(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "default")
+	svc := NewUploadsService(Options{
+		DefaultConversationDataDir: func() string { return source },
+		DataDir:                    func() string { return dir },
+	})
+
+	// An accepted zero-byte document is distinct from a missing file.
+	files := []struct {
+		name, media string
+		data        []byte
+	}{
+		{"empty.txt", "text/plain", []byte{}},
+		{"ok.pdf", "application/pdf", []byte{1}},
+	}
+	var keys []string
+	for _, file := range files {
+		response := postMultipartUpload(t, svc, file.name, file.media, file.data)
+		require.Equal(t, http.StatusCreated, response.Code)
+		var upload UploadResult
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &upload))
+		require.NotEmpty(t, upload.StoredFilename)
+		require.Equal(t, int64(len(file.data)), upload.Size)
+		keys = append(keys, upload.StoredFilename)
+	}
+
+	messages := []types.StoredMessage{{ID: "message", Role: "user", AttachmentFilenames: keys}}
+	require.NoError(t, ForkUploads(source, filepath.Join(dir, "conversations", "branch"), messages))
+	for _, id := range []string{"default", "branch"} {
+		prompt := svc.BuildAttachmentContext(t.Context(), keys, id)
+		for i, key := range keys {
+			file := files[i]
+			meta := svc.GetAttachmentMetadata(key, id, "document")
+			require.Equal(t, file.name, meta.OriginalFilename)
+			require.Equal(t, file.media, meta.MediaType)
+			require.Equal(t, key, meta.StoredFilename)
+			require.NotNil(t, meta.Size)
+			require.Equal(t, int64(len(file.data)), *meta.Size)
+			stored := svc.GetPath(key, id)
+			require.NotEmpty(t, stored)
+			require.Contains(t, prompt, stored)
+			download := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, "/api/uploads/"+key+"?conversationId="+id, nil)
+			svc.HandleDownloadHTTP(download, request, key)
+			require.Equal(t, http.StatusOK, download.Code)
+			require.Equal(t, file.media, download.Header().Get("Content-Type"))
+			require.True(t, bytes.Equal(file.data, download.Body.Bytes()))
+			if id == "default" {
+				// The fork must preserve both bytes and metadata independently.
+				require.NoError(t, os.Remove(stored))
+				require.NoError(t, os.Remove(stored+".attachment.json"))
+			}
+		}
+	}
+}
