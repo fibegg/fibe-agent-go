@@ -541,3 +541,37 @@ func TestPiCrossDeviceSessionInstall(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, files, 2)
 }
+
+func TestPiRepeatedEndDoesNotDuplicateTextOrUsage(t *testing.T) {
+	type row = map[string]any
+	var text strings.Builder
+	var usage types.TokenUsage
+	var files []string
+	turn := NewPiTurn(func(s string) { text.WriteString(s) }, &provider.StreamingCallbacks{
+		OnUsage: func(u types.TokenUsage) { usage = u },
+		OnTool: func(evt provider.ToolEvent) {
+			if evt.Kind == "file_created" {
+				files = append(files, evt.Path)
+			}
+		},
+	})
+	for _, id := range []string{"a", "b"} {
+		turn.Event(row{"type": "tool_execution_start", "toolCallId": id, "toolName": "write", "args": row{"path": id + ".txt"}})
+	}
+	for _, id := range []string{"b", "a"} {
+		turn.Event(row{"type": "tool_execution_end", "toolCallId": id, "toolName": "write"})
+	}
+	turn.Event(row{"type": "compaction_end", "result": row{"usage": row{"input": float64(2)}}})
+	for _, reason := range []string{"toolUse", "stop"} {
+		turn.Event(row{"type": "message_start", "message": row{"role": "assistant"}})
+		turn.Event(row{"type": "message_update", "assistantMessageEvent": row{"type": "text_delta", "delta": "a"}})
+		for range 2 {
+			turn.Event(row{"type": "message_end", "message": row{"role": "assistant", "stopReason": reason, "content": []any{row{"text": "ab"}}, "usage": row{"input": float64(4), "output": float64(1)}}})
+		}
+	}
+	require.NoError(t, turn.Finish())
+	require.Equal(t, "abab", text.String())
+	require.Equal(t, 10, usage.InputTokens)
+	require.Equal(t, 2, usage.OutputTokens)
+	require.Equal(t, []string{"b.txt", "a.txt"}, files)
+}

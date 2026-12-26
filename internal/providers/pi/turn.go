@@ -42,11 +42,12 @@ type PiTurn struct {
 	onChunk   func(string)
 	callbacks *provider.StreamingCallbacks
 
-	mu       sync.Mutex
-	thinking bool
-	streamed string
-	final    map[string]any
-	usage    *types.SessionUsageMetrics
+	mu        sync.Mutex
+	thinking  bool
+	streamed  string
+	final     map[string]any
+	usage     *types.SessionUsageMetrics
+	toolPaths map[string]string
 }
 
 // NewPiTurn creates a turn accumulator.
@@ -125,6 +126,12 @@ func (t *PiTurn) Event(event map[string]any) {
 		if role == "assistant" {
 			complete := contentText(message["content"])
 			t.mu.Lock()
+			// A repeated end for this message is not another billed step.
+			// The next assistant message_start resets final, including after tools.
+			if t.final != nil {
+				t.mu.Unlock()
+				return
+			}
 			endFn := t.setReasoningLocked(false)
 			t.final = message
 			var missing string
@@ -157,6 +164,19 @@ func (t *PiTurn) Event(event map[string]any) {
 		cmdVal := strVal(args["command"])
 		queryVal := strVal(args["pattern"])
 		ended := evType == "tool_execution_end"
+		t.mu.Lock()
+		if evType == "tool_execution_start" {
+			if t.toolPaths == nil {
+				t.toolPaths = make(map[string]string)
+			}
+			t.toolPaths[id] = pathVal
+		} else if pathVal == "" {
+			pathVal = t.toolPaths[id]
+		}
+		if ended {
+			delete(t.toolPaths, id)
+		}
+		t.mu.Unlock()
 		isError, _ := event["isError"].(bool)
 
 		if t.callbacks != nil {

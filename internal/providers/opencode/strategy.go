@@ -3580,7 +3580,12 @@ func (s *OpencodeStrategy) handleOpenCodePartDelta(state *openCodeEventState, pr
 	if strings.HasPrefix(clean, previousClean) {
 		delta = clean[len(previousClean):]
 	} else {
+		// A snapshot can precede the first delta. Keep its prefix when
+		// recording a continuation so the next cumulative snapshot only
+		// contributes its new suffix.
 		delta = clean
+		clean = previousClean + delta
+		state.rawTextByPartID[props.PartID] = clean
 	}
 	state.textByPartID[props.PartID] = clean
 	if delta == "" {
@@ -3612,6 +3617,10 @@ func (s *OpencodeStrategy) emitPartTextDelta(state *openCodeEventState, part *op
 	)
 	state.mu.Lock()
 	previous := state.textByPartID[part.ID]
+	if strings.HasPrefix(previous, text) {
+		state.mu.Unlock()
+		return
+	}
 	if strings.HasPrefix(text, previous) {
 		delta = text[len(previous):]
 	} else {

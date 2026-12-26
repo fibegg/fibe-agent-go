@@ -1565,3 +1565,25 @@ func TestOpenCodeEventStreamDisconnectIsNotSessionLoss(t *testing.T) {
 	require.ErrorContains(t, err, "event stream ended")
 	require.Equal(t, "ses_existing", s.readStoredSession())
 }
+
+func TestOpenCodeInterleavedSnapshotsAndDeltas(t *testing.T) {
+	for _, tc := range []struct{ events, want string }{
+		{"AbC", "abc"}, {"BA", "ab"}, {"aBC", "abc"}, {"AAa", "a"}, {"abcABC", "abc"}, {"AbcdD", "abcd"},
+	} {
+		var text strings.Builder
+		strategy := &OpencodeStrategy{}
+		state := newOpenCodeEventState(resolvedAppServerTurn{}, "prompt", func(chunk string) { text.WriteString(chunk) }, nil)
+		state.sessionID = "active"
+		state.messagePostStarted = true
+		state.messageRoleByID["msg"] = "assistant"
+		state.currentAssistantIDs["msg"] = true
+		for _, ev := range tc.events {
+			if ev >= 'A' && ev <= 'D' {
+				strategy.handleOpenCodePart(state, &openCodePart{SessionID: "active", MessageID: "msg", ID: "part", Type: "text", Text: "abcd"[:ev-'A'+1]})
+			} else {
+				strategy.handleOpenCodePartDelta(state, openCodeEventProps{SessionID: "active", MessageID: "msg", PartID: "part", Field: "text", Delta: string(ev)})
+			}
+		}
+		require.Equal(t, tc.want, text.String(), tc.events)
+	}
+}
