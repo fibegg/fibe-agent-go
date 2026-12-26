@@ -116,6 +116,7 @@ export function useScrollToBottom(
   const scrollToBottom = useCallback(
     (behavior: ScrollBehavior = 'smooth') => {
       scrollContainerToBottom(behavior);
+      prevAtBottomRef.current = true;
       userWasAtBottomRef.current = true;
       setIsAtBottom(true);
       setNewMessageCount(0);
@@ -128,6 +129,7 @@ export function useScrollToBottom(
   useEffect(() => {
     if (resetKeyRef.current !== resetKey) {
       resetKeyRef.current = resetKey;
+      userJustSentRef.current = false;
       visibleItemCountRef.current = visibleItemCount;
       userWasAtBottomRef.current = true;
       prevAtBottomRef.current = true;
@@ -158,6 +160,8 @@ export function useScrollToBottom(
     }
 
     const id = setTimeout(() => {
+      // A manual scroll can arrive after this effect scheduled the jump.
+      if (!userWasAtBottomRef.current && !userJustSentRef.current) return;
       scrollContainerToBottom('smooth');
       userJustSentRef.current = false;
       userWasAtBottomRef.current = true;

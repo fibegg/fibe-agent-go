@@ -260,3 +260,49 @@ describe('useAgentFiles', () => {
     expect(mockApiRequest.mock.calls.length).toBeGreaterThan(callsBefore);
   });
 });
+
+it('rejects late trees, failures and statistics across conversation switches and manual refreshes', async () => {
+  const pending: Array<{
+    url: string;
+    signal: AbortSignal;
+    resolve: (value: Response) => void;
+  }> = [];
+  mockApiRequest.mockImplementation((url: string, opts: RequestInit) =>
+    new Promise<Response>((resolve) => {
+      pending.push({ url, signal: opts.signal!, resolve });
+    }),
+  );
+  const { result, rerender, unmount } = renderHook(
+    (id) => useAgentFiles(id), { initialProps: 'a' },
+  );
+  rerender('b');
+  expect(pending[0].signal.aborted).toBe(true);
+  expect(pending[1].signal.aborted).toBe(true);
+  pending[2].resolve(Response.json([{ name: 'b.md', type: 'file', path: 'b.md' }]));
+  await flushAll();
+  const currentStats = pending[pending.length - 1];
+  expect(currentStats.url).toContain('/stats?conversationId=b');
+  currentStats.resolve(Response.json({ fileCount: 1, totalLines: 5, workspaceAvailable: true }));
+  await flushAll();
+  pending[0].resolve(Response.json([{ name: 'a.md', type: 'file', path: 'a.md' }]));
+  pending[1].resolve(Response.json({ fileCount: 9, totalLines: 99 }));
+  await flushAll();
+  expect(result.current.tree[0].path).toBe('b.md');
+  expect(result.current.stats.fileCount).toBe(1);
+  expect(result.current.workspaceAvailable).toBe(true);
+  act(() => {
+    void result.current.refetch();
+    void result.current.refetch();
+  });
+  const [stale, newest] = pending.slice(-2);
+  expect(stale.signal.aborted).toBe(true);
+  newest.resolve(Response.json([]));
+  await flushAll();
+  stale.resolve(new Response('', { status: 503 }));
+  await flushAll();
+  expect(result.current.tree).toEqual([]);
+  expect(result.current.error).toBeNull();
+  expect(result.current.loading).toBe(false);
+  unmount();
+  expect(newest.signal.aborted).toBe(true);
+});

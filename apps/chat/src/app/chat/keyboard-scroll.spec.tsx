@@ -1,9 +1,10 @@
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useScrollToBottom } from './use-scroll-to-bottom';
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -72,3 +73,38 @@ it.each([true, false])(
     else expect(scrollTo).not.toHaveBeenCalled();
   },
 );
+
+it('keeps the unread button after an interrupted jump and fences pending sends by conversation', () => {
+  vi.useFakeTimers();
+  const { result, rerender } = renderHook(
+    ({ id, count }) => useScrollToBottom(count, count, id),
+    { initialProps: { id: 'a', count: 1 } },
+  );
+  const el = document.createElement('div');
+  el.scrollTo = vi.fn();
+  Object.defineProperties(el, {
+    scrollHeight: { value: 1500 }, clientHeight: { value: 500 },
+  });
+  result.current.scrollRef.current = el;
+  act(() => result.current.onScroll());
+  rerender({ id: 'a', count: 2 });
+  expect(result.current.newMessageCount).toBe(1);
+  act(() => result.current.scrollToBottom());
+  expect(result.current.isAtBottom).toBe(true);
+  el.scrollTop = 100;
+  act(() => result.current.onScroll());
+  rerender({ id: 'a', count: 3 });
+  expect(result.current.isAtBottom).toBe(false);
+  expect(result.current.newMessageCount).toBe(1);
+  for (const id of ['b', 'a']) {
+    act(() => result.current.markJustSent());
+    rerender({ id: id === 'b' ? 'a' : 'b', count: 4 });
+    rerender({ id, count: 1 });
+    act(() => result.current.onScroll());
+    rerender({ id, count: 2 });
+    act(() => vi.runOnlyPendingTimers());
+    expect(result.current.isAtBottom).toBe(false);
+    expect(result.current.newMessageCount).toBe(1);
+  }
+  expect(el.scrollTo).toHaveBeenCalledTimes(1);
+});

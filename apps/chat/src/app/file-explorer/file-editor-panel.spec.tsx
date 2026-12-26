@@ -782,3 +782,19 @@ describe('FileEditorPanel', () => {
     expect(JSON.parse(request.body)).toEqual({ path: next.path, content: 'next edit', version: 'b1' });
   });
 });
+
+it('does not deliver theme updates to an unmounted editor', async () => {
+  const { createEditor } = await import('./file-editor-cm');
+  (apiRequest as Mock).mockResolvedValue(Response.json({ content: 'hello' }));
+  const { unmount } = render(<FileEditorPanel entry={ENTRY} onClose={vi.fn()} />);
+  await screen.findByTestId('cm-mock');
+  const handle = vi.mocked(createEditor).mock.results.at(-1)!.value;
+  document.documentElement.classList.toggle('dark');
+  await Promise.resolve();
+  expect(handle.setTheme).toHaveBeenCalled();
+  unmount();
+  const before = handle.setTheme.mock.calls.length;
+  document.documentElement.classList.toggle('dark');
+  await Promise.resolve();
+  expect(handle.setTheme.mock.calls).toHaveLength(before);
+});

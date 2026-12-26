@@ -443,6 +443,8 @@ function OpenedFile({
 
     let destroyed = false;
     let handle: EditorHandle | null = null;
+    let observer: MutationObserver | undefined;
+    let focusTimer: ReturnType<typeof setTimeout> | undefined;
 
     import('./file-editor-cm')
       .then(({ createEditor }) => {
@@ -465,7 +467,7 @@ function OpenedFile({
         editorHandleRef.current = handle;
         setEditorReady(true);
 
-        const observer = new MutationObserver(() => {
+        observer = new MutationObserver(() => {
           handle?.setTheme(document.documentElement.classList.contains('dark'));
         });
         observer.observe(document.documentElement, {
@@ -473,14 +475,14 @@ function OpenedFile({
           attributeFilter: ['class'],
         });
 
-        setTimeout(() => handle?.focus(), 50);
-
-        return () => observer.disconnect();
+        focusTimer = setTimeout(() => handle?.focus(), 50);
       })
       .catch(() => undefined);
 
     return () => {
       destroyed = true;
+      observer?.disconnect();
+      clearTimeout(focusTimer);
       handle?.destroy();
       editorHandleRef.current = null;
       setEditorReady(false);

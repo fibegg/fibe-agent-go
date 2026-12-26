@@ -40,6 +40,8 @@ export function useAgentFiles(conversationId = 'default'): {
   );
   const [workspaceAvailable, setWorkspaceAvailable] = useState(false);
 
+  const treeRequest = useRef<AbortController | null>(null);
+  const statsRequest = useRef<AbortController | null>(null);
   const hasFiles = useMemo(() => flattenEntries(tree).length > 0, [tree]);
 
   useEffect(() => {
@@ -47,27 +49,38 @@ export function useAgentFiles(conversationId = 'default'): {
     setStats({ fileCount: 0, totalLines: 0 });
     setWorkspaceAvailable(false);
     setError(null);
+    return () => {
+      treeRequest.current?.abort();
+      statsRequest.current?.abort();
+    };
   }, [conversationId]);
 
   const refetch = useCallback(async () => {
+    treeRequest.current?.abort();
+    const request = new AbortController();
+    treeRequest.current = request;
     setLoading(true);
     setError(null);
     try {
       const res = await apiRequest(
         `${API_PATHS.AGENT_FILES}?conversationId=${encodeURIComponent(conversationId)}`,
+        { signal: request.signal },
       );
+      if (request.signal.aborted) return;
       if (res.status === 401) {
         setTree([]);
         return;
       }
       if (!res.ok) throw new Error('Failed to load agent files');
       const data = (await res.json()) as AgentFileEntry[];
+      if (request.signal.aborted) return;
       setTree(Array.isArray(data) ? data : []);
     } catch (e) {
+      if (request.signal.aborted) return;
       // Don't clear tree on random network errors so the sidebar doesn't collapse
       setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, [conversationId]);
 
@@ -88,9 +101,13 @@ export function useAgentFiles(conversationId = 'default'): {
   }, [tree.length, refetch]);
 
   const fetchStats = useCallback(async () => {
+    statsRequest.current?.abort();
+    const request = new AbortController();
+    statsRequest.current = request;
     try {
       const res = await apiRequest(
         `${API_PATHS.AGENT_FILES_STATS}?conversationId=${encodeURIComponent(conversationId)}`,
+        { signal: request.signal },
       );
       if (res.ok) {
         const data = (await res.json()) as {
@@ -98,6 +115,7 @@ export function useAgentFiles(conversationId = 'default'): {
           totalLines: number;
           workspaceAvailable?: boolean;
         };
+        if (request.signal.aborted) return;
         setStats({ fileCount: data.fileCount, totalLines: data.totalLines });
         setWorkspaceAvailable(data.workspaceAvailable === true);
       }
