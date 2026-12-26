@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+function messageFromParent(init: MessageEventInit): MessageEvent {
+  const event = new MessageEvent('message', init);
+  Object.defineProperty(event, 'source', { value: window.parent });
+  return event;
+}
+
 describe('postmessage-greeting', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -11,6 +17,20 @@ describe('postmessage-greeting', () => {
     vi.restoreAllMocks();
     vi.resetModules();
     vi.unstubAllGlobals();
+  });
+
+  it('rejects child and sourceless messages without consuming the parent greeting slot', async () => {
+    vi.stubGlobal('parent', {} as Window);
+    const { consumeGreeting } = await import('./postmessage-greeting');
+    const data = { action: 'initial_greeting', text: 'child' };
+    const event = new MessageEvent('message', { data });
+    Object.defineProperty(event, 'source', { value: {} });
+    window.dispatchEvent(event);
+    window.dispatchEvent(new MessageEvent('message', { data }));
+    window.dispatchEvent(
+      messageFromParent({ data: { ...data, text: 'parent' } }),
+    );
+    expect(consumeGreeting()).toBe('parent');
   });
 
   it('does not attach listener when window === window.parent (default jsdom)', async () => {
@@ -29,7 +49,7 @@ describe('postmessage-greeting', () => {
     const { consumeGreeting } = await import('./postmessage-greeting');
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'initial_greeting', text: '[SYSCHECK]' },
       }),
     );
@@ -44,7 +64,7 @@ describe('postmessage-greeting', () => {
     const { consumeGreeting } = await import('./postmessage-greeting');
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'initial_greeting', text: '[SYSCHECK]' },
       }),
     );
@@ -60,12 +80,12 @@ describe('postmessage-greeting', () => {
     const { consumeGreeting } = await import('./postmessage-greeting');
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'initial_greeting', text: 'first' },
       }),
     );
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'initial_greeting', text: 'second' },
       }),
     );
@@ -80,7 +100,7 @@ describe('postmessage-greeting', () => {
     const { consumeGreeting } = await import('./postmessage-greeting');
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', text: '[SYSCHECK]' },
       }),
     );
@@ -95,7 +115,7 @@ describe('postmessage-greeting', () => {
     const { consumeGreeting } = await import('./postmessage-greeting');
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'initial_greeting', text: 42 },
       }),
     );
@@ -109,7 +129,7 @@ describe('postmessage-greeting', () => {
 
     const { consumeGreeting } = await import('./postmessage-greeting');
 
-    window.dispatchEvent(new MessageEvent('message', { data: null }));
+    window.dispatchEvent(messageFromParent({ data: null }));
 
     expect(consumeGreeting()).toBeNull();
   });
@@ -123,7 +143,7 @@ describe('postmessage-greeting', () => {
     );
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'initial_greeting', text: '[SYSCHECK]' },
       }),
     );

@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+function messageFromParent(init: MessageEventInit): MessageEvent {
+  const event = new MessageEvent('message', init);
+  Object.defineProperty(event, 'source', { value: window.parent });
+  return event;
+}
+
 describe('waitForAutoAuth', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -12,6 +18,19 @@ describe('waitForAutoAuth', () => {
     vi.restoreAllMocks();
     vi.resetModules();
     vi.unstubAllGlobals();
+  });
+
+  it('ignores a valid login message from a child frame', async () => {
+    vi.stubGlobal('parent', {} as Window);
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await import('./postmessage-auth');
+    const event = new MessageEvent('message', {
+      data: { action: 'auto_auth', password: 'secret' },
+    });
+    Object.defineProperty(event, 'source', { value: {} });
+    window.dispatchEvent(event);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('resolves false immediately when window === window.parent (default jsdom)', async () => {
@@ -64,7 +83,7 @@ describe('waitForAutoAuth', () => {
 
     // Dispatch the auto_auth message BEFORE calling waitForAutoAuth
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', password: 'secret' },
       }),
     );
@@ -96,7 +115,7 @@ describe('waitForAutoAuth', () => {
     await expect(promise).resolves.toBe(false);
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', password: 'secret' },
       }),
     );
@@ -129,7 +148,7 @@ describe('postmessage-auth onMessage handler', () => {
     const promise = waitForAutoAuth();
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'other', password: 'pass' },
       }),
     );
@@ -148,7 +167,7 @@ describe('postmessage-auth onMessage handler', () => {
     const promise = waitForAutoAuth();
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', password: 42 },
       }),
     );
@@ -166,7 +185,7 @@ describe('postmessage-auth onMessage handler', () => {
     const { waitForAutoAuth } = await import('./postmessage-auth');
     const promise = waitForAutoAuth();
 
-    window.dispatchEvent(new MessageEvent('message', { data: null }));
+    window.dispatchEvent(messageFromParent({ data: null }));
 
     await vi.runAllTimersAsync();
     const result = await promise;
@@ -189,7 +208,7 @@ describe('postmessage-auth onMessage handler', () => {
     void waitForAutoAuth(); // start listening
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', password: 'secret' },
       }),
     );
@@ -218,14 +237,14 @@ describe('postmessage-auth onMessage handler', () => {
     void waitForAutoAuth();
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', password: 'secret' },
       }),
     );
     await Promise.resolve();
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', password: 'secret' },
       }),
     );
@@ -253,7 +272,7 @@ describe('postmessage-auth onMessage handler', () => {
     await import('./postmessage-auth');
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', password: 'secret' },
       }),
     );
@@ -279,7 +298,7 @@ describe('postmessage-auth onMessage handler', () => {
     window.addEventListener(mod.AUTO_AUTH_SUCCESS_EVENT, onSuccess);
 
     window.dispatchEvent(
-      new MessageEvent('message', {
+      messageFromParent({
         data: { action: 'auto_auth', password: 'secret' },
       }),
     );

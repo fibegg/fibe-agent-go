@@ -1,5 +1,5 @@
-import { renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePlaygroundServices } from './use-playground-services';
 
 const mockApiRequest = vi.fn();
@@ -78,4 +78,47 @@ describe('usePlaygroundServices', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
+});
+
+function sendServices(source: unknown, host: string) {
+  const event = new MessageEvent('message', {
+    data: { type: 'fibe_preview_services', services: [host] },
+  });
+  Object.defineProperty(event, 'source', { value: source });
+  act(() => {
+    window.dispatchEvent(event);
+  });
+}
+
+beforeEach(() => {
+  mockApiRequest.mockResolvedValue({
+    ok: true,
+    json: async () => ({ services: ['cli.example.test'] }),
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+it('accepts preview services only from the embedding parent', async () => {
+  const parent = {};
+  vi.stubGlobal('parent', parent);
+  const { result, unmount } = renderHook(() => usePlaygroundServices());
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  sendServices({}, 'child.example.test');
+  expect(result.current.services[0].source).toBe('cli');
+  sendServices(parent, 'parent.example.test');
+  expect(result.current.services[0].source).toBe('parent');
+  sendServices(null, 'other.example.test');
+  expect(result.current.services[0].url).toBe('https://parent.example.test');
+  unmount();
+});
+
+it('keeps CLI services when the Agent is a top-level window', async () => {
+  const { result, unmount } = renderHook(() => usePlaygroundServices());
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  sendServices(window, 'other.example.test');
+  expect(result.current.services[0].source).toBe('cli');
+  unmount();
 });

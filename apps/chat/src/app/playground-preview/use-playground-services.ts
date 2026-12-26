@@ -42,6 +42,7 @@ export function usePlaygroundServices(selectedPlayground?: string | null) {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
+      if (window.parent === window || event.source !== window.parent) return;
       const data = event.data as ParentPreviewMessage | undefined;
       if (!data || data.type !== 'fibe_preview_services') return;
 

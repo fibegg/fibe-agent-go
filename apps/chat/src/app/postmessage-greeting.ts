@@ -3,6 +3,7 @@
 let pendingGreeting: string | null = null;
 
 function onMessage(event: MessageEvent): void {
+  if (event.source !== window.parent) return;
   const data = event.data as { action?: string; text?: string } | undefined;
   if (
     !data ||
