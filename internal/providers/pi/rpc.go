@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,7 +91,7 @@ func NewPiRPCProcess(command, cwd string, env []string, args []string) *PiRPCPro
 	cmd := exec.Command(command, fullArgs...)
 	cmd.Dir = cwd
 	cmd.Env = env
-	cmd.Stderr = io.Discard
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -136,36 +137,41 @@ func (p *PiRPCProcess) Alive() bool {
 }
 
 func (p *PiRPCProcess) readLoop(stdout io.Reader) {
-	buf := make([]byte, 4096)
-	var carry strings.Builder
-	for {
-		n, rErr := stdout.Read(buf)
-		if n > 0 {
-			carry.Write(buf[:n])
-			data := carry.String()
-			// Split strictly on LF (\n); Unicode line separators can occur inside JSON strings.
-			lines := strings.Split(data, "\n")
-			tail := lines[len(lines)-1]
-			carry.Reset()
-			carry.WriteString(tail)
-			if len(tail) > piMaxBufferSize {
-				p.fail(errors.New("Pi record too large"))
-				return
+	p.readRecords(stdout, piMaxBufferSize)
+}
+
+// readRecords consumes LF-delimited frames, preserving Unicode separators
+// inside JSON. Append partial records once and cap even the final fragment.
+func (p *PiRPCProcess) readRecords(stdout io.Reader, limit int) {
+	reader := bufio.NewReaderSize(stdout, 4096)
+	var carry []byte
+	for p.Alive() {
+		fragment, err := reader.ReadSlice('\n')
+		if err == nil {
+			fragment = fragment[:len(fragment)-1]
+		}
+		if len(fragment) > limit-len(carry) {
+			p.fail(errors.New("Pi record too large"))
+			return
+		}
+		switch err {
+		case bufio.ErrBufferFull:
+			carry = append(carry, fragment...)
+			continue
+		case io.EOF:
+			// A partial final line is not a committed frame.
+			return
+		case nil:
+			if len(carry) > 0 {
+				fragment = append(carry, fragment...)
+				carry = nil
 			}
-			for _, line := range lines[:len(lines)-1] {
-				if !p.Alive() {
-					return
-				}
-				if strings.TrimSpace(line) == "" {
-					continue
-				}
+			line := string(fragment)
+			if strings.TrimSpace(line) != "" {
 				p.handleLine(line)
 			}
-		}
-		if rErr != nil {
-			if rErr != io.EOF {
-				p.fail(errors.New("Pi output closed"))
-			}
+		default:
+			p.fail(errors.New("Pi output closed"))
 			return
 		}
 	}
@@ -499,7 +505,8 @@ func (p *PiRPCProcess) Close(interrupt bool) error {
 		cmd := p.cmd
 		p.mu.Unlock()
 		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Signal(syscall.SIGKILL)
+			// Descendants can outlive the leader while holding its output pipe.
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		<-p.exited
 		return nil
