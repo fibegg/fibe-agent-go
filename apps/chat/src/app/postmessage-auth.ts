@@ -22,6 +22,7 @@ let earlyAuthSuccess = false;
  * sent by the parent's _sendAuth() retry loop.
  */
 let authInFlight = false;
+let passwordlessLoginAccepted = false;
 
 export function waitForAutoAuth(): Promise<boolean> {
   if (window === window.parent) return Promise.resolve(false);
@@ -66,7 +67,8 @@ function onMessage(event: MessageEvent): void {
   // Already authenticated for this runtime (e.g. from a previous message in the retry loop).
   // If the parent sends a different password, refresh the stored iframe token; otherwise
   // an old token can keep reconnecting to /ws and /ws-terminal with 4001 closes.
-  if (isAuthenticated() && getAuthTokenForRequest() === password) return;
+  const token = getAuthTokenForRequest();
+  if (isAuthenticated() && (token === password || (!token && passwordlessLoginAccepted))) return;
 
   // Prevent concurrent login attempts from the parent's retry loop
   if (authInFlight) return;
@@ -76,6 +78,7 @@ function onMessage(event: MessageEvent): void {
     try {
       const success = await handleAutoAuth(password);
       if (success) {
+        passwordlessLoginAccepted = !getAuthTokenForRequest();
         if (pendingResolve) {
           pendingResolve();
           pendingResolve = null;

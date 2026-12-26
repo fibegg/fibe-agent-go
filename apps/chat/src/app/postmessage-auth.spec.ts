@@ -20,6 +20,28 @@ describe('waitForAutoAuth', () => {
     vi.unstubAllGlobals();
   });
 
+  it('stops retrying after the server confirms passwordless login', async () => {
+    vi.stubGlobal('parent', {} as Window);
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, token: '' }),
+    });
+    vi.stubGlobal('fetch', fetch);
+    await import('./postmessage-auth');
+    for (let i = 0; i < 4; i++) {
+      window.dispatchEvent(messageFromParent({
+        data: { action: 'auto_auth', password: 'parent value' },
+      }));
+      await vi.runAllTimersAsync();
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    localStorage.clear();
+    window.dispatchEvent(messageFromParent({
+      data: { action: 'auto_auth', password: 'new credential' },
+    }));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('ignores a valid login message from a child frame', async () => {
     vi.stubGlobal('parent', {} as Window);
     const fetch = vi.fn();

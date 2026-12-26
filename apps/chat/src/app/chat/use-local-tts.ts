@@ -21,7 +21,8 @@ export function useLocalTts() {
   const [progress, setProgress] = useState<LocalTtsProgress[]>([]);
   const workerRef = useRef<Worker | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const cancelRef = useRef<(() => void) | null>(null);
+  const nextId = useRef(0);
 
   useEffect(() => {
     workerRef.current = new Worker(
@@ -63,7 +64,9 @@ export function useLocalTts() {
     workerRef.current.addEventListener('message', onMessageReceived);
 
     return () => {
+      cancelRef.current?.();
       if (workerRef.current) {
+        workerRef.current.removeEventListener('message', onMessageReceived);
         workerRef.current.terminate();
         workerRef.current = null;
       }
@@ -72,97 +75,77 @@ export function useLocalTts() {
         audioContextRef.current.state !== 'closed'
       ) {
         audioContextRef.current.close().catch(console.error);
+        audioContextRef.current = null;
       }
     };
   }, []);
 
   const stop = useCallback(() => {
-    if (currentSourceRef.current) {
-      currentSourceRef.current.stop();
-      currentSourceRef.current = null;
-    }
-    setIsSpeaking(false);
+    cancelRef.current?.();
   }, []);
 
   const speak = useCallback((text: string): Promise<void> => {
     return new Promise((resolve, reject) => {
-      if (!text.trim()) {
-        resolve();
-        return;
-      }
-      if (!workerRef.current) {
-        reject(new Error('TTS Worker not initialized'));
-        return;
-      }
+      if (!text.trim()) return resolve();
+      const worker = workerRef.current;
+      if (!worker) return reject(new Error('TTS Worker not initialized'));
 
-      setIsSpeaking(true);
-      const id = Date.now().toString();
-
+      cancelRef.current?.();
+      const id = String(++nextId.current);
+      let source: AudioBufferSourceNode | null = null;
+      const finish = (error?: unknown) => {
+        if (cancelRef.current !== cancel) return;
+        cancelRef.current = null;
+        worker.removeEventListener('message', onMessage);
+        if (source) {
+          source.onended = null;
+          source.disconnect();
+        }
+        setIsSpeaking(false);
+        if (error) reject(error);
+        else resolve();
+      };
+      const cancel = () => {
+        if (source) {
+          source.onended = null;
+          source.stop();
+        }
+        finish();
+      };
       const onMessage = async (e: MessageEvent) => {
-        if (e.data.id === id) {
-          if (e.data.type === 'complete') {
-            workerRef.current?.removeEventListener('message', onMessage);
-
-            try {
-              if (
-                !audioContextRef.current ||
-                audioContextRef.current.state === 'closed'
-              ) {
-                const AC = window.AudioContext || window.webkitAudioContext;
-                audioContextRef.current = new AC({
-                  sampleRate: e.data.sampling_rate,
-                });
-              }
-
-              const audioContext = audioContextRef.current;
-              if (audioContext.state === 'suspended') {
-                await audioContext.resume();
-              }
-
-              const audioBuffer = audioContext.createBuffer(
-                1,
-                e.data.audio.length,
-                e.data.sampling_rate,
-              );
-
-              audioBuffer.copyToChannel(e.data.audio, 0);
-
-              if (currentSourceRef.current) {
-                currentSourceRef.current.stop();
-              }
-
-              const source = audioContext.createBufferSource();
-              source.buffer = audioBuffer;
-              source.connect(audioContext.destination);
-
-              source.onended = () => {
-                if (currentSourceRef.current === source) {
-                  setIsSpeaking(false);
-                }
-                resolve();
-              };
-
-              currentSourceRef.current = source;
-              source.start();
-            } catch (err) {
-              setIsSpeaking(false);
-              reject(err);
-            }
-          } else if (e.data.type === 'error') {
-            workerRef.current?.removeEventListener('message', onMessage);
-            setIsSpeaking(false);
-            reject(new Error(e.data.error));
+        if (e.data.id !== id || cancelRef.current !== cancel) return;
+        if (e.data.type === 'error') return finish(new Error(e.data.error));
+        if (e.data.type !== 'complete') return;
+        worker.removeEventListener('message', onMessage);
+        try {
+          if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            audioContextRef.current = new AC({ sampleRate: e.data.sampling_rate });
           }
+          const audioContext = audioContextRef.current;
+          if (audioContext.state === 'suspended') await audioContext.resume();
+          if (cancelRef.current !== cancel) return;
+          const buffer = audioContext.createBuffer(
+            1, e.data.audio.length, e.data.sampling_rate,
+          );
+          buffer.copyToChannel(e.data.audio, 0);
+          source = audioContext.createBufferSource();
+          source.buffer = buffer;
+          source.connect(audioContext.destination);
+          source.onended = () => finish();
+          source.start();
+        } catch (error) {
+          finish(error);
         }
       };
-
-      workerRef.current.addEventListener('message', onMessage);
-
-      workerRef.current.postMessage({
-        type: 'speak',
-        id,
-        text,
-      });
+      setIsSpeaking(true);
+      cancelRef.current = cancel;
+      worker.addEventListener('message', onMessage);
+      try {
+        worker.postMessage({ type: 'speak', id, text });
+      } catch (error) {
+        finish(error);
+      }
     });
   }, []);
 
