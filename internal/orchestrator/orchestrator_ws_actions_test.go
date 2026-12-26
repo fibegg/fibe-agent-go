@@ -1375,3 +1375,65 @@ func TestProviderActionsRetainTransportUntilNativeCallReturns(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueReservationLostBetweenLookupAndPreparation(t *testing.T) {
+	for _, transport := range []string{"WebSocket", "identified API"} {
+		t.Run(transport, func(t *testing.T) {
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			finish := sync.OnceFunc(func() { close(release) })
+			h := newTestHarness(t, func(s *fakeStrategy) {
+				s.compactFn = func(ctx context.Context, model string) error {
+					close(entered)
+					<-release
+					return nil
+				}
+			})
+			defer finish()
+			meta, err := h.convMgr.Create("Compaction")
+			require.NoError(t, err)
+			sess, err := h.orch.SessionRegistry().Create(meta.ID, true)
+			require.NoError(t, err)
+			sess.SetAuthenticated(true)
+			store := h.convMgr.Get(meta.ID).MessageStore
+			store.AddSimple("assistant", "finished")
+			gen, err := store.DeliveryGeneration()
+			require.NoError(t, err)
+			payload := busyPayload{text: "late", busyPolicy: BusyPolicyQueue}
+			if transport == "identified API" {
+				payload.admission = &apiAdmission{
+					delivery: &requestDelivery{id: uuid.NewString(), store: store, generation: gen, fingerprint: "fp", conversationID: meta.ID},
+					metadata: types.StoredApiRequest{StoreGeneration: gen, Text: "late", Fingerprint: "fp", State: "pending", BusyPolicy: "queue", ConversationID: meta.ID},
+				}
+			}
+
+			// The prior reply ends just after the sender has read the busy target.
+			sess.SetProcessing(true, nil)
+			target := h.orch.sessions.ReservedForConversation(meta.ID)
+			require.Same(t, sess, target)
+			sess.FinishStreamState(isoNow())
+			done := make(chan error, 1)
+			go func() { done <- h.orch.CompactConversation(t.Context(), meta.ID) }()
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("native compact did not start")
+			}
+			target.IncQueuePreparations()
+			res, err := h.orch.acceptBusyMessageWithPrepHeld(t.Context(), target, sess, payload)
+			require.NoError(t, err)
+			require.False(t, res.Accepted)
+			require.Equal(t, types.ErrorCodeAgentBusy, res.Error)
+			require.Zero(t, sess.QueuePreparations())
+			require.Zero(t, sess.QueuedTurnsCount())
+			require.False(t, sess.IsProcessing())
+			require.Equal(t, 1, store.Count())
+			require.Empty(t, h.strat.getExecuteCalls())
+
+			finish()
+			require.NoError(t, <-done)
+			require.NoError(t, h.orch.handleWSSendChatMessage(t.Context(), sess, WSClientMessage{Text: "after compact"}))
+			require.Len(t, h.strat.getExecuteCalls(), 1)
+		})
+	}
+}

@@ -2607,6 +2607,19 @@ func (o *Orchestrator) handleChatMessage(
 		return nil
 	}
 
+	return o.runReservedChatMessage(ctx, sess, run, text, images, audio, audioFilenameFromClient, attachmentFilenames, responseFormat)
+}
+
+func (o *Orchestrator) runReservedChatMessage(
+	ctx context.Context,
+	sess *SessionContext,
+	run *activeRun,
+	text string,
+	images []string,
+	audio, audioFilenameFromClient string,
+	attachmentFilenames []string,
+	responseFormat json.RawMessage,
+) error {
 	o.sessions.Broadcast(types.WSEventSessionsUpdated, map[string]any{
 		"count":         o.sessions.Size(),
 		"anyProcessing": true,
@@ -2784,7 +2797,10 @@ func (o *Orchestrator) acceptBusyMessageWithPrepHeld(
 	}
 	defer releasePrep()
 
-	if o.closing.Load() {
+	// A reply can finish between finding the busy target and incrementing
+	// preparations. An exclusive action may have claimed that gap. Once a
+	// preparation is visible, later actions will see the reservation.
+	if processingCtx.IsDestroyed() || o.hasSessionAction(processingCtx.ConversationID()) {
 		return APISendResult{Accepted: false, Error: types.ErrorCodeAgentBusy}, nil
 	}
 	compiled, err := types.CompileResponseFormat(payload.responseFormat)
@@ -2812,28 +2828,34 @@ func (o *Orchestrator) acceptBusyMessageWithPrepHeld(
 	}
 
 	policy := normalizeBusyPolicy(payload.busyPolicy)
-	// If the session went completely idle (only our own queuePreparation held) and unidentified, start directly.
-	if !processingCtx.IsProcessing() && processingCtx.QueuePreparations() <= 1 &&
-		processingCtx.QueuedTurnsCount() == 0 && payload.admission == nil {
+	// If the previous turn ended, transfer this preparation to a new turn
+	// before releasing it. Exclusive actions must see a continuous reservation.
+	o.reserveMu.Lock()
+	if payload.admission == nil && !processingCtx.IsProcessing() && processingCtx.QueuePreparations() == 1 &&
+		processingCtx.QueuedTurnsCount() == 0 {
+		if !processingCtx.IsAuthenticated() {
+			o.reserveMu.Unlock()
+			return APISendResult{Accepted: false, Error: types.ErrorCodeNeedAuth}, nil
+		}
+		run := o.tryBeginTurnLocked(processingCtx, payload.responseFormat)
+		if run == nil {
+			o.reserveMu.Unlock()
+			return APISendResult{Accepted: false, Error: types.ErrorCodeAgentBusy}, nil
+		}
 		releasedPrep = true
 		processingCtx.DecQueuePreparations()
+		o.reserveMu.Unlock()
 		if requesterCtx != processingCtx {
 			o.sessions.RebindConversation(requesterCtx, processingCtx.ConversationID())
 		}
-		if err := o.handleChatMessage(
-			ctx,
-			processingCtx,
-			text,
-			payload.images,
-			payload.audio,
-			payload.audioFilename,
-			payload.attachmentFilenames,
-			payload.responseFormat,
+		if err := o.runReservedChatMessage(
+			ctx, processingCtx, run, text, payload.images, payload.audio, payload.audioFilename, payload.attachmentFilenames, payload.responseFormat,
 		); err != nil {
 			return APISendResult{}, err
 		}
 		return APISendResult{Accepted: true, ResolvedPolicy: "started", Resolution: "started"}, nil
 	}
+	o.reserveMu.Unlock()
 
 	if policy == BusyPolicyReject {
 		return APISendResult{Accepted: false, Error: types.ErrorCodeAgentBusy}, nil
