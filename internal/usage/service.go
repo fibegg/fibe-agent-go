@@ -617,13 +617,12 @@ func (s *ProviderUsageService) Refresh(ctx context.Context, force bool) *types.P
 	s.lastRefreshAt = now
 	s.hasLastRefresh = true
 	cachedCopy := cloneSnapshot(s.snapshot)
-	cachedJSON := snapshotJSONString(cachedCopy)
 
 	call := &inFlightRefresh{done: make(chan struct{})}
 	s.inFlight = call
 	s.mu.Unlock()
 
-	go s.runRefreshProbe(call, gen, notBefore, cachedCopy, cachedJSON)
+	go s.runRefreshProbe(call, gen, notBefore, cachedCopy)
 
 	if ctx != nil {
 		select {
@@ -647,7 +646,6 @@ func (s *ProviderUsageService) runRefreshProbe(
 	gen int64,
 	notBeforeMs int64,
 	cachedCopy *types.ProviderUsageSnapshot,
-	cachedJSON string,
 ) {
 	var result *types.ProviderUsageSnapshot
 	defer func() {
@@ -730,14 +728,21 @@ func (s *ProviderUsageService) runRefreshProbe(
 		return
 	}
 
+	// Compare both snapshots on the same clock. A reset calculated by
+	// GetSnapshot, the timer or this refresh is not a newer passive reading.
+	nowMs := s.now().UnixMilli()
+	if cachedCopy != nil {
+		rolled := provider.ApplyWindowRollover(*cachedCopy, nowMs)
+		cachedCopy = &rolled
+	}
 	if s.snapshot != nil {
-		rolled := provider.ApplyWindowRollover(*s.snapshot, s.now().UnixMilli())
+		rolled := provider.ApplyWindowRollover(*s.snapshot, nowMs)
 		if ls, snap := s.publishLocked(&rolled, false); len(ls) > 0 {
 			pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
 		}
 	}
 	latest := s.snapshot
-	latestChanged := snapshotJSONString(latest) != cachedJSON
+	latestChanged := !reflect.DeepEqual(latest, cachedCopy)
 	var previous *types.ProviderUsageSnapshot
 	if latest != nil && sameScope(*latest, *update) {
 		previous = latest
@@ -808,7 +813,7 @@ func (s *ProviderUsageService) runRefreshProbe(
 	merged.QuotaError = quotaError
 	merged.Source = "manual_refresh"
 
-	finalSnap := provider.ApplyWindowRollover(merged, s.now().UnixMilli())
+	finalSnap := provider.ApplyWindowRollover(merged, nowMs)
 	if ls, snap := s.publishLocked(&finalSnap, false); len(ls) > 0 {
 		pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
 	}

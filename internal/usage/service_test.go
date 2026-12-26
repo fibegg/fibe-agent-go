@@ -419,3 +419,58 @@ func TestInconclusiveRefreshCannotClearAuthenticationFailure(t *testing.T) {
 	})
 	require.Equal(t, "healthy", svc.Refresh(context.Background(), true).Status)
 }
+
+func TestRefreshDoesNotTreatCalculatedRolloverAsProviderObservation(t *testing.T) {
+	for _, concurrent := range []string{"none", "snapshot", "session", "provider"} {
+		t.Run(concurrent, func(t *testing.T) {
+			base := time.Now().UTC().Truncate(time.Millisecond)
+			var seconds atomic.Int64
+			now := func() time.Time { return base.Add(time.Duration(seconds.Load()) * time.Second) }
+			oldReset := base.Add(time.Second).Format(time.RFC3339Nano)
+			newReset := base.Add(5 * time.Hour).Format(time.RFC3339Nano)
+			reading := func(used float64, reset string) types.ProviderUsageSnapshot {
+				return makeSubscription(provider.BuildUsageWindow(300, used, &reset, "", ""))
+			}
+			strat := &stubUsageStrategy{}
+			opts := Options{DataDir: t.TempDir(), ResolveStrategy: func() StrategyProvider { return strat }, Now: now}
+			svc := NewService(opts)
+			defer svc.Close()
+			svc.RecordPassiveUpdate(reading(90, oldReset))
+			var probes atomic.Int32
+			strat.setRefresh(func(_ context.Context, _ *types.ProviderUsageSnapshot, _ *provider.UsageRefreshContext) (*types.ProviderUsageSnapshot, error) {
+				probes.Add(1)
+				seconds.Store(2)
+				switch concurrent {
+				case "snapshot":
+					svc.GetSnapshot()
+				case "session":
+					tokens := provider.NewUsageSnapshot("claude-code", "oauth")
+					tokens.SessionUsage = provider.BuildSessionUsage(33, 7, nil, nil)
+					svc.RecordPassiveUpdate(tokens)
+				case "provider":
+					svc.RecordPassiveUpdate(reading(63, newReset))
+				}
+				fresh := reading(27, newReset)
+				return &fresh, nil
+			})
+			expected := 27.0
+			if concurrent == "provider" {
+				expected = 63
+			}
+			snap := svc.Refresh(context.Background(), false)
+			require.NotNil(t, snap)
+			require.Len(t, snap.Windows, 1)
+			require.Equal(t, expected, snap.Windows[0].UsedPercent)
+			require.NotNil(t, snap.Windows[0].ResetsAt)
+			if concurrent == "session" {
+				require.NotNil(t, snap.SessionUsage)
+				require.Equal(t, int64(33), snap.SessionUsage.InputTokens)
+			}
+			require.Equal(t, snap, svc.Refresh(context.Background(), false))
+			require.Equal(t, int32(1), probes.Load())
+			restarted := NewService(opts)
+			defer restarted.Close()
+			require.Equal(t, snap, restarted.GetSnapshot())
+		})
+	}
+}
