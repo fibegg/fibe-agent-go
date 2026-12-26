@@ -550,3 +550,31 @@ func TestUploadsRefuseUnknownAndPathLikeConversations(t *testing.T) {
 		require.Empty(t, svc.GetPath(name, "known/../"+id))
 	}
 }
+
+func TestImageUploadPathsUseOnlyValidatedMIMEExtensions(t *testing.T) {
+	root := t.TempDir()
+	svc := NewUploadsService(Options{DefaultConversationDataDir: func() string { return root }})
+	for _, bad := range []string{"image/", "image/png/other", "image/png\\other", "image/.png", "image/png.ext", "image/html", "image/svg+xml", "image/png\x00"} {
+		t.Run(bad, func(t *testing.T) {
+			require.Error(t, ValidateUploadMimetype(bad))
+			require.True(t, IsSafeFilename("generated."+ExtFromMimetype(bad)))
+			dataURL := "data:" + bad + ";base64,eA=="
+			require.False(t, IsImageDataURL(dataURL))
+			_, err := svc.SaveImage(dataURL, "default")
+			require.Error(t, err)
+			_, err = svc.SaveFileFromBuffer([]byte("x"), bad, "default", "image")
+			require.Error(t, err)
+			_, err = svc.SaveFileFromReader(strings.NewReader("x"), bad, "default", "image", 128)
+			require.Error(t, err)
+		})
+	}
+	require.NoDirExists(t, svc.GetUploadsDir("default"))
+	for _, img := range []string{"jpeg", "png", "avif", "tiff", "webp", "heic"} {
+		dataURL := "data:image/" + img + ";base64,eA=="
+		require.True(t, IsImageDataURL(dataURL))
+		name, err := svc.SaveImage(dataURL, "default")
+		require.NoError(t, err)
+		require.True(t, IsImageFilename(name))
+		require.Equal(t, svc.GetUploadsDir("default"), filepath.Dir(svc.GetPath(name, "default")))
+	}
+}

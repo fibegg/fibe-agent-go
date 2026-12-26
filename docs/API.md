@@ -111,7 +111,7 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | GET | `/api/agent-files/file/raw?path=...` | Bearer | Stream an agent-generated file. |
 | PUT | `/api/agent-files/file` | Bearer | Body `{ path, content, version? }`. Save an agent-generated file. A stale `version` is refused with 409. |
 | POST | `/api/agent-files/upload?dir=...` | Bearer | Multipart upload into agent-generated files. |
-| POST | `/api/uploads?conversationId=...` | Bearer | Multipart attachment upload. Returns `{ filename, storedFilename, originalFilename, mediaType, size, kind }`. Blocked: executables/scripts. Max size: 20 MiB. An unknown `conversationId` is refused with 404. |
+| POST | `/api/uploads?conversationId=...` | Bearer | Multipart attachment upload. Returns `{ filename, storedFilename, originalFilename, mediaType, size, kind }`. Supported images include AVIF, BMP, GIF, HEIC, HEIF, JPEG, PNG, TIFF and WebP. Executables, scripts and active content are blocked. The size limit is 20 MiB. An unknown `conversationId` is refused with 404. |
 | GET | `/api/uploads/:filename?conversationId=...` | Bearer | Serve an uploaded attachment. Filename must be a safe basename. |
 | GET | `/api/agent/status` | Bearer | Default/session status: auth, processing, queue count, and last error. |
 | POST | `/api/agent/send-message` | Bearer | Async integration/webhook send. Body `{ text, images?, attachmentFilenames?, conversationId?, busyPolicy?, requestId?, storeGeneration?, responseFormat? }`. Returns `202 { accepted, messageId, resolvedPolicy?, executionState?, resolution, fallbackReason? }`. |

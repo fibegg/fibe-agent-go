@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	rasterImageSuffix = `(avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)`
+
 	// MaxUploadBytes matches Fastify multipart fileSize limit (20 MiB).
 	MaxUploadBytes int64 = 20 * 1024 * 1024
 
@@ -151,12 +153,13 @@ var (
 		"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 	}
 
-	safeHeaderFilenameRe    = regexp.MustCompile(`[^\w.-]`)
-	imageDataURLRe          = regexp.MustCompile(`^data:image/[A-Za-z0-9][A-Za-z0-9.+-]*;base64,([A-Za-z0-9+/]+={0,2})$`)
-	genericDataURLRe        = regexp.MustCompile(`^data:([^;]+);base64,(.+)$`)
-	ocrNativeImageRe        = regexp.MustCompile(`(?i)\.(jpe?g|png)$`)
-	ocrConvertibleImageRe   = regexp.MustCompile(`(?i)\.(avif|bmp|heic|heif|tiff?|webp)$`)
-	promptImageFilenameRe   = regexp.MustCompile(`(?i)\.(avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)$`)
+	imageSubtypeRE        = regexp.MustCompile(`^image/` + rasterImageSuffix + `$`)
+	safeHeaderFilenameRe  = regexp.MustCompile(`[^\w.-]`)
+	imageDataURLRe        = regexp.MustCompile(`^data:image/[A-Za-z0-9][A-Za-z0-9.+-]*;base64,([A-Za-z0-9+/]+={0,2})$`)
+	genericDataURLRe      = regexp.MustCompile(`^data:([^;]+);base64,(.+)$`)
+	ocrNativeImageRe      = regexp.MustCompile(`(?i)\.(jpe?g|png)$`)
+	ocrConvertibleImageRe = regexp.MustCompile(`(?i)\.(avif|bmp|heic|heif|tiff?|webp)$`)
+	promptImageFilenameRe = regexp.MustCompile(`(?i)\.` + rasterImageSuffix + `$`)
 )
 
 func normalizeMimetype(mimetype string) string {
@@ -188,7 +191,7 @@ func IsAllowedMimetype(mimetype string) bool {
 		return true
 	}
 	if strings.HasPrefix(normalized, "image/") {
-		return true
+		return imageSubtypeRE.MatchString(normalized)
 	}
 	if strings.HasPrefix(normalized, "text/") {
 		return true
@@ -276,10 +279,10 @@ func ExtFromMimetype(mimetype string) string {
 		if sub == "jpeg" {
 			return "jpg"
 		}
-		if sub != "" {
+		if imageSubtypeRE.MatchString(normalized) || sub == "svg+xml" {
 			return sub
 		}
-		return "png"
+		return "bin"
 	}
 	if strings.HasPrefix(normalized, "audio/") {
 		return audioExtFromMime(normalized)
@@ -331,10 +334,10 @@ func IsSafeFilename(filename string) bool {
 		!strings.ContainsRune(filename, '\x00')
 }
 
-// IsImageDataURL matches uploads.service.ts isImageDataUrl exactly.
+// IsImageDataURL accepts a supported raster image with a nonempty base64 payload.
 func IsImageDataURL(value string) bool {
 	m := imageDataURLRe.FindStringSubmatch(value)
-	if m == nil {
+	if m == nil || !imageSubtypeRE.MatchString(normalizeMimetype(value[len("data:"):])) {
 		return false
 	}
 	payload := m[1]

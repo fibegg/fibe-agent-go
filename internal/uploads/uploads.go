@@ -198,27 +198,16 @@ func (s *UploadsService) SaveImage(dataURL, conversationID string) (string, erro
 	if !strings.HasPrefix(dataURL, "data:") {
 		return dataURL, nil
 	}
+	m := genericDataURLRe.FindStringSubmatch(dataURL)
+	if m == nil || !imageSubtypeRE.MatchString(normalizeMimetype(m[1])) {
+		return "", &UploadError{StatusCode: http.StatusBadRequest, Message: "Unsupported image type", ErrorName: "BadRequestException"}
+	}
 	dir, err := s.ensureUploadsDir(conversationID)
 	if err != nil {
 		return "", err
 	}
-	ext := "png"
-	rawB64 := dataURL
-	if m := genericDataURLRe.FindStringSubmatch(dataURL); m != nil {
-		mimeStr := m[1]
-		rawB64 = m[2]
-		if strings.HasPrefix(mimeStr, "image/") {
-			sub := strings.TrimPrefix(mimeStr, "image/")
-			if sub == "jpeg" {
-				ext = "jpg"
-			} else if sub != "" {
-				ext = sub
-			}
-		}
-	} else if idx := strings.Index(dataURL, ";base64,"); idx >= 0 {
-		rawB64 = dataURL[idx+len(";base64,"):]
-	}
-
+	ext := ExtFromMimetype(m[1])
+	rawB64 := m[2]
 	buf, err := decodeBase64Flexible(rawB64)
 	if err != nil {
 		return "", err
@@ -258,6 +247,9 @@ func (s *UploadsService) SaveAudioFromBuffer(buf []byte, mimeType, conversationI
 
 // SaveFileFromBuffer persists buffer and its <filename>.attachment.json sidecar.
 func (s *UploadsService) SaveFileFromBuffer(buf []byte, mimetype, conversationID, originalFilename string) (string, error) {
+	if err := ValidateUploadMimetype(mimetype); err != nil {
+		return "", err
+	}
 	dir, err := s.ensureUploadsDir(conversationID)
 	if err != nil {
 		return "", err
