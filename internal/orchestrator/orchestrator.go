@@ -2939,8 +2939,14 @@ func (o *Orchestrator) acceptBusyMessageWithPrepHeld(
 	fallbackFlag := attemptedSteer
 	if payload.admission != nil {
 		fallbackFlag = attemptedSteer || payload.admission.delivery.queuedFallback
-		order := o.nextQueueOrder(msgStore)
-		if err := msgStore.SaveQueuedRequest(saved.messageID, saved.text, string(resolvedPolicy), fallbackFlag, &order); err != nil {
+		// Appending an already queued receipt would rotate a partially recovered
+		// queue on a second restart. Leave its durable position intact.
+		var order *int
+		if savedOrder := payload.admission.metadata.QueueOrder; savedOrder == nil || *savedOrder < 0 {
+			next := o.nextQueueOrder(msgStore)
+			order = &next
+		}
+		if err := msgStore.SaveQueuedRequest(saved.messageID, saved.text, string(resolvedPolicy), fallbackFlag, order); err != nil {
 			return APISendResult{}, err
 		}
 		payload.admission.delivery.queuedFallback = fallbackFlag

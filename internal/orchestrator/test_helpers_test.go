@@ -451,7 +451,11 @@ type testHarness struct {
 
 func newTestHarness(t *testing.T, configure ...func(*fakeStrategy)) *testHarness {
 	t.Helper()
-	sessionDir := t.TempDir()
+	return newTestHarnessIn(t, t.TempDir(), nil, configure...)
+}
+
+func newTestHarnessIn(t *testing.T, sessionDir string, beforeInit func(*Orchestrator), configure ...func(*fakeStrategy)) *testHarness {
+	t.Helper()
 	workspaceDir := t.TempDir()
 
 	t.Setenv("DATA_DIR", sessionDir)
@@ -506,6 +510,9 @@ func newTestHarness(t *testing.T, configure ...func(*fakeStrategy)) *testHarness
 		SkipWriteMCPConfig:  true,
 	})
 
+	if beforeInit != nil {
+		beforeInit(orch)
+	}
 	if err := orch.Init(context.Background()); err != nil {
 		t.Fatalf("orch.Init: %v", err)
 	}
