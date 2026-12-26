@@ -167,17 +167,17 @@ func (ExecCommandRunner) Run(ctx context.Context, name string, args []string, op
 			exitCode = -1
 		}
 		return CommandResult{
-				Stdout:   stdout.buf.String(),
-				Stderr:   stderr.buf.String(),
-				ExitCode: exitCode,
-			}, &CommandError{
-				Name:     name,
-				Args:     append([]string(nil), args...),
-				ExitCode: exitCode,
-				Stdout:   stdout.buf.String(),
-				Stderr:   stderr.buf.String(),
-				Err:      err,
-			}
+			Stdout:   stdout.buf.String(),
+			Stderr:   stderr.buf.String(),
+			ExitCode: exitCode,
+		}, &CommandError{
+			Name:     name,
+			Args:     append([]string(nil), args...),
+			ExitCode: exitCode,
+			Stdout:   stdout.buf.String(),
+			Stderr:   stderr.buf.String(),
+			Err:      err,
+		}
 	}
 
 	return CommandResult{
@@ -230,7 +230,10 @@ func coalesceDo[T any](ctx context.Context, c *coalescer, key string, fn func(co
 	go func() {
 		// Detach cancellation from the first caller so canceling one waiter does not
 		// abort the shared result for other concurrent waiters.
-		val, err := fn(context.WithoutCancel(ctx))
+		// Tree and stats reads must still terminate when all callers go away.
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		val, err := fn(runCtx)
 		call.val = val
 		call.err = err
 
