@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -347,4 +348,33 @@ func TestCursorStrategyEndToEnd(t *testing.T) {
 	rawArgs, err = os.ReadFile(argsFile)
 	require.NoError(t, err)
 	require.True(t, strings.Contains(string(rawArgs), "[Operator Interruption]\nredirect now\n\nnext"))
+}
+
+func TestRestartingLoginRetiresOnlyTheSupersededProcess(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "cursor")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0700))
+	t.Setenv("SESSION_DIR", root)
+	t.Setenv("CURSOR_AGENT_BIN", bin)
+	t.Setenv("CURSOR_API_KEY", "")
+	t.Setenv("CURSOR_AUTH_TOKEN", "")
+	t.Setenv("CURSOR_CONFIG_HOME", "")
+	s := New(false, nil)
+	defer s.CancelAuth()
+	start := func() *os.Process {
+		s.ExecuteAuth(newFakeCursorAuthConn())
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		require.NotNil(t, s.activeAuthCmd)
+		proc := s.activeAuthCmd.Process
+		t.Cleanup(func() { _ = proc.Kill() })
+		return proc
+	}
+	first := start()
+	next := start()
+	require.NotEqual(t, first.Pid, next.Pid)
+	require.Eventually(t, func() bool { return first.Signal(syscall.Signal(0)) != nil }, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, next.Signal(syscall.Signal(0)))
+	s.CancelAuth()
+	require.Eventually(t, func() bool { return next.Signal(syscall.Signal(0)) != nil }, 2*time.Second, 10*time.Millisecond)
 }

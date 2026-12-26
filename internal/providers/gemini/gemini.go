@@ -192,6 +192,7 @@ type Strategy struct {
 
 	mu              sync.Mutex
 	apiToken        string
+	authEpoch       uint64
 	activeAuthCmd   *exec.Cmd
 	activeAuthStdin io.WriteCloser
 	currentConn     provider.AuthConnection
@@ -526,6 +527,8 @@ func (s *Strategy) getAPIToken() string {
 
 func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 	s.mu.Lock()
+	s.cancelAuthLocked()
+	epoch := s.authEpoch
 	s.currentConn = conn
 	s.mu.Unlock()
 
@@ -548,31 +551,40 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 	cmd.Env = getGeminiAuthProcessEnv()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		s.finishAuthError(conn, err)
+		s.finishAuthError(epoch, err)
 		return
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		s.finishAuthError(conn, err)
+		s.finishAuthError(epoch, err)
 		return
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdin.Close()
-		s.finishAuthError(conn, err)
+		s.finishAuthError(epoch, err)
+		return
+	}
+	// Publish the command and its cancel hook as one operation. An older
+	// preparation must not start a child after cancellation or replacement.
+	s.mu.Lock()
+	if epoch != s.authEpoch {
+		s.mu.Unlock()
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
 		return
 	}
 	if err := cmd.Start(); err != nil {
+		s.mu.Unlock()
 		_ = stdin.Close()
-		s.finishAuthError(conn, err)
+		s.finishAuthError(epoch, err)
 		return
 	}
 
-	s.mu.Lock()
 	s.activeAuthCmd = cmd
 	s.activeAuthStdin = stdin
-	s.mu.Unlock()
 
 	s.SetAuthCancel(func() {
 		_ = stdin.Close()
@@ -580,6 +592,7 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 			_ = cmd.Process.Kill()
 		}
 	})
+	s.mu.Unlock()
 
 	var stateMu sync.Mutex
 	var outputBuf string
@@ -618,7 +631,10 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		}
 		if urlToSend != "" {
 			s.mu.Lock()
-			activeConn := s.currentConn
+			var activeConn provider.AuthConnection
+			if s.activeAuthCmd == cmd {
+				activeConn = s.currentConn
+			}
 			s.mu.Unlock()
 			if activeConn != nil {
 				activeConn.SendAuthURLGenerated(urlToSend)
@@ -672,10 +688,10 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		} else {
 			activeConn = nil
 		}
-		s.mu.Unlock()
 		if isSame {
 			s.SetAuthCancel(nil)
 		}
+		s.mu.Unlock()
 
 		if activeConn != nil {
 			if code == 0 || (code == 42 && code42OK) {
@@ -687,19 +703,16 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 	}()
 }
 
-func (s *Strategy) finishAuthError(conn provider.AuthConnection, err error) {
+func (s *Strategy) finishAuthError(epoch uint64, err error) {
 	s.Log.Error("Gemini Auth Process error: " + err.Error())
 	s.mu.Lock()
+	if s.authEpoch != epoch {
+		s.mu.Unlock()
+		return
+	}
 	activeConn := s.currentConn
-	s.activeAuthCmd = nil
-	s.activeAuthStdin = nil
 	s.currentConn = nil
 	s.mu.Unlock()
-	s.SetAuthCancel(nil)
-
-	if activeConn == nil {
-		activeConn = conn
-	}
 	if activeConn != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			activeConn.SendError(
@@ -745,10 +758,15 @@ func (s *Strategy) SubmitAuthCode(code string) {
 
 func (s *Strategy) CancelAuth() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelAuthLocked()
+}
+
+func (s *Strategy) cancelAuthLocked() {
+	s.authEpoch++
 	s.activeAuthCmd = nil
 	s.activeAuthStdin = nil
 	s.currentConn = nil
-	s.mu.Unlock()
 	s.BaseCLI.CancelAuth()
 }
 

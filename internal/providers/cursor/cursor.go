@@ -419,6 +419,7 @@ type Strategy struct {
 	provider.BaseCLI
 
 	mu            sync.Mutex
+	authEpoch     uint64
 	activeAuthCmd *exec.Cmd
 	currentConn   provider.AuthConnection
 }
@@ -609,16 +610,21 @@ func (s *Strategy) EnsureSettings() {
 
 func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 	s.mu.Lock()
+	s.cancelAuthLocked()
+	epoch := s.authEpoch
 	s.currentConn = conn
 	s.mu.Unlock()
 
 	if s.isAuthenticated() {
-		if conn != nil {
+		s.mu.Lock()
+		active := s.authEpoch == epoch
+		if active {
+			s.currentConn = nil
+		}
+		s.mu.Unlock()
+		if active && conn != nil {
 			conn.SendAuthSuccess()
 		}
-		s.mu.Lock()
-		s.currentConn = nil
-		s.mu.Unlock()
 		return
 	}
 	if s.UseAPITokenMode {
@@ -634,29 +640,42 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 	cmd.Stdin = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		s.handleLoginStartErr(conn)
+		s.handleLoginStartErr(epoch, conn)
 		return
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		s.handleLoginStartErr(conn)
+		s.handleLoginStartErr(epoch, conn)
+		return
+	}
+	// Publish the command and its cancel hook as one operation. An older
+	// preparation must not start a child after cancellation or replacement.
+	s.mu.Lock()
+	if epoch != s.authEpoch {
+		s.mu.Unlock()
+		_ = stdout.Close()
+		_ = stderr.Close()
 		return
 	}
 	if err := cmd.Start(); err != nil {
-		s.handleLoginStartErr(conn)
+		s.mu.Unlock()
+		s.handleLoginStartErr(epoch, conn)
 		return
 	}
 
-	s.mu.Lock()
 	s.activeAuthCmd = cmd
-	s.mu.Unlock()
 
-	timedOut := false
 	var stateMu sync.Mutex
 	timer := time.AfterFunc(6*time.Minute, func() {
-		stateMu.Lock()
-		timedOut = true
-		stateMu.Unlock()
+		s.mu.Lock()
+		if s.activeAuthCmd != cmd {
+			s.mu.Unlock()
+			return
+		}
+		s.activeAuthCmd = nil
+		s.currentConn = nil
+		s.SetAuthCancel(nil)
+		s.mu.Unlock()
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
@@ -671,6 +690,7 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 			_ = cmd.Process.Kill()
 		}
 	})
+	s.mu.Unlock()
 
 	var output strings.Builder
 	sentURL := false
@@ -692,7 +712,12 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 				}
 				stateMu.Unlock()
 				if url != "" && conn != nil {
-					conn.SendAuthURLGenerated(url)
+					s.mu.Lock()
+					active := s.activeAuthCmd == cmd
+					s.mu.Unlock()
+					if active {
+						conn.SendAuthURLGenerated(url)
+					}
 				}
 			}
 			if rErr != nil {
@@ -711,10 +736,6 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		waitErr := cmd.Wait()
 		timer.Stop()
 
-		stateMu.Lock()
-		wasTimedOut := timedOut
-		stateMu.Unlock()
-
 		s.mu.Lock()
 		if s.activeAuthCmd != cmd {
 			// Cancelled or started again: the connection belongs to the new sign-in.
@@ -723,10 +744,10 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 		}
 		s.activeAuthCmd = nil
 		s.currentConn = nil
-		s.mu.Unlock()
 		s.SetAuthCancel(nil)
+		s.mu.Unlock()
 
-		if wasTimedOut || conn == nil {
+		if conn == nil {
 			return
 		}
 		if waitErr == nil {
@@ -737,9 +758,9 @@ func (s *Strategy) ExecuteAuth(conn provider.AuthConnection) {
 	}()
 }
 
-func (s *Strategy) handleLoginStartErr(conn provider.AuthConnection) {
+func (s *Strategy) handleLoginStartErr(epoch uint64, conn provider.AuthConnection) {
 	s.mu.Lock()
-	same := s.currentConn == conn
+	same := s.authEpoch == epoch
 	if same {
 		s.currentConn = nil
 	}
@@ -773,9 +794,14 @@ func (s *Strategy) SubmitAuthCode(code string) {
 
 func (s *Strategy) CancelAuth() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelAuthLocked()
+}
+
+func (s *Strategy) cancelAuthLocked() {
+	s.authEpoch++
 	s.activeAuthCmd = nil
 	s.currentConn = nil
-	s.mu.Unlock()
 	s.BaseCLI.CancelAuth()
 }
 

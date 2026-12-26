@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -620,4 +621,31 @@ func TestRecoverGeminiSessionOutputTiesAnswerToNewDecodedTurn(t *testing.T) {
 	require.Empty(t, recoverGeminiSessionOutput(sessions, map[string]int{"a": 5}, "ours", prompt))
 	other.sessionID = "ours"
 	require.Empty(t, recoverGeminiSessionOutput([]geminiSessionFile{session, other}, before, "ours", prompt))
+}
+
+func TestRestartingLoginRetiresOnlyTheSupersededProcess(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "gemini")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0700))
+	t.Setenv("SESSION_DIR", root)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GEMINI_API_KEY", "")
+	s := New(false, nil)
+	defer s.CancelAuth()
+	start := func() *os.Process {
+		s.ExecuteAuth(newFakeGeminiAuthConn())
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		require.NotNil(t, s.activeAuthCmd)
+		proc := s.activeAuthCmd.Process
+		t.Cleanup(func() { _ = proc.Kill() })
+		return proc
+	}
+	first := start()
+	next := start()
+	require.NotEqual(t, first.Pid, next.Pid)
+	require.Eventually(t, func() bool { return first.Signal(syscall.Signal(0)) != nil }, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, next.Signal(syscall.Signal(0)))
+	s.CancelAuth()
+	require.Eventually(t, func() bool { return next.Signal(syscall.Signal(0)) != nil }, 2*time.Second, 10*time.Millisecond)
 }
