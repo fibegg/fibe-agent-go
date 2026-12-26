@@ -53,6 +53,7 @@ type Options struct {
 	FibeSync            *fibesync.FibeSyncService
 	LocalMCP            *mcp.LocalMCPService
 	FibeMCPDaemon       *mcp.FibeMCPDaemonService
+	HoldProviderTurn    func() func()
 	ProviderUsage       *usage.ProviderUsageService
 	Checkpoints         *checkpoints.FileCheckpointsService
 	AgentModeStore      *stores.AgentModeStore
@@ -257,6 +258,7 @@ type Orchestrator struct {
 	fibeSync         *fibesync.FibeSyncService
 	localMCP         *mcp.LocalMCPService
 	fibeMCPDaemon    *mcp.FibeMCPDaemonService
+	holdProviderTurn func() func()
 	providerUsage    *usage.ProviderUsageService
 	checkpoints      *checkpoints.FileCheckpointsService
 	agentModeStore   *stores.AgentModeStore
@@ -322,6 +324,7 @@ func New(opts Options) *Orchestrator {
 		fibeSync:          opts.FibeSync,
 		localMCP:          opts.LocalMCP,
 		fibeMCPDaemon:     opts.FibeMCPDaemon,
+		holdProviderTurn:  opts.HoldProviderTurn,
 		providerUsage:     opts.ProviderUsage,
 		checkpoints:       opts.Checkpoints,
 		agentModeStore:    modeStore,
@@ -3067,6 +3070,10 @@ func (o *Orchestrator) runAgentResponse(
 	run *activeRun,
 	alreadyMarkedRunning bool,
 ) error {
+	if o.holdProviderTurn != nil {
+		release := o.holdProviderTurn()
+		defer release()
+	}
 	if turnCtx == nil {
 		turnCtx = context.Background()
 	}

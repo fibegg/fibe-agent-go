@@ -98,9 +98,9 @@ func TestConnectProxyFullMITMInterceptionRedactionBrotliAndConversationID(t *tes
 
 	client := &http.Client{
 		Transport: &http.Transport{
-			Proxy:             http.ProxyURL(proxyURL),
-			TLSClientConfig:   &tls.Config{RootCAs: caPool},
-			DisableKeepAlives: true,
+			Proxy:              http.ProxyURL(proxyURL),
+			TLSClientConfig:    &tls.Config{RootCAs: caPool},
+			DisableKeepAlives:  true,
 			DisableCompression: true, // Let client inspect raw br response while proxy decodes it
 		},
 		Timeout: 10 * time.Second,
@@ -307,4 +307,42 @@ func TestProxyServiceLifecycleEnvAndFailureRecovery(t *testing.T) {
 	require.NoError(t, svc2.SetCaptureEnabled(context.Background(), false))
 	require.False(t, svc2.IsEnabled())
 	require.Empty(t, os.Getenv("__FIBE_PROXY_PORT"))
+}
+
+func TestDisableCaptureDrainsActiveTurnsWithoutRecording(t *testing.T) {
+	t.Setenv("__FIBE_PROXY_PORT", "")
+	t.Setenv("__FIBE_PROXY_CA_PATH", "")
+	starts, cleaned := 0, 0
+	fail := false
+	var opts ConnectProxyOptions
+	svc := NewProxyService(nil, ProxyServiceOptions{
+		managedCertsFn: func() (managedCerts, error) { return &stubManagedCerts{cleaned: &cleaned}, nil },
+		managedProxyFn: func(o ConnectProxyOptions) (managedProxy, error) {
+			opts = o
+			return &stubManagedProxy{starts: &starts, failStart: &fail, failStop: &fail}, nil
+		},
+	})
+	defer svc.Close(t.Context())
+	require.NoError(t, svc.SetCaptureEnabled(t.Context(), true))
+	first, second := svc.HoldProviderTurn(), svc.HoldProviderTurn()
+	original := opts.captureAllowed()
+	require.True(t, original())
+	require.NoError(t, svc.SetCaptureEnabled(t.Context(), false))
+	require.Empty(t, os.Getenv("__FIBE_PROXY_PORT"))
+	require.False(t, original())
+	disabled := opts.captureAllowed()
+	require.False(t, disabled())
+	first()
+	first()
+	require.Zero(t, cleaned)
+	require.NoError(t, svc.SetCaptureEnabled(t.Context(), true))
+	require.Equal(t, 1, starts)
+	require.False(t, original())
+	require.False(t, disabled())
+	require.True(t, opts.captureAllowed()())
+	require.NoError(t, svc.SetCaptureEnabled(t.Context(), false))
+	require.Zero(t, cleaned)
+	second()
+	require.Equal(t, 1, cleaned)
+	require.False(t, svc.IsEnabled())
 }

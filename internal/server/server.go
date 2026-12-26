@@ -263,6 +263,7 @@ func NewApp(opts Options) (*App, error) {
 		FibeSync:            fibeSyncSvc,
 		LocalMCP:            localMCP,
 		FibeMCPDaemon:       fibeMCPDaemon,
+		HoldProviderTurn:    proxySvc.HoldProviderTurn,
 		ProviderUsage:       providerUsageSvc,
 		Checkpoints:         checkpointsSvc,
 		SkipWriteMCPConfig:  opts.SkipWriteMCPConfig,

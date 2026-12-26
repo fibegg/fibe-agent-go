@@ -33,6 +33,7 @@ var copyBufPool = sync.Pool{
 // ConnectProxyOptions configures ConnectProxy.
 type ConnectProxyOptions struct {
 	CertManager        *CertificateManager
+	captureAllowed     func() func() bool
 	OnCapturedRequest  func(record CapturedProviderRequest, conversationID string)
 	MaxBodySize        int
 	RedactBodies       bool
@@ -223,6 +224,10 @@ func (p *ConnectProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	conversationID := extractConversationID(r.Header.Get("Proxy-Authorization"))
 	providerName, intercept := p.opts.InterceptedDomains[hostname]
+	allowed := func() bool { return true }
+	if p.opts.captureAllowed != nil {
+		allowed = p.opts.captureAllowed()
+	}
 
 	p.wg.Add(1)
 	go func() {
@@ -230,8 +235,8 @@ func (p *ConnectProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		defer p.untrackConn(clientConn)
 		defer clientConn.Close()
 
-		if intercept {
-			p.handleInterceptedConnect(hostname, port, providerName, clientConn, head, conversationID)
+		if intercept && allowed() {
+			p.handleInterceptedConnect(hostname, port, providerName, clientConn, head, conversationID, allowed)
 		} else {
 			p.handlePassthroughConnect(hostname, port, clientConn, head)
 		}
@@ -323,13 +328,14 @@ func (p *ConnectProxy) handleInterceptedConnect(
 	clientConn net.Conn,
 	head []byte,
 	conversationID string,
+	allowed func() bool,
 ) {
 	if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
 
 	recorder := NewTrafficRecorder(hostname, port, func(record CapturedProviderRequest) {
-		if p.opts.OnCapturedRequest != nil {
+		if allowed() && p.opts.OnCapturedRequest != nil {
 			p.opts.OnCapturedRequest(record, conversationID)
 		}
 	}, RecorderOptions{
@@ -410,7 +416,11 @@ func (p *ConnectProxy) handleInterceptedConnect(
 	// Client -> Upstream
 	go func() {
 		defer pumpWG.Done()
-		err := copyWithTap(upstreamTLS, clientTLS, recorder.FeedRequest)
+		err := copyWithTap(upstreamTLS, clientTLS, func(data []byte) {
+			if allowed() {
+				recorder.FeedRequest(data)
+			}
+		})
 		clientDone.Store(true)
 		if !(serverDone.Load() && errors.Is(err, os.ErrDeadlineExceeded)) {
 			recordErr("client_error", err)
@@ -420,7 +430,11 @@ func (p *ConnectProxy) handleInterceptedConnect(
 	// Upstream -> Client
 	go func() {
 		defer pumpWG.Done()
-		err := copyWithTap(clientTLS, upstreamTLS, recorder.FeedResponse)
+		err := copyWithTap(clientTLS, upstreamTLS, func(data []byte) {
+			if allowed() {
+				recorder.FeedResponse(data)
+			}
+		})
 		serverDone.Store(true)
 		if !(clientDone.Load() && errors.Is(err, os.ErrDeadlineExceeded)) {
 			recordErr("server_error", err)
@@ -539,6 +553,9 @@ type ProxyService struct {
 	opts         ProxyServiceOptions
 
 	transitionMu sync.Mutex
+	activeTurns  int
+	paused       bool
+	captureEpoch atomic.Uint64
 	certManager  managedCerts
 	proxy        managedProxy
 	enabled      atomic.Bool
@@ -582,7 +599,34 @@ func (s *ProxyService) SetCaptureEnabled(_ context.Context, enabled bool) error 
 	if enabled {
 		return s.startCaptureLocked()
 	}
+	if !s.destroyed.Load() && s.activeTurns > 0 && (s.enabled.Load() || s.paused) {
+		// Children retain their original proxy address. Disable all recording
+		// while keeping transport available until these turns have ended.
+		s.enabled.Store(false)
+		s.captureEpoch.Add(1)
+		s.paused = true
+		_ = os.Unsetenv("__FIBE_PROXY_PORT")
+		_ = os.Unsetenv("__FIBE_PROXY_CA_PATH")
+		return nil
+	}
 	return s.stopCaptureLocked()
+}
+
+// HoldProviderTurn pins the runtime transport for a provider execution.
+func (s *ProxyService) HoldProviderTurn() func() {
+	s.transitionMu.Lock()
+	s.activeTurns++
+	s.transitionMu.Unlock()
+	return sync.OnceFunc(func() {
+		s.transitionMu.Lock()
+		defer s.transitionMu.Unlock()
+		s.activeTurns--
+		if s.activeTurns == 0 && s.paused {
+			if err := s.stopCaptureLocked(); err != nil {
+				s.log.Warn("Could not close the drained provider proxy")
+			}
+		}
+	})
 }
 
 // IsEnabled reports whether the MITM proxy is currently active.
@@ -598,6 +642,13 @@ func (s *ProxyService) Close(ctx context.Context) error {
 
 func (s *ProxyService) startCaptureLocked() error {
 	if s.enabled.Load() {
+		return nil
+	}
+	if s.paused && s.proxy != nil && s.certManager != nil {
+		s.paused = false
+		_ = os.Setenv("__FIBE_PROXY_PORT", strconv.Itoa(s.proxy.GetPort()))
+		_ = os.Setenv("__FIBE_PROXY_CA_PATH", s.certManager.GetCACertPath())
+		s.enabled.Store(true)
 		return nil
 	}
 	// Clean up any leftover resources from a previous partial startup failure.
@@ -637,6 +688,13 @@ func (s *ProxyService) startCaptureLocked() error {
 
 	proxyOpts := ConnectProxyOptions{
 		CertManager: cm,
+		captureAllowed: func() func() bool {
+			epoch := s.captureEpoch.Load()
+			enabled := s.enabled.Load()
+			return func() bool {
+				return enabled && s.enabled.Load() && epoch == s.captureEpoch.Load()
+			}
+		},
 		OnCapturedRequest: func(record CapturedProviderRequest, conversationID string) {
 			s.log.Debug(fmt.Sprintf("Captured %s %s -> %d (%dms)",
 				record.Request.Method, record.Request.URL, record.Response.StatusCode, record.DurationMs))
@@ -689,6 +747,8 @@ func (s *ProxyService) stopCaptureLocked() error {
 		s.proxy = nil
 	}
 	s.enabled.Store(false)
+	s.captureEpoch.Add(1)
+	s.paused = false
 	_ = os.Unsetenv("__FIBE_PROXY_PORT")
 	_ = os.Unsetenv("__FIBE_PROXY_CA_PATH")
 
