@@ -398,6 +398,9 @@ func (s *ProviderUsageService) RecordPassiveUpdate(update types.ProviderUsageSna
 	}
 
 	status := update.Status
+	if status == "unknown" && previous != nil {
+		status = previous.Status
+	}
 	if quotaError != nil && *quotaError != "" {
 		status = "exhausted"
 	}
@@ -448,7 +451,13 @@ func (s *ProviderUsageService) AccumulateSessionUsage(usage types.SessionUsageMe
 	snap := provider.NewUsageSnapshot(provName, authMode)
 	snap.Subprovider = subprovider
 	snap.SessionUsage = cloneSessionUsage(&usage)
-	snap.Status = "healthy"
+	// Token counts convey neither balance type nor authentication status.
+	if current != nil {
+		snap.Kind = "status_only"
+		snap.Status = "unknown"
+	} else {
+		snap.Status = "healthy"
+	}
 	snap.ObservedAt = s.now().UTC().Format("2006-01-02T15:04:05.000Z")
 	s.RecordPassiveUpdate(snap, generation...)
 }
@@ -558,6 +567,7 @@ func (s *ProviderUsageService) FinishCredentialChange() {
 // Clear resets cached usage, increments generation, sets notBeforeMs to now, persists null, and notifies subscribers.
 func (s *ProviderUsageService) Clear() {
 	s.mu.Lock()
+	s.credentialChangeInProgress = false
 	ls, snap := s.clearLocked()
 	s.mu.Unlock()
 	notifyListeners(ls, snap)

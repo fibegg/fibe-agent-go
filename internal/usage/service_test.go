@@ -42,7 +42,7 @@ func (s *stubUsageStrategy) RefreshProviderUsage(ctx context.Context, cached *ty
 	return fn(ctx, cached, refreshCtx)
 }
 
-func strPtr(s string) *string    { return &s }
+func strPtr(s string) *string     { return &s }
 func floatPtr(f float64) *float64 { return &f }
 
 func makeSubscription(windows ...types.UsageWindow) types.ProviderUsageSnapshot {
@@ -376,4 +376,26 @@ func TestRecordQuotaFailureFixedMessagesAndRecovery(t *testing.T) {
 	// Auth failure sets auth_required.
 	svc.RecordQuotaFailure("HTTP 401 unauthorized")
 	require.Equal(t, "auth_required", svc.GetSnapshot().Status)
+}
+
+func TestPassiveMetricsPreserveBalanceAndAuthThroughCredentialReset(t *testing.T) {
+	svc := NewService(Options{DataDir: t.TempDir()})
+	defer svc.Close()
+	snap := provider.NewUsageSnapshot("claude-code", "api_key")
+	snap.Kind = "prepaid_balance"
+	snap.Status = "auth_required"
+	svc.RecordPassiveUpdate(snap)
+	svc.AccumulateSessionUsage(*provider.BuildSessionUsage(12, 5, 0, nil))
+	got := svc.GetSnapshot()
+	require.NotNil(t, got)
+	require.Equal(t, "auth_required", got.Status)
+	require.Equal(t, "prepaid_balance", got.Kind)
+	require.Equal(t, int64(12), got.SessionUsage.InputTokens)
+	svc.BeginCredentialChange()
+	svc.RecordPassiveUpdate(snap)
+	require.Nil(t, svc.GetSnapshot())
+	svc.Clear()
+	svc.AccumulateSessionUsage(*provider.BuildSessionUsage(1, 0, 0, nil))
+	require.NotNil(t, svc.GetSnapshot())
+	require.Equal(t, int64(1), svc.GetSnapshot().SessionUsage.InputTokens)
 }
