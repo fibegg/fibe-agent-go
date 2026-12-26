@@ -359,9 +359,6 @@ func (s *PlaygroundsService) buildTree(ctx context.Context, opts TreeOptions) ([
 		settings.ShowHidden = *opts.IncludeHidden
 	}
 	ig := trustedfs.EmptyGitignoreFilter
-	if !opts.IncludeIgnored {
-		ig = trustedfs.LoadGitignore(scope.Root, nil, readFn)
-	}
 	statuses := s.getGitStatuses(ctx, dir)
 	var remaining *int
 	if opts.MaxEntries > 0 {
@@ -390,7 +387,7 @@ func (s *PlaygroundsService) buildStats(ctx context.Context) PlaygroundStats {
 	scope := s.FileScope(ctx)
 	readFn := trustedReadStringFunc(ctx, scope)
 	settings := trustedfs.LoadWorkspaceSettings(dir, readFn)
-	ig := trustedfs.LoadGitignore(dir, nil, readFn)
+	ig := trustedfs.EmptyGitignoreFilter
 
 	var (
 		fileCount  int
@@ -1520,7 +1517,7 @@ func (s *PlaygroundsService) readDir(
 		if settings.ShouldSkipEntry(name) {
 			continue
 		}
-		if !includeIgnored && ig.Ignores(name) {
+		if !includeIgnored && trustedfs.IgnoresEntry(ig, name, e.Type == trustedfs.EntryTypeDirectory) {
 			continue
 		}
 		rel := name
@@ -1626,7 +1623,7 @@ func countDirectoryStats(
 		if settings.ShouldSkipEntry(name) {
 			continue
 		}
-		if ig.Ignores(name) {
+		if trustedfs.IgnoresEntry(ig, name, e.Type == trustedfs.EntryTypeDirectory) {
 			continue
 		}
 		childAbs := filepath.Join(absPath, name)

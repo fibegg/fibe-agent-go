@@ -206,7 +206,7 @@ func (s *AgentFilesService) buildTree(ctx context.Context, convID string) ([]Age
 	}
 	readFn := trustedReadStringFunc(ctx, scope)
 	settings := trustedfs.LoadWorkspaceSettings(dir, readFn)
-	ig := trustedfs.LoadGitignore(dir, nil, readFn)
+	ig := trustedfs.EmptyGitignoreFilter
 	return s.readDir(ctx, dir, "", ig, settings, scope, 0, nil), nil
 }
 
@@ -232,7 +232,7 @@ func (s *AgentFilesService) buildStats(ctx context.Context, convID string) (Agen
 	}
 	readFn := trustedReadStringFunc(ctx, scope)
 	settings := trustedfs.LoadWorkspaceSettings(dir, readFn)
-	ig := trustedfs.LoadGitignore(dir, nil, readFn)
+	ig := trustedfs.EmptyGitignoreFilter
 	fileCount, totalLines := countDirectoryStats(ctx, dir, ig, settings, scope, 0, nil)
 	return AgentWorkspaceStats{
 		FileCount:          fileCount,
@@ -406,7 +406,7 @@ func (s *AgentFilesService) readDir(
 		if settings.ShouldSkipEntry(name) {
 			continue
 		}
-		if ig.Ignores(name) {
+		if trustedfs.IgnoresEntry(ig, name, e.Type == trustedfs.EntryTypeDirectory) {
 			continue
 		}
 		rel := name

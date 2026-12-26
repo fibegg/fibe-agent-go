@@ -31,18 +31,59 @@ type gitignoreFilterImpl struct {
 }
 
 func (f *gitignoreFilterImpl) Ignores(relativePath string) bool {
-	ignored := false
-	for _, rule := range f.rules {
-		if rule.pattern.MatchString(relativePath) {
-			ignored = !rule.negated
-		}
-	}
+	ignored, _ := f.match(relativePath, true)
 	return ignored
 }
 
+func (f *gitignoreFilterImpl) match(relativePath string, directory bool) (ignored, matched bool) {
+	for i := len(f.rules) - 1; i >= 0; i-- {
+		rule := f.rules[i]
+		if rule.dirOnly && !directory {
+			continue
+		}
+		if rule.pattern.MatchString(relativePath) {
+			return !rule.negated, true
+		}
+	}
+	return false, false
+}
+
 type compositeGitignoreFilter struct {
-	parent GitignoreFilter
-	local  GitignoreFilter
+	parent    GitignoreFilter
+	local     GitignoreFilter
+	directory string
+}
+
+// IgnoresEntry checks a known child of a directory during a tree walk. An
+// excluded parent directory is never entered. For an admitted directory, its
+// last matching local rule takes precedence over inherited rules.
+func IgnoresEntry(filter GitignoreFilter, name string, directory bool) bool {
+	switch f := filter.(type) {
+	case *compositeGitignoreFilter:
+		if local, ok := f.local.(*gitignoreFilterImpl); ok {
+			if ignored, matched := local.match(name, directory); matched {
+				return ignored
+			}
+		}
+		return IgnoresEntry(f.parent, f.directory+"/"+name, directory)
+	case *gitignoreFilterImpl:
+		ignored, _ := f.match(name, directory)
+		return ignored
+	case nil:
+		return false
+	default:
+		return filter.Ignores(name)
+	}
+}
+
+func directoryGitignore(dir string, parent, local GitignoreFilter) GitignoreFilter {
+	if local == nil {
+		local = EmptyGitignoreFilter
+	}
+	if parent == nil || parent == EmptyGitignoreFilter {
+		return local
+	}
+	return &compositeGitignoreFilter{parent: parent, local: local, directory: filepath.Base(dir)}
 }
 
 func (c *compositeGitignoreFilter) Ignores(relativePath string) bool {
@@ -140,18 +181,7 @@ func LoadGitignore(dir string, parent GitignoreFilter, readFn func(path string) 
 
 	content, err := readFn(filepath.Join(dir, ".gitignore"))
 	if err != nil {
-		if parent != nil {
-			return parent
-		}
-		return EmptyGitignoreFilter
+		return directoryGitignore(dir, parent, nil)
 	}
-
-	local := ParseGitignore(content)
-	if parent != nil && parent != EmptyGitignoreFilter {
-		return &compositeGitignoreFilter{
-			parent: parent,
-			local:  local,
-		}
-	}
-	return local
+	return directoryGitignore(dir, parent, ParseGitignore(content))
 }

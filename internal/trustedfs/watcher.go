@@ -73,8 +73,8 @@ func realDirectory(p string) string {
 }
 
 type directoryState struct {
-	pruned  bool
-	filters []GitignoreFilter
+	pruned bool
+	filter GitignoreFilter
 }
 
 var prunedDirState = directoryState{pruned: true}
@@ -123,6 +123,11 @@ func (p *WorkspacePruner) Root() string {
 
 // Prunes reports whether targetPath should be excluded from watching.
 func (p *WorkspacePruner) Prunes(targetPath string) bool {
+	info, err := os.Lstat(targetPath)
+	return p.prunesEntry(targetPath, err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0)
+}
+
+func (p *WorkspacePruner) prunesEntry(targetPath string, directory bool) bool {
 	targetPath = filepath.Clean(targetPath)
 	if targetPath == p.root || !isWithin(targetPath, p.root) {
 		return false
@@ -130,7 +135,7 @@ func (p *WorkspacePruner) Prunes(targetPath string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	parent := p.stateLocked(filepath.Dir(targetPath))
-	return parent.pruned || p.hidesLocked(filepath.Base(targetPath), parent.filters)
+	return parent.pruned || p.hidesLocked(filepath.Base(targetPath), parent.filter, directory)
 }
 
 // Invalidate clears cached `.gitignore` rules for dir and resets directory states.
@@ -156,13 +161,13 @@ func (p *WorkspacePruner) stateLocked(dir string) directoryState {
 	}
 	var st directoryState
 	if dir == p.root || !isWithin(dir, p.root) {
-		st = directoryState{pruned: false, filters: p.withGitignoreLocked(nil, dir)}
+		st = directoryState{pruned: false, filter: p.withGitignoreLocked(nil, dir)}
 	} else {
 		parent := p.stateLocked(filepath.Dir(dir))
-		if parent.pruned || p.hidesLocked(filepath.Base(dir), parent.filters) {
+		if parent.pruned || p.hidesLocked(filepath.Base(dir), parent.filter, true) {
 			st = prunedDirState
 		} else {
-			st = directoryState{pruned: false, filters: p.withGitignoreLocked(parent.filters, dir)}
+			st = directoryState{pruned: false, filter: p.withGitignoreLocked(parent.filter, dir)}
 		}
 	}
 	if len(p.states) >= maxCachedDirectories {
@@ -172,22 +177,17 @@ func (p *WorkspacePruner) stateLocked(dir string) directoryState {
 	return st
 }
 
-func (p *WorkspacePruner) hidesLocked(name string, filters []GitignoreFilter) bool {
+func (p *WorkspacePruner) hidesLocked(name string, filter GitignoreFilter, directory bool) bool {
 	if IsGeneratedWorkspaceName(name) {
 		return true
 	}
 	if p.excludedNamesLocked()[name] {
 		return true
 	}
-	for _, f := range filters {
-		if f.Ignores(name) {
-			return true
-		}
-	}
-	return false
+	return IgnoresEntry(filter, name, directory)
 }
 
-func (p *WorkspacePruner) withGitignoreLocked(filters []GitignoreFilter, dir string) []GitignoreFilter {
+func (p *WorkspacePruner) withGitignoreLocked(filter GitignoreFilter, dir string) GitignoreFilter {
 	own, ok := p.gitignores[dir]
 	if !ok {
 		content, err := p.readFn(filepath.Join(dir, ".gitignore"))
@@ -201,13 +201,7 @@ func (p *WorkspacePruner) withGitignoreLocked(filters []GitignoreFilter, dir str
 		}
 		p.gitignores[dir] = own
 	}
-	if own == nil {
-		return filters
-	}
-	out := make([]GitignoreFilter, len(filters)+1)
-	copy(out, filters)
-	out[len(filters)] = own
-	return out
+	return directoryGitignore(dir, filter, own)
 }
 
 func (p *WorkspacePruner) excludedNamesLocked() map[string]bool {
@@ -616,7 +610,7 @@ func (w *WorkspaceWatcher) scanAndWatch(startDir string) {
 		}
 		visited[dir] = struct{}{}
 
-		if dir != w.root && w.pruner.Prunes(dir) {
+		if dir != w.root && w.pruner.prunesEntry(dir, true) {
 			continue
 		}
 
@@ -633,7 +627,7 @@ func (w *WorkspaceWatcher) scanAndWatch(startDir string) {
 				return
 			}
 			childPath := filepath.Join(dir, entry.Name())
-			if w.pruner.Prunes(childPath) {
+			if w.pruner.prunesEntry(childPath, entry.IsDir() || entry.Type()&os.ModeSymlink != 0) {
 				continue
 			}
 
@@ -756,7 +750,7 @@ func (w *WorkspaceWatcher) pathForLocked(c *watchClaim, real string) (string, bo
 		}
 		p = filepath.Join(c.path, rel)
 	}
-	if real != c.real && w.pruner.Prunes(p) {
+	if real != c.real && w.pruner.prunesEntry(p, true) {
 		return "", false
 	}
 	for followed := range w.following {

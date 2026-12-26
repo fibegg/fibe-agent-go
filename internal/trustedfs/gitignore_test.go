@@ -75,3 +75,27 @@ func TestGitignoreUtils(t *testing.T) {
 		require.False(t, f.Ignores("file.ts"))
 	})
 }
+
+func TestIgnoreEntriesRespectRuleDirectoryTypeAndPrecedence(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	sub := filepath.Join(nested, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.log\nnested/filtered.txt\nnested/sub/deep\nfolderOnly/\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(nested, ".gitignore"), []byte("!allow.log\n"), 0644))
+	parent := LoadGitignore(root, nil, nil)
+	child := LoadGitignore(nested, parent, nil)
+	grandchild := LoadGitignore(sub, child, nil)
+	require.True(t, IgnoresEntry(parent, "folderOnly", true))
+	require.False(t, IgnoresEntry(parent, "folderOnly", false))
+	require.True(t, IgnoresEntry(parent, "allow.log", false))
+	require.False(t, IgnoresEntry(child, "allow.log", false))
+	require.True(t, IgnoresEntry(child, "other.log", false))
+	require.True(t, IgnoresEntry(child, "filtered.txt", false))
+	require.False(t, IgnoresEntry(grandchild, "filtered.txt", false))
+	require.True(t, IgnoresEntry(grandchild, "deep", true))
+	p := NewWorkspacePruner(root, nil)
+	require.True(t, p.Prunes(filepath.Join(sub, "deep")))
+	require.False(t, p.Prunes(filepath.Join(nested, "allow.log")))
+	require.True(t, p.Prunes(filepath.Join(nested, "filtered.txt")))
+}

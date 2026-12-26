@@ -152,3 +152,27 @@ func TestAgentFilesServiceCRUDAndTrustBoundary(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, fired.Load(), int32(1))
 }
+
+func TestAgentTreeAndStatsUseNestedIgnoreRules(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "nested"), 0755))
+	for file, contents := range map[string]string{
+		".gitignore":          "*.log\nnested/filtered.txt\nfolderOnly/\n",
+		"nested/.gitignore":   "!allow.log\n",
+		"nested/filtered.txt": "excluded", "nested/allow.log": "allowed", "nested/drop.log": "ignored", "folderOnly": "file",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, file), []byte(contents), 0644))
+	}
+	pg := NewPlaygroundsService(StaticConfig{PlaygroundsDir: root}, nil, nil, nil)
+	svc := NewAgentFilesService(WorkspaceResolverFunc(func(string) string { return root }), pg)
+	tree, err := svc.GetTree(t.Context(), "default")
+	require.NoError(t, err)
+	require.Len(t, tree, 2)
+	require.Equal(t, "nested", tree[0].Name)
+	require.Len(t, tree[0].Children, 1)
+	require.Equal(t, "allow.log", tree[0].Children[0].Name)
+	require.Equal(t, "folderOnly", tree[1].Name)
+	stats, err := svc.GetStats(t.Context(), "default")
+	require.NoError(t, err)
+	require.Equal(t, 2, stats.FileCount)
+}
