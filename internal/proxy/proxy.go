@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/fibegg/fibe-agent-go/internal/logger"
+	"github.com/fibegg/fibe-agent-go/internal/provider"
 )
 
 const proxyCopyBufSize = 32 * 1024
@@ -191,6 +192,13 @@ func (p *ConnectProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	conversationID, authorized := proxyConversation(r.Header.Get("Proxy-Authorization"))
+	if !authorized {
+		w.Header().Set("Proxy-Authenticate", `Basic realm="Fibe provider proxy"`)
+		http.Error(w, "Proxy authentication required", http.StatusProxyAuthRequired)
+		return
+	}
+
 	hostname, port := parseConnectTarget(r)
 	if hostname == "" {
 		if hj, ok := w.(http.Hijacker); ok {
@@ -227,7 +235,6 @@ func (p *ConnectProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conversationID := extractConversationID(r.Header.Get("Proxy-Authorization"))
 	providerName, intercept := p.opts.InterceptedDomains[hostname]
 	allowed := func() bool { return true }
 	if p.opts.captureAllowed != nil {
@@ -298,36 +305,29 @@ func parseConnectTarget(r *http.Request) (string, int) {
 	return host, int(port)
 }
 
-func extractConversationID(header string) string {
-	if !strings.HasPrefix(header, "Basic ") {
-		return ""
+func proxyConversation(header string) (string, bool) {
+	scheme, credentials, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
+		return "", false
 	}
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(header[len("Basic "):]))
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(credentials))
 	if err != nil {
-		return ""
+		return "", false
 	}
 	raw := string(decoded)
-	var user string
-	switch {
-	case strings.HasSuffix(raw, ":"):
-		// Empty Basic password (standard HTTPS_PROXY=http://<convId>@127.0.0.1:<port>):
-		// preserve any colons inside the conversation ID itself (e.g. "conv:123:").
-		user = raw[:len(raw)-1]
-	case strings.IndexByte(raw, ':') >= 0:
-		user = raw[:strings.IndexByte(raw, ':')]
-	default:
-		user = raw
+	// HTTP clients differ on whether they percent-decode a conversation
+	// ID containing a colon. Only the final separator precedes our password.
+	separator := strings.LastIndexByte(raw, ':')
+	if separator < 0 || !provider.ValidProxyPassword(raw[separator+1:]) {
+		return "", false
 	}
-	user = strings.TrimSpace(user)
-	if user == "" {
-		return ""
-	}
+	user := strings.TrimSpace(raw[:separator])
 	if strings.ContainsRune(user, '%') {
 		if unescaped, err := url.PathUnescape(user); err == nil {
 			user = strings.TrimSpace(unescaped)
 		}
 	}
-	return user
+	return user, true
 }
 
 type prefixedConn struct {

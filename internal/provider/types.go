@@ -2,10 +2,13 @@ package provider
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -204,17 +207,21 @@ func encodeURIComponent(s string) string {
 	return escaped
 }
 
+// Keep this independent of Agent login and provider credentials. It is
+// inherited only through the loopback proxy URL given to provider clients.
+var captureProxyPassword = rand.Text()
+
+func ValidProxyPassword(password string) bool {
+	return subtle.ConstantTimeCompare([]byte(password), []byte(captureProxyPassword)) == 1
+}
+
 // GetProxyEnv returns HTTP_PROXY, HTTPS_PROXY, and NODE_EXTRA_CA_CERTS when __FIBE_PROXY_PORT is set.
 func GetProxyEnv(conversationID string) map[string]string {
 	port := strings.TrimSpace(os.Getenv("__FIBE_PROXY_PORT"))
-	if port == "" {
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 		return map[string]string{}
 	}
-	authPrefix := ""
-	if conversationID != "" {
-		authPrefix = encodeURIComponent(conversationID) + "@"
-	}
-	proxyURL := "http://" + authPrefix + "127.0.0.1:" + port
+	proxyURL := "http://" + encodeURIComponent(conversationID) + ":" + captureProxyPassword + "@127.0.0.1:" + port
 	env := map[string]string{
 		"HTTP_PROXY":  proxyURL,
 		"HTTPS_PROXY": proxyURL,

@@ -13,12 +13,37 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func providerProxyURL(t *testing.T, port int, conversation string) *url.URL {
+	t.Helper()
+	t.Setenv("__FIBE_PROXY_PORT", fmt.Sprint(port))
+	proxyURL, err := url.Parse(GetProxyEnv(conversation)["HTTPS_PROXY"])
+	if err != nil {
+		t.Fatal("invalid provider proxy URL")
+	}
+	require.Equal(t, fmt.Sprintf("127.0.0.1:%d", port), proxyURL.Host)
+	require.Equal(t, conversation, proxyURL.User.Username())
+	return proxyURL
+}
+
+func TestConnectProxyRequiresCredentialsBeforeHijack(t *testing.T) {
+	p := NewConnectProxy(ConnectProxyOptions{})
+	for _, header := range []string{"", "Basic malformed", "Basic Y29udjo=", "Basic Y29udjp3cm9uZw=="} {
+		req := httptest.NewRequest(http.MethodConnect, "provider.test:443", nil)
+		req.Header.Set("Proxy-Authorization", header)
+		response := httptest.NewRecorder()
+		p.serveHTTP(response, req)
+		require.Equal(t, http.StatusProxyAuthRequired, response.Code)
+		require.Contains(t, response.Header().Get("Proxy-Authenticate"), "Basic")
+	}
+}
 
 func TestConnectProxyRejectsNonConnectHTTP(t *testing.T) {
 	cm, err := NewCertificateManager(CertManagerOptions{CACertPath: filepath.Join(t.TempDir(), "ca.pem")})
@@ -93,8 +118,7 @@ func TestConnectProxyFullMITMInterceptionRedactionBrotliAndConversationID(t *tes
 	// and trusting ONLY our MITM CertificateManager CA.
 	caPool := x509.NewCertPool()
 	require.True(t, caPool.AppendCertsFromPEM([]byte(cm.GetCACertPEM())))
-	proxyURL, err := url.Parse(fmt.Sprintf("http://conv%%3A123@127.0.0.1:%d", port))
-	require.NoError(t, err)
+	proxyURL := providerProxyURL(t, port, "conv:123")
 
 	client := &http.Client{
 		Transport: &http.Transport{
@@ -182,11 +206,17 @@ func TestConnectProxyStopClosesActivePassthroughTunnel(t *testing.T) {
 	port, err := p.Start()
 	require.NoError(t, err)
 
+	defer func() { _ = p.Stop() }()
 	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	require.NoError(t, err)
 	defer conn.Close()
 
-	_, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", ln.Addr().String(), ln.Addr().String())
+	proxyURL := providerProxyURL(t, port, "")
+	pw, ok := proxyURL.User.Password()
+	require.True(t, ok && pw != "")
+	request := httptest.NewRequest(http.MethodConnect, ln.Addr().String(), nil)
+	request.SetBasicAuth(proxyURL.User.Username(), pw)
+	_, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n", ln.Addr().String(), ln.Addr().String(), request.Header.Get("Authorization"))
 	require.NoError(t, err)
 	buf := make([]byte, 64)
 	n, err := conn.Read(buf)
@@ -258,7 +288,11 @@ func TestProxyServiceLifecycleEnvAndFailureRecovery(t *testing.T) {
 	require.Contains(t, os.Getenv("__FIBE_PROXY_CA_PATH"), "fibe-proxy-ca-")
 
 	env := GetProxyEnv("conv/1")
-	require.Contains(t, env["HTTPS_PROXY"], "conv%2F1@127.0.0.1:")
+	proxyURL := providerProxyURL(t, svc.proxy.GetPort(), "conv/1")
+	require.True(t, strings.Contains(env["HTTPS_PROXY"], "conv%2F1:"))
+	pw, ok := proxyURL.User.Password()
+	require.True(t, ok && pw != "")
+	require.True(t, env["HTTP_PROXY"] == env["HTTPS_PROXY"])
 	require.Equal(t, os.Getenv("__FIBE_PROXY_CA_PATH"), env["NODE_EXTRA_CA_CERTS"])
 
 	require.NoError(t, svc.Close(context.Background()))
@@ -430,5 +464,21 @@ func TestResolvedProxyTargetFiltersEachLinkLocalAddress(t *testing.T) {
 	}
 	for _, address := range []string{"127.0.0.1:443", "[::1]:443", "[2001:db8::1]:443", "192.0.2.1:443"} {
 		require.NoError(t, checkResolvedProxyTarget("tcp", address, nil))
+	}
+}
+
+func TestProxyAuthorizationPreservesConversationAttribution(t *testing.T) {
+	proxyURL := providerProxyURL(t, 4321, "conv:123")
+	pw, _ := proxyURL.User.Password()
+	for raw, expected := range map[string]string{"conv%3A123": "conv:123", "conv:123": "conv:123", "conv/a": "conv/a", "": ""} {
+		req := httptest.NewRequest(http.MethodConnect, "provider.test:443", nil)
+		req.SetBasicAuth(raw, pw)
+		id, ok := proxyConversation(req.Header.Get("Authorization"))
+		require.True(t, ok)
+		require.Equal(t, expected, id)
+	}
+	for _, port := range []string{"", "0", "65536", "1234@provider.test"} {
+		t.Setenv("__FIBE_PROXY_PORT", port)
+		require.True(t, len(GetProxyEnv("conv")) == 0)
 	}
 }
