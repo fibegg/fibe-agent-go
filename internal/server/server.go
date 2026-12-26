@@ -439,6 +439,7 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 func (a *App) Shutdown(ctx context.Context) error {
 	var firstErr error
 	a.shutdownOnce.Do(func() {
+		a.orch.BeginShutdown()
 		if ctx == nil {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(context.Background(), 8*time.Second)

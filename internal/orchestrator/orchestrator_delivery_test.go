@@ -1106,3 +1106,51 @@ func TestQueueReorderRequiresTheOriginalPrefix(t *testing.T) {
 	require.True(t, h.orch.tryLockQueuedTurn(sess, c), "failed reorders must release every reservation")
 	h.orch.unlockQueueTurn(c)
 }
+
+func TestShutdownInterruptsOnlyActiveTurnAndLeavesQueuePending(t *testing.T) {
+	started, stopped := make(chan struct{}, 1), make(chan struct{})
+	var once sync.Once
+	stop := func() { once.Do(func() { close(stopped) }) }
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.interruptFn = stop
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			started <- struct{}{}
+			<-stopped
+			return provider.ErrInterrupted
+		}
+	})
+	defer stop()
+	id := conversation.InboxConversationID
+	scope := h.orch.ResolveDeliveryScope(id, true)
+	send := func(text string) APISendResult {
+		t.Helper()
+		res, err := h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{Text: text, ConversationID: id, RequestID: uuid.NewString(), StoreGeneration: scope.StoreGeneration, BusyPolicy: BusyPolicyQueue})
+		require.NoError(t, err)
+		return res
+	}
+	require.True(t, send("running").Accepted)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn never started")
+	}
+	next := send("later")
+	require.True(t, next.Accepted)
+	require.Equal(t, "pending", next.ExecutionState)
+	h.orch.BeginShutdown()
+	h.orch.BeginShutdown()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider not interrupted")
+	}
+	h.orch.WaitForBackgroundTasks()
+	late := send("too late")
+	require.False(t, late.Accepted)
+	require.Equal(t, types.ErrorCodeAgentBusy, late.Error)
+	require.Len(t, h.strat.getExecuteCalls(), 1)
+	store := h.convMgr.Get(id).MessageStore
+	current, ok := store.GetCommittedRequestState(next.MessageID, scope.StoreGeneration, id)
+	require.True(t, ok)
+	require.Equal(t, "pending", current.ExecutionState)
+}

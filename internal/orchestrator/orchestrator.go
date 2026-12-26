@@ -271,6 +271,7 @@ type Orchestrator struct {
 
 	// Serializes checking idle vs busy and claiming ctx.isProcessing across REST, WS, and queue drain.
 	reserveMu sync.Mutex
+	closing   atomic.Bool
 
 	// Protects acceptedRequests (pending receipts already accepted in this process lifetime).
 	deliveryMu       sync.Mutex
@@ -493,8 +494,24 @@ func (o *Orchestrator) Init(ctx context.Context) error {
 	return o.RecoverPendingApiRequests(ctx, true)
 }
 
+// BeginShutdown stops new admissions before interrupting the active providers.
+// Their completion callbacks must leave pending delivery receipts for restart.
+func (o *Orchestrator) BeginShutdown() {
+	o.reserveMu.Lock()
+	if o.closing.Swap(true) {
+		o.reserveMu.Unlock()
+		return
+	}
+	active := o.processingSessions()
+	o.reserveMu.Unlock()
+	for _, sess := range active {
+		o.interruptSession(sess)
+	}
+}
+
 // Close unsubscribes internal listeners and waits for background turn goroutines to finish.
 func (o *Orchestrator) Close() {
+	o.BeginShutdown()
 	o.unsubMu.Lock()
 	unsubs := o.unsubscribes
 	o.unsubscribes = nil
@@ -2038,7 +2055,7 @@ func (o *Orchestrator) inspectBusyRouteLocked(
 	requestedConvID string,
 	busyPolicy BusyPolicy,
 ) (*SessionContext, *APISendResult) {
-	if o.checkpoints != nil && o.checkpoints.IsRestoring() {
+	if o.closing.Load() || (o.checkpoints != nil && o.checkpoints.IsRestoring()) {
 		return nil, &APISendResult{Accepted: false, Error: types.ErrorCodeAgentBusy}
 	}
 	activeProcessing := o.processingSessions()
@@ -2674,6 +2691,9 @@ func (o *Orchestrator) acceptBusyMessageWithPrepHeld(
 	}
 	defer releasePrep()
 
+	if o.closing.Load() {
+		return APISendResult{Accepted: false, Error: types.ErrorCodeAgentBusy}, nil
+	}
 	compiled, err := types.CompileResponseFormat(payload.responseFormat)
 	if err != nil {
 		var soErr *types.StructuredOutputError
@@ -3701,7 +3721,7 @@ func (o *Orchestrator) emitQueueUpdate(sess *SessionContext, removedMessageID st
 }
 
 func (o *Orchestrator) scheduleQueueDrain(sess *SessionContext) {
-	if sess.IsProcessing() || sess.IsDestroyed() || sess.QueuedTurnsCount() == 0 {
+	if o.closing.Load() || sess.IsProcessing() || sess.IsDestroyed() || sess.QueuedTurnsCount() == 0 {
 		return
 	}
 	o.bgWG.Add(1)
@@ -3723,7 +3743,7 @@ func (o *Orchestrator) drainQueuedTurns(sess *SessionContext) {
 		}
 
 		o.reserveMu.Lock()
-		if sess.IsProcessing() || sess.IsDestroyed() || sess.QueuedTurnsCount() == 0 {
+		if o.closing.Load() || sess.IsProcessing() || sess.IsDestroyed() || sess.QueuedTurnsCount() == 0 {
 			o.reserveMu.Unlock()
 			return
 		}
@@ -4289,7 +4309,7 @@ func (o *Orchestrator) tryBeginTurnLocked(sess *SessionContext, responseFormat j
 }
 
 func (o *Orchestrator) hasSessionAction(conversationID string) bool {
-	return (o.checkpoints != nil && o.checkpoints.IsRestoring()) || o.sessions.HasSessionAction(conversationID)
+	return o.closing.Load() || (o.checkpoints != nil && o.checkpoints.IsRestoring()) || o.sessions.HasSessionAction(conversationID)
 }
 
 func (o *Orchestrator) getActiveRun(sess *SessionContext) *activeRun {
