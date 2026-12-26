@@ -1225,3 +1225,130 @@ func TestImplicitQueueRejectsRetiringConversationBeforePreparation(t *testing.T)
 	require.Zero(t, sess.QueuePreparations())
 	require.Empty(t, h.convMgr.Get(conversation.InboxConversationID).MessageStore.All())
 }
+
+func TestModeChunkSettlementPublishesAndStoresTheSameText(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, want string
+		interrupt                 bool
+	}{
+		{"longer marker", "Now [MODE:BUILD", "ING] Ready", "Now  Ready", false},
+		{"interrupted with partial marker", "Use RAM and [MO", "", "Use RAM and [MO", true},
+		{"interrupted word", "Use RAM", "", "Use RAM", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHarness(t, func(s *fakeStrategy) {
+				s.executeFn = func(_ context.Context, _, _ string, chunk func(string), _ *provider.StreamingCallbacks, _ string, _ *provider.RuntimeOptions) error {
+					chunk(tc.first)
+					chunk(tc.second)
+					if tc.interrupt {
+						return provider.ErrInterrupted
+					}
+					return nil
+				}
+			})
+			const id = conversation.InboxConversationID
+			sess, err := h.orch.SessionRegistry().Create(id, true)
+			require.NoError(t, err)
+			sub := sess.Subscribe(64)
+			defer sub.Unsubscribe()
+			req := SendMessageRequest{Text: "test", ConversationID: id, RequestID: uuid.NewString(), StoreGeneration: h.orch.ResolveDeliveryScope(id, true).StoreGeneration}
+			_, err = h.orch.SendMessageFromAPI(context.Background(), req)
+			require.NoError(t, err)
+			_, events := waitForEvent(t, sub, types.WSEventStreamEnd, 5*time.Second)
+			var live string
+			for _, event := range events {
+				if event.Type == types.WSEventStreamChunk {
+					live += event.Data["text"].(string)
+				}
+			}
+			assert.Equal(t, tc.want, live)
+			store := h.convMgr.Get(id).MessageStore
+			msgs := store.All()
+			require.Len(t, msgs, 2)
+			require.Equal(t, tc.want, msgs[1].Body)
+			state := "completed"
+			if tc.interrupt {
+				state = "failed"
+			}
+			waitForCondition(t, 5*time.Second, state, func() bool {
+				receipt, ok := store.GetCommittedRequestState(req.RequestID, req.StoreGeneration)
+				return ok && receipt.ExecutionState == state
+			})
+		})
+	}
+}
+
+func TestStructuredOutputValidatesTheActualPublishedValue(t *testing.T) {
+	const raw = "[MODE:BUILD] Go"
+	for _, constraint := range []string{"minLength", "const", "unrestricted"} {
+		t.Run(constraint, func(t *testing.T) {
+			text := map[string]any{"type": "string"}
+			switch constraint {
+			case "minLength":
+				text["minLength"] = 10
+			case "const":
+				text["const"] = raw
+			}
+			format := mustRawJSON(t, map[string]any{"type": "json_schema", "schema": map[string]any{
+				"type": "object", "additionalProperties": false,
+				"properties": map[string]any{"version": map[string]any{"type": "integer"}, "text": text, "a2uiMessages": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}},
+				"required":   []string{"version", "text", "a2uiMessages"},
+			}})
+			payload := map[string]any{"version": float64(2), "text": raw, "a2uiMessages": []any{}}
+			validator, err := types.CompileResponseFormat(format)
+			require.NoError(t, err)
+			require.NoError(t, validator.Validate(payload))
+			h := newTestHarness(t, func(s *fakeStrategy) {
+				s.executeFn = func(_ context.Context, _, _ string, _ func(string), cb *provider.StreamingCallbacks, _ string, _ *provider.RuntimeOptions) error {
+					cb.OnStructuredOutput(payload)
+					return nil
+				}
+			})
+			const id = conversation.InboxConversationID
+			sess, err := h.orch.SessionRegistry().Create(id, true)
+			require.NoError(t, err)
+			sub := sess.Subscribe(64)
+			defer sub.Unsubscribe()
+			req := SendMessageRequest{Text: "answer", ConversationID: id, ResponseFormat: format, RequestID: uuid.NewString(), StoreGeneration: h.orch.ResolveDeliveryScope(id, true).StoreGeneration}
+			res, err := h.orch.SendMessageFromAPI(context.Background(), req)
+			require.NoError(t, err)
+			require.True(t, res.Accepted)
+			store := h.convMgr.Get(id).MessageStore
+			waitForCondition(t, 5*time.Second, "receipt settled", func() bool {
+				receipt, ok := store.GetCommittedRequestState(req.RequestID, req.StoreGeneration)
+				return ok && (receipt.ExecutionState == "completed" || receipt.ExecutionState == "failed") && !h.orch.IsProcessing()
+			})
+			receipt, _ := store.GetCommittedRequestState(req.RequestID, req.StoreGeneration)
+			var chunks, outputs, invalid int
+			for _, event := range drainEvents(sub, 10*time.Millisecond) {
+				switch event.Type {
+				case types.WSEventStreamChunk:
+					chunks++
+				case types.WSEventStructuredOutput:
+					outputs++
+					assert.NoError(t, validator.Validate(event.Data["output"]))
+				case types.WSEventError:
+					if event.Data["code"] == types.ErrCodeStructuredOutputInvalid {
+						invalid++
+					}
+				}
+			}
+			if constraint != "unrestricted" {
+				require.Equal(t, "failed", receipt.ExecutionState)
+				require.Equal(t, 1, invalid)
+				require.Zero(t, chunks+outputs)
+				require.Nil(t, receipt.ReplyMessageID)
+				require.Len(t, store.All(), 1)
+				return
+			}
+			require.Equal(t, "completed", receipt.ExecutionState)
+			require.Equal(t, 1, chunks)
+			require.Equal(t, 1, outputs)
+			require.NotNil(t, receipt.ReplyMessageID)
+			msg, ok := store.GetByID(*receipt.ReplyMessageID)
+			require.True(t, ok)
+			require.NoError(t, validator.Validate(msg.StructuredOutput))
+			require.JSONEq(t, `{"version":2,"text":"Go","a2uiMessages":[]}`, msg.Body)
+		})
+	}
+}

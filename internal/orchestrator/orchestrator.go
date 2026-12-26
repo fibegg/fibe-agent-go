@@ -3578,6 +3578,9 @@ func (o *Orchestrator) runAgentResponse(
 			)
 		}()
 		if execErr != nil {
+			if compiled == nil && provider.IsInterrupted(execErr) && isCurrent() {
+				emitVisibleChunk(modeTriggerStream.Flush())
+			}
 			return execErr
 		}
 
@@ -3597,6 +3600,11 @@ func (o *Orchestrator) runAgentResponse(
 				return err
 			}
 			val = types.WithoutAnnouncedMode(val)
+			// A custom schema can constrain the exact text. Validate the
+			// normalized object before any chunk, event or receipt publishes it.
+			if err := compiled.Validate(val); err != nil {
+				return err
+			}
 			finalStructured = val
 			encoded, mErr := marshalCompactNoEscape(val)
 			if mErr != nil {

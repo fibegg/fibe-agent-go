@@ -111,3 +111,24 @@ func TestProviderClassificationKeepsSeparateLogLinesAndRequiresStatusContext(t *
 		require.NotNil(t, DetectProviderAuthFailure("Test", output), output)
 	}
 }
+
+func TestModeMarkersAreInvariantAcrossEveryPairOfChunkBoundaries(t *testing.T) {
+	for _, raw := range []string{
+		"[MODE:BUILDING] Ready", "Now [MODE:BUILDING] Ready", "Before [MODE:BUILD] after",
+		"MODE:BUILD now", "π [mode : caSting] 🧭", "xMODE:BUILDING", "MODE:BUILDER",
+		"MODE:BUILDING2", "Use RAM", "Mode:BUILD[Mode:Exploring] and [MO",
+	} {
+		var expected []string
+		want := StripAgentModeTriggers(raw, func(mode string) { expected = append(expected, mode) })
+		for i := 0; i <= len(raw); i++ {
+			for j := i; j <= len(raw); j++ {
+				var seen []string
+				stream := NewModeTriggerStream(func(mode string) { seen = append(seen, mode) })
+				got := stream.Push(raw[:i]) + stream.Push(raw[i:j]) + stream.Push(raw[j:]) + stream.Flush()
+				require.Equalf(t, want, got, "text %q split at %d,%d", raw, i, j)
+				require.Equalf(t, expected, seen, "mode %q split at %d,%d", raw, i, j)
+				require.Empty(t, stream.Flush())
+			}
+		}
+	}
+}

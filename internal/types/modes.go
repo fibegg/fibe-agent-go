@@ -2,6 +2,7 @@ package types
 
 import (
 	"regexp"
+	"regexp/syntax"
 	"strings"
 )
 
@@ -82,8 +83,9 @@ func StripAgentModeTriggers(text string, onMode func(string)) string {
 
 // ModeTriggerStream buffers partial trailing MODE:* prefixes across streaming chunks.
 type ModeTriggerStream struct {
-	pending string
-	onMode  func(string)
+	pending      string
+	previousWord bool
+	onMode       func(string)
 }
 
 func NewModeTriggerStream(onMode func(string)) *ModeTriggerStream {
@@ -95,54 +97,51 @@ func (s *ModeTriggerStream) Push(chunk string) string {
 		return ""
 	}
 	combined := s.pending + chunk
-	runes := []rune(combined)
-	maxLen := 16
-	if len(runes) < maxLen {
-		maxLen = len(runes)
-	}
-	holdRunes := 0
-	for length := maxLen; length >= 1; length-- {
-		suffixRunes := runes[len(runes)-length:]
-		suffix := string(suffixRunes)
-		candidate := strings.TrimLeft(suffix, " \t\r\n")
-		leadingWs := len(suffixRunes) - len([]rune(candidate))
-		norm := strings.TrimPrefix(candidate, "[")
-		if norm == "" || whitespaceRe.MatchString(norm) {
-			continue
-		}
-		normUpper := strings.ToUpper(norm)
-		if ResolveAgentMode(suffix) == "" {
-			isPrefix := false
-			for _, w := range agentModeTriggerWords {
-				if strings.HasPrefix(w, normUpper) {
-					isPrefix = true
+	cut := len(combined)
+	// No marker contains a second M or an opening bracket. Retain the
+	// last possible prefix, including a complete bare word until we know
+	// its boundary. BUILD may still grow into BUILDING or BUILDER.
+	start := strings.LastIndexAny(combined, "[mM")
+	if start >= 0 && len(combined)-start <= 256 {
+		if combined[start] == '[' {
+			if start == len(combined)-1 {
+				cut = start
+			}
+		} else if (start == 0 && !s.previousWord) || (start > 0 && !syntax.IsWordChar(rune(combined[start-1]))) {
+			candidate := strings.ToUpper(whitespaceRe.ReplaceAllString(combined[start:], ""))
+			for _, word := range agentModeTriggerWords {
+				if strings.HasPrefix(word, candidate) {
+					cut = start
+					if start > 0 && combined[start-1] == '[' {
+						cut--
+					}
 					break
 				}
 			}
-			if isPrefix {
-				holdRunes = length - leadingWs
-				break
-			}
 		}
 	}
-	var ready string
-	if holdRunes > 0 {
-		ready = string(runes[:len(runes)-holdRunes])
-		s.pending = string(runes[len(runes)-holdRunes:])
-	} else {
-		ready = combined
-		s.pending = ""
+	s.pending = strings.Clone(combined[cut:])
+	return s.consume(combined[:cut])
+}
+
+func (s *ModeTriggerStream) consume(text string) string {
+	if text == "" {
+		return ""
 	}
-	return StripAgentModeTriggers(ready, s.onMode)
+	previousWord := s.previousWord
+	s.previousWord = syntax.IsWordChar(rune(text[len(text)-1]))
+	if previousWord && (text[0] == 'M' || text[0] == 'm') {
+		// Preserve the regular expression's left word boundary across calls.
+		return StripAgentModeTriggers("x"+text, s.onMode)[1:]
+	}
+	return StripAgentModeTriggers(text, s.onMode)
 }
 
 func (s *ModeTriggerStream) Flush() string {
-	rest := s.pending
+	rest := s.consume(s.pending)
 	s.pending = ""
-	if rest == "" {
-		return ""
-	}
-	return StripAgentModeTriggers(rest, s.onMode)
+	s.previousWord = false
+	return rest
 }
 
 // StripLeadingModeMarkers repeatedly strips leading [MODE:...] or [MODE]...[/MODE] blocks.
