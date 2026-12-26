@@ -43,7 +43,7 @@ Dockerfile.dev       Development image for mounted source workflows
 docker-entrypoint.sh Container start: settings, credentials, Fibe CLI, /app/fibe-agent launch
 ```
 
-Tooling: Go 1.26+ (`go.mod`) for the backend runtime and Bun (`packageManager`
+Tooling: Go 1.27.5+ (`go.mod`) for the backend runtime and Bun (`packageManager`
 in `package.json`) + Node 24 for `apps/chat` and E2E tests. The runtime image
 contains zero `/app/node_modules`; `/app/fibe-agent` is a single stripped static
 Go binary serving `/app/chat`.

@@ -16,40 +16,42 @@ use `bun.lock`. CI checks cached Bun and node-gyp versions before reusing them.
 The Antigravity manifest includes the publisher's SHA512 for each
 architecture. Cursor uses its versioned download URL and a stable runtime path.
 
-Reviewed on 2026-12-24. `bun run provider:pins` compares the provider pins with
-the latest published versions; see [Pin drift and bumps](#pin-drift-and-bumps).
+The table reflects the [release image](../Dockerfile) and repository pins on
+December 26, 2026. [Dockerfile.dev](../Dockerfile.dev) has separate tool pins.
+`bun run provider:pins` checks upstream drift as described in
+[Pin drift and bumps](#pin-drift-and-bumps).
 
 | Tool | Version | Upstream source |
 | --- | --- | --- |
-| Go (`go.mod` / Docker builder) | 1.26.0 / 1.27.1 | [Go releases](https://go.dev/dl/) |
+| Go (`go.mod` and Docker builder) | 1.27.5 | [Go releases](https://go.dev/dl/) |
 | Node.js runtime base | 24 (`node:24-slim`) | [Node.js](https://nodejs.org/) |
-| Corepack / pnpm | 0.34.5 / 10.18.3 | [npm](https://www.npmjs.com/package/pnpm) |
-| Claude Code | 2.1.348 | [npm](https://www.npmjs.com/package/@anthropic-ai/claude-code) |
-| Codex | 0.178.0 | [npm](https://www.npmjs.com/package/@openai/codex) |
-| Gemini CLI | 0.74.0 | [npm](https://www.npmjs.com/package/@google/gemini-cli) |
-| Pi | Runtime selection via `PI_VERSION` or `PATH` (test devDep `1.10.0`) | [Pi setup](providers/runtime-contracts.md#pi) |
+| Corepack / pnpm | 0.37.0 / 10.34.10 | [npm](https://www.npmjs.com/package/pnpm) |
+| Claude Code | 2.1.358 | [npm](https://www.npmjs.com/package/@anthropic-ai/claude-code) |
+| Codex | 0.180.0 | [npm](https://www.npmjs.com/package/@openai/codex) |
+| Gemini CLI | 0.74.1 | [npm](https://www.npmjs.com/package/@google/gemini-cli) |
+| Pi | Runtime selection via `PI_VERSION` or `PATH` (test devDep `1.11.0`) | [Pi setup](providers/runtime-contracts.md#pi) |
 | OpenCode | 1.19.6 | [npm](https://www.npmjs.com/package/opencode-ai) |
-| Cursor Agent | 2026.09.28-64d2043 | [installer](https://cursor.com/install) |
-| Antigravity | 1.5.32 | [installer](https://antigravity.google/cli/install.sh) |
+| Cursor Agent | 2026.12.23-045d656 | [installer](https://cursor.com/install) |
+| Antigravity | 1.6.4 | [installer](https://antigravity.google/cli/install.sh) |
 | Fibe CLI | Latest stable at build/startup | [releases](https://github.com/fibegg/sdk/releases/latest) |
-| Bun | 1.4.2 | [release](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.2) |
-| Docker CLI | 29.10.1 | [release](https://github.com/moby/moby/releases/tag/docker-v29.10.1) |
-| GitHub CLI | 2.102.0 | [release](https://github.com/cli/cli/releases/tag/v2.102.0) |
-| GitHub MCP | 1.12.2 | [release](https://github.com/github/github-mcp-server/releases/tag/v1.12.2) |
-| Gitea MCP | 1.8.0 | [module](https://gitea.com/gitea/gitea-mcp) |
-| Context7 MCP | 4.9.12 | [npm](https://www.npmjs.com/package/@upstash/context7-mcp) |
+| Bun | 1.5.0 | [release](https://github.com/oven-sh/bun/releases/tag/bun-v1.5.0) |
+| Docker CLI | 29.10.2 | [release](https://github.com/moby/moby/releases/tag/docker-v29.10.2) |
+| GitHub CLI | 2.108.0 | [release](https://github.com/cli/cli/releases/tag/v2.108.0) |
+| GitHub MCP | 2.4.2 | [release](https://github.com/github/github-mcp-server/releases/tag/v2.4.2) |
+| Gitea MCP | 1.14.0 | [module](https://gitea.com/gitea/gitea-mcp) |
+| Context7 MCP | 4.9.19 | [npm](https://www.npmjs.com/package/@upstash/context7-mcp) |
 | Docker MCP (`opencode`, `pi`) | 0.3.0 | [PyPI](https://pypi.org/project/mcp-server-docker/) |
-| uv | 0.12.21 | [release](https://github.com/astral-sh/uv/releases/tag/0.12.21) |
-| Deno | 2.9.7 | [release](https://github.com/denoland/deno/releases/tag/v2.9.7) |
-| node-gyp | 13.0.2 | [npm](https://www.npmjs.com/package/node-gyp) |
-| mcp-remote | 0.14.3 | [npm](https://www.npmjs.com/package/mcp-remote) |
-| Playwright MCP | 0.0.87 | [npm](https://www.npmjs.com/package/@playwright/mcp) |
+| uv | 0.14.0 | [release](https://github.com/astral-sh/uv/releases/tag/0.14.0) |
+| Deno | 2.9.10 | [release](https://github.com/denoland/deno/releases/tag/v2.9.10) |
+| node-gyp | 13.2.0 | [npm](https://www.npmjs.com/package/node-gyp) |
+| mcp-remote | 0.19.1 | [npm](https://www.npmjs.com/package/mcp-remote) |
+| Playwright MCP | 0.0.88 | [npm](https://www.npmjs.com/package/@playwright/mcp) |
 
-Playwright MCP 0.0.87 depends on Playwright
-`1.66.0-alpha-2026-12-10`; the Docker browser installer uses this exact version
+Playwright MCP 0.0.88 depends on Playwright
+`1.67.0-alpha-2026-12-17`; the Docker browser installer uses this exact version
 so its cached Chromium matches the helper. The application test runner uses the
 stable Playwright release independently. Chrome is installed on amd64; arm64 uses
-Debian Chromium at the same `CHROME_BIN` path. The Gitea MCP builder uses Go 1.27.1.
+Debian Chromium at the same `CHROME_BIN` path. The release Gitea MCP builder uses Go 1.27.5.
 
 Chrome's sandbox needs user namespaces, which many Agent hosts deny to containers
 (Docker's seccomp/AppArmor defaults, Ubuntu's `apparmor_restrict_unprivileged_userns`).

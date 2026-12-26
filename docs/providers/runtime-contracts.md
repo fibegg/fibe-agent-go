@@ -82,7 +82,8 @@ account-dependent; the maintained platform fallback lists `gpt-6.1-sol`,
 `gpt-6-astra` and `gpt-6-luna`, with Sol first. Explicit saved model choices and
 administrator configuration retain precedence.
 
-The example pins CLI 0.178.0 and uses root-level `model` in `config.toml`.
+The image pins the Codex CLI in [package.json](../../package.json). The example
+sets the root-level `model` in `config.toml`.
 The headless client keeps `approvalPolicy: "never"` and full access. When an
 interactive Chat client is attached (`questionForms: true`), native Codex
 `request_user_input` and simple MCP string/enum elicitation prompts route to
@@ -101,7 +102,7 @@ session tests. Neither proves authenticated generation or account entitlement.
 
 ## Claude Code
 
-The Go backend drives the `claude` CLI (`@anthropic-ai/claude-code` `2.1.348`)
+The Go backend drives the `claude` CLI (`@anthropic-ai/claude-code`)
 directly over stdio using the `stream-json` wire format and control protocol
 (`internal/providers/claude/wire.go`). API-token mode uses
 `ANTHROPIC_API_KEY`; OAuth uses `CLAUDE_CODE_OAUTH_TOKEN` or an OAuth token submitted
@@ -119,7 +120,7 @@ Text deltas, tool blocks, reasoning and usage are forwarded separately. A stream
 that ends before its terminal result fails even if it produced visible text.
 Interruption cancels the active turn, and steering queues the next turn.
 
-With CLI 2.1.348, native `AskUserQuestion` tool calls and
+Native `AskUserQuestion` tool calls and
 simple MCP string/enum elicitation prompts route through the Go control bridge
 (`internal/providers/claude`) to Chat multi-question forms (`questionForms: true`)
 whenever an interactive conversation client is attached, returning the selected
