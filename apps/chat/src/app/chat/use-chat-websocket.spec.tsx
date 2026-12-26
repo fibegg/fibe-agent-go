@@ -772,6 +772,43 @@ describe('useChatWebSocket message handlers', () => {
     );
   });
 
+  it('attempts automatic sign-in once and honors cancellation and explicit retries', async () => {
+    const { result } = renderHook(() => useChatWebSocket(), { wrapper });
+    await act(async () => { await Promise.resolve(); });
+    const receive = (type: string, extra = {}) => act(() => {
+      messageHandler?.({ data: JSON.stringify({ type, ...extra }) } as MessageEvent);
+    });
+    const unauthenticated = () => receive('auth_status', { status: 'unauthenticated' });
+    const attempts = () => wsSendMock.mock.calls.filter(([body]) => JSON.parse(body).action === 'initiate_auth');
+    unauthenticated();
+    unauthenticated();
+    expect(attempts()).toHaveLength(1);
+    receive('auth_url_generated', { url: 'https://auth.example/first' });
+    act(() => result.current.cancelAuth());
+    unauthenticated();
+    receive('auth_url_generated', { url: 'https://auth.example/stale' });
+    receive('auth_manual_token');
+    expect(attempts()).toHaveLength(1);
+    expect(result.current.state).toBe(CHAT_STATES.UNAUTHENTICATED);
+    expect(result.current.authModal.authUrl).toBeNull();
+    act(() => result.current.startAuth());
+    receive('auth_url_generated', { url: 'https://auth.example/new' });
+    expect(attempts()).toHaveLength(2);
+    expect(result.current.authModal.authUrl).toBe('https://auth.example/new');
+  });
+
+  it.each(['logout', 'reauthenticate'] as const)('does not start an extra sign-in during %s', async (action) => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const { result } = renderHook(() => useChatWebSocket(), { wrapper });
+    await act(async () => { await Promise.resolve(); });
+    act(() => result.current[action]());
+    act(() => {
+      messageHandler?.({ data: JSON.stringify({ type: 'auth_status', status: 'unauthenticated' }) } as MessageEvent);
+    });
+    expect(wsSendMock).toHaveBeenCalledWith(JSON.stringify({ action }));
+    expect(wsSendMock).not.toHaveBeenCalledWith(JSON.stringify({ action: 'initiate_auth' }));
+  });
+
   it('does not abort stream state on initial conversation binding', async () => {
     const onStreamAbort = vi.fn();
     const { rerender } = renderHook(

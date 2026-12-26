@@ -183,6 +183,7 @@ export function useChatWebSocket(
 
   const {
     authModal,
+    authIntent,
     setAuthModal,
     startAuth,
     reauthenticate,
@@ -295,6 +296,7 @@ export function useChatWebSocket(
       [WS_EVENT.QUEUE_UPDATED]: (d) => acceptQueue(d),
       auth_status: (d) => {
         if (d.status === 'authenticated') {
+          authIntent.current = 'active';
           setErrorMessage(null);
           if (d.isProcessing) {
             onProcessingStateRef.current?.({
@@ -316,12 +318,15 @@ export function useChatWebSocket(
           setState((s) =>
             s !== CHAT_STATES.AUTH_PENDING ? CHAT_STATES.UNAUTHENTICATED : s,
           );
-          if (wsRef.current?.readyState === WebSocket.OPEN) {
+          if (authIntent.current === 'initial' && wsRef.current?.readyState === WebSocket.OPEN) {
+            authIntent.current = 'active';
             wsRef.current.send(JSON.stringify({ action: 'initiate_auth' }));
           }
         }
       },
       auth_url_generated: (d) => {
+        if (authIntent.current === 'dismissed') return;
+        authIntent.current = 'active';
         setAuthModal((a) => ({
           ...a,
           authUrl: d.url ?? null,
@@ -329,22 +334,31 @@ export function useChatWebSocket(
         }));
         setState(CHAT_STATES.AUTH_PENDING);
       },
-      auth_device_code: (d) =>
+      auth_device_code: (d) => {
+        if (authIntent.current === 'dismissed') return;
+        authIntent.current = 'active';
         setAuthModal((a) => ({
           ...a,
           deviceCode: d.code ?? null,
           isManualToken: false,
-        })),
+        }));
+      },
       auth_manual_token: () => {
+        if (authIntent.current === 'dismissed') return;
+        authIntent.current = 'active';
         setAuthModal({ authUrl: null, deviceCode: null, isManualToken: true });
         setState(CHAT_STATES.AUTH_PENDING);
       },
       auth_success: () => {
+        authIntent.current = 'active';
         setAuthModal({ authUrl: null, deviceCode: null, isManualToken: false });
         setErrorMessage(null);
         setState(CHAT_STATES.AUTHENTICATED);
       },
-      logout_success: () => setState(CHAT_STATES.UNAUTHENTICATED),
+      logout_success: () => {
+        authIntent.current = 'dismissed';
+        setState(CHAT_STATES.UNAUTHENTICATED);
+      },
       error: (d) => {
         if (d.statusCode === 409 && d.error === 'stale_prompt') {
           void refreshPrompts();
@@ -571,6 +585,7 @@ export function useChatWebSocket(
     clearResponseTimer,
     startResponseTimer,
     finishProviderUsageRefresh,
+    authIntent,
     setAuthModal,
     onProcessingStateRef,
     onMessageRef,
