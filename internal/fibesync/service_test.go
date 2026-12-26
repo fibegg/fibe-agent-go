@@ -640,3 +640,52 @@ func TestNotifyMobileOrderRetryAndProviderUsageCoalescing(t *testing.T) {
 	require.Equal(t, `{"provider_usage":null}`, usageBodies[1])
 	usageMu.Unlock()
 }
+
+func TestFlushCatchesEditDuringUploadAndPreservesRetryBackoff(t *testing.T) {
+	started, resume := make(chan struct{}), make(chan struct{})
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(resume) }) }
+	var mu sync.Mutex
+	var paths, bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		paths = append(paths, r.URL.EscapedPath())
+		bodies = append(bodies, string(body))
+		call := len(paths)
+		mu.Unlock()
+		if call == 1 {
+			close(started)
+			<-resume
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	s := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "test", AgentID: "id/with space"}, fastOptions(func(o *Options) {
+		o.Debounce = time.Hour
+		o.RetryInitial = time.Hour
+		o.RetryMax = time.Hour
+	}))
+	defer s.Close()
+	defer unblock()
+	s.SyncMessages(func() string { return `{"body":"first"}` }, "conv")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Flush(ctx) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("no first request")
+	}
+	s.SyncMessages(func() string { return `{"body":"latest"}` }, "conv")
+	unblock()
+	require.NoError(t, <-done)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, paths, 2)
+	require.Equal(t, "/api/agents/id%2Fwith%20space/messages", paths[1])
+	require.Contains(t, bodies[0], "first")
+	require.Contains(t, bodies[1], "latest")
+}

@@ -1471,6 +1471,10 @@ func (s *MessageStore) MergeHydratedHistory(messages []types.StoredMessage) erro
 		return nil
 	}
 	s.mu.Lock()
+	if s.corruptHistory {
+		s.mu.Unlock()
+		return ErrHistoryUnavailable
+	}
 	localIDs := make(map[string]struct{}, len(s.messages))
 	for _, m := range s.messages {
 		localIDs[m.ID] = struct{}{}
@@ -1484,12 +1488,20 @@ func (s *MessageStore) MergeHydratedHistory(messages []types.StoredMessage) erro
 			continue
 		}
 		cp := CloneStoredMessage(m)
+		localIDs[m.ID] = struct{}{}
 		missing = append(missing, &cp)
 	}
 	if len(missing) == 0 {
 		s.mu.Unlock()
 		return nil
 	}
+	// The API returns recent messages first. Preserve tie order and the
+	// local suffix, which includes this process's delivery receipts.
+	sort.SliceStable(missing, func(i, j int) bool {
+		a, _ := time.Parse(time.RFC3339Nano, missing[i].CreatedAt)
+		b, _ := time.Parse(time.RFC3339Nano, missing[j].CreatedAt)
+		return a.Before(b)
+	})
 	s.messages = append(missing, s.messages...)
 	s.rebuildIndexLocked()
 	s.mu.Unlock()

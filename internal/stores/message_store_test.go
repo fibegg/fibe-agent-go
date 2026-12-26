@@ -1118,3 +1118,21 @@ func TestOnlyTheFailedWriterCanReproveAnOrdinaryWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestHydrationOrdersMissingRemoteHistoryAndPreservesLocalAuthority(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestMessageStore(t, dir)
+	local := s.AddSimple("user", "my copy")
+	remote := []types.StoredMessage{
+		{ID: "last", CreatedAt: "2026-03-19T13:00:00Z"},
+		{ID: local.ID, Body: "outdated"},
+		{ID: "middle", CreatedAt: "2026-03-19T14:00:00+02:00"},
+		{ID: "first", CreatedAt: "2026-03-19T11:00:00Z"},
+		{ID: "first", Body: "duplicate"},
+		{ID: "remote-receipt", ApiRequest: &types.StoredApiRequest{}},
+	}
+	require.NoError(t, s.MergeHydratedHistory(remote))
+	require.NoError(t, s.MergeHydratedHistory(remote))
+	require.Equal(t, []types.StoredMessage{remote[3], remote[2], remote[0], local}, readDurableHistory(t, dir))
+	require.Equal(t, "last", remote[0].ID)
+}

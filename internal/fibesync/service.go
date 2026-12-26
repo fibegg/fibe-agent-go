@@ -249,23 +249,24 @@ type syncedItem struct {
 }
 
 type pendingSync struct {
-	syncType       SyncType
-	conversationID string
-	getContent     func() string
-	timer          *time.Timer
-	syncing        bool
-	uploadCtx      context.Context
-	abortUpload    context.CancelFunc
-	flushed        chan struct{} // closed when the upload that syncing stands for has ended
-	version        uint64
-	retryCount     int
+	syncType         SyncType
+	conversationID   string
+	getContent       func() string
+	timer            *time.Timer
+	syncing          bool
+	uploadCtx        context.Context
+	abortUpload      context.CancelFunc
+	flushed          chan struct{} // closed when the upload that syncing stands for has ended
+	version          uint64
+	attemptedVersion uint64
+	retryCount       int
 }
 
 type mobileJob struct {
-	url     string
-	apiKey  string
-	owner   map[string]string
-	body    []byte
+	url    string
+	apiKey string
+	owner  map[string]string
+	body   []byte
 }
 
 type mobileQueue struct {
@@ -293,18 +294,19 @@ type FibeSyncService struct {
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
-	mu                   sync.Mutex
-	stopped              bool
-	pendingSyncs         map[string]*pendingSync
-	synced               map[string]map[string]syncedItem
-	notBefore            map[string]time.Time
-	hasPendingUsage      bool
-	pendingUsage         *types.ProviderUsageSnapshot
-	syncingUsage         bool
-	mobileQueues         map[string]*mobileQueue
-	mobilePending        int
-	activeUploads        int
-	activeWorkers        sync.WaitGroup
+	mu              sync.Mutex
+	stopped         bool
+	pendingSyncs    map[string]*pendingSync
+	synced          map[string]map[string]syncedItem
+	notBefore       map[string]time.Time
+	hasPendingUsage bool
+	pendingUsage    *types.ProviderUsageSnapshot
+	syncingUsage    bool
+	mobileQueues    map[string]*mobileQueue
+	mobilePending   int
+	activeUploads   int
+	activeWorkers   int
+	workersIdle     chan struct{}
 
 	// stateWriter is nil without a state file. savedUnsent is what the file holds, and unsent what it held at the
 	// start until ResendUnsent has run.
@@ -511,14 +513,14 @@ func (s *FibeSyncService) NotifyMobile(kind MobileEvent, conversationID string, 
 	q.jobs = append(q.jobs, job)
 	if !q.running {
 		q.running = true
-		s.activeWorkers.Add(1)
+		s.beginWorkerLocked()
 		go s.drainMobileQueue(conversationID, q)
 	}
 	s.mu.Unlock()
 }
 
 func (s *FibeSyncService) drainMobileQueue(conversationID string, q *mobileQueue) {
-	defer s.activeWorkers.Done()
+	defer s.endWorker()
 	for {
 		s.mu.Lock()
 		if s.stopped || len(q.jobs) == 0 {
@@ -615,14 +617,14 @@ func (s *FibeSyncService) SyncProviderUsage(snapshot *types.ProviderUsageSnapsho
 	s.hasPendingUsage = true
 	if !s.syncingUsage {
 		s.syncingUsage = true
-		s.activeWorkers.Add(1)
+		s.beginWorkerLocked()
 		go s.flushProviderUsageLoop()
 	}
 	s.mu.Unlock()
 }
 
 func (s *FibeSyncService) flushProviderUsageLoop() {
-	defer s.activeWorkers.Done()
+	defer s.endWorker()
 	for {
 		s.mu.Lock()
 		if s.stopped || !s.hasPendingUsage {
@@ -667,42 +669,59 @@ func (s *FibeSyncService) flushProviderUsageLoop() {
 	}
 }
 
+// A worker may start just as the last one finishes. Watching the current
+// interval under mu avoids racing a WaitGroup wait with a new Add at zero.
+func (s *FibeSyncService) beginWorkerLocked() {
+	if s.activeWorkers == 0 {
+		s.workersIdle = make(chan struct{})
+	}
+	s.activeWorkers++
+}
+
+func (s *FibeSyncService) endWorker() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activeWorkers--
+	if s.activeWorkers == 0 {
+		close(s.workersIdle)
+		s.workersIdle = nil
+	}
+}
+
 // Flush triggers any debounced pending syncs immediately and waits for all active
 // sync, usage, and mobile workers to settle or for ctx to expire.
 func (s *FibeSyncService) Flush(ctx context.Context) error {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return nil
-	}
-	toTrigger := make(map[string]*pendingSync)
-	for key, p := range s.pendingSyncs {
-		if p.timer != nil {
-			p.timer.Stop()
-			p.timer = nil
+	// Retry timers for a failed or oversized version retain their backoff.
+	// An edit arriving during an upload needs its own attempt before returning.
+	for first := true; ; first = false {
+		s.mu.Lock()
+		if s.stopped {
+			s.mu.Unlock()
+			return nil
 		}
-		if !p.syncing {
+		for key, p := range s.pendingSyncs {
+			if p.syncing {
+				continue
+			}
+			if !first && p.attemptedVersion == p.version {
+				continue
+			}
+			if p.timer != nil {
+				p.timer.Stop()
+			}
 			s.beginFlushLocked(p)
-			toTrigger[key] = p
+			go s.runPendingFlush(key, p)
 		}
-	}
-	s.mu.Unlock()
-
-	for key, p := range toTrigger {
-		go s.runPendingFlush(key, p)
-	}
-
-	done := make(chan struct{})
-	go func() {
-		s.activeWorkers.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+		done := s.workersIdle
+		s.mu.Unlock()
+		if done == nil {
+			return nil
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
@@ -723,10 +742,13 @@ func (s *FibeSyncService) Close() {
 	s.hasPendingUsage = false
 	s.pendingUsage = nil
 	stateChanged := len(s.savedUnsent)+len(s.unsent)+len(s.pendingSyncs) > 0
+	done := s.workersIdle
 	s.mu.Unlock()
 
 	s.rootCancel()
-	s.activeWorkers.Wait()
+	if done != nil {
+		<-done
+	}
 	if s.stateWriter != nil {
 		if !stateChanged {
 			s.stateWriter.Retire()
@@ -924,11 +946,11 @@ func (s *FibeSyncService) beginFlushLocked(p *pendingSync) {
 	p.uploadCtx, p.abortUpload = context.WithCancel(s.rootCtx)
 	p.flushed = make(chan struct{})
 	s.activeUploads++
-	s.activeWorkers.Add(1)
+	s.beginWorkerLocked()
 }
 
 func (s *FibeSyncService) runPendingFlush(key string, p *pendingSync) {
-	defer s.activeWorkers.Done()
+	defer s.endWorker()
 	flushed, uploadCtx, abort := p.flushed, p.uploadCtx, p.abortUpload
 	defer close(flushed)
 	defer abort()
@@ -947,6 +969,7 @@ func (s *FibeSyncService) flushPending(ctx context.Context, key string, p *pendi
 	syncType := p.syncType
 	getContent := p.getContent
 	version := p.version
+	p.attemptedVersion = version
 	s.mu.Unlock()
 
 	var content string
@@ -1042,7 +1065,7 @@ func (s *FibeSyncService) sync(ctx context.Context, p *pendingSync, content stri
 	if !ok {
 		return syncResult{status: syncDone, bytes: 0}
 	}
-	endpoint := fmt.Sprintf("%s/api/agents/%s/%s", target.apiUrl, target.agentID, syncType)
+	endpoint := fmt.Sprintf("%s/api/agents/%s/%s", target.apiUrl, encodeURIComponent(target.agentID), syncType)
 
 	items, isArray := ParseSyncItems(content)
 	if !isArray {
@@ -1228,7 +1251,7 @@ func (s *FibeSyncService) HydrateRaw(ctx context.Context, syncType SyncType) (js
 		defer stop()
 	}
 
-	endpoint := fmt.Sprintf("%s/api/agents/%s/%s", apiUrl, agentID, syncType)
+	endpoint := fmt.Sprintf("%s/api/agents/%s/%s", apiUrl, encodeURIComponent(agentID), syncType)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		s.log.Warn(fmt.Sprintf("Fibe hydrate %s error: %v", syncType, err))
