@@ -324,6 +324,25 @@ func (s *MessageStore) attributionDigestLocked() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// A failed ordinary write can leave a perfectly current publication on
+// disk. Its original writer may carry that same proof onto a replacement,
+// without reopening delivery. PrepareDelivery alone can clear the latch.
+func (s *MessageStore) mayCarrySnapshot(meta *generationMetadata) bool {
+	s.mu.RLock()
+	blocked := s.retired || s.closed || s.corruptHistory
+	s.mu.RUnlock()
+	if blocked || s.tombstoned() {
+		return false
+	}
+	key := canonicalStorePath(s.storePath)
+	unavailablePathsMu.RLock()
+	failure, latched := unavailablePaths[key]
+	unavailablePathsMu.RUnlock()
+	return !latched || (failure != nil && failure.admission == nil &&
+		failure.writer == s.writerID && failure.generation == meta.Generation &&
+		failure.directory == meta.Publication.Directory)
+}
+
 // A plain web turn or a debounced edit does not certify any new receipt.
 // Rebind a proven, unchanged set of attributed rows to the replacement file
 // only after the history and its containing directory have been synced.
@@ -356,10 +375,10 @@ func (s *MessageStore) writeOrdinarySnapshot() error {
 	}
 
 	var carry *generationMetadata
-	if digest != "" && digest == s.attributionDigest && !s.lookupUnavailable() {
+	if digest != "" && digest == s.attributionDigest {
 		meta, err := s.readGenerationMetadataNoLock()
 		if err == nil && meta != nil && !meta.Unconfirmed && meta.Publication != nil &&
-			meta.Publication.File == s.attributionFile && meta.Publication.ReceiptStates != nil {
+			meta.Publication.File == s.attributionFile && meta.Publication.ReceiptStates != nil && s.mayCarrySnapshot(meta) {
 			if ok, err := s.matchesPublication(meta.Publication); err == nil && ok {
 				carry = meta
 			}
@@ -375,7 +394,7 @@ func (s *MessageStore) writeOrdinarySnapshot() error {
 		if err != nil {
 			return err
 		}
-		if reflect.DeepEqual(current, carry) && !s.lookupUnavailable() {
+		if reflect.DeepEqual(current, carry) && s.mayCarrySnapshot(carry) {
 			carry.Publication.File = file
 			if ok, err := s.matchesPublication(carry.Publication); err != nil || !ok {
 				return ErrHistoryUnavailable

@@ -209,3 +209,63 @@ func TestOrdinaryWriteDoesNotOverwriteNewerDeliveryEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestOrdinarySnapshotRecoveryPreservesOnlyUnchangedReplyLinks(t *testing.T) {
+	for _, step := range []string{"direct retry", "ordinary flush before retry", "reply edited", "file replaced"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTestMessageStore(t, dir, "encrypted")
+			gen, err := s.DeliveryGeneration()
+			require.NoError(t, err)
+			turns := []settledTurn{
+				settleCarryTurn(t, s, gen, "completed", true),
+				settleCarryTurn(t, s, gen, "failed", true),
+			}
+			checkCarriedTurns(t, s, gen, turns)
+
+			// Fail the temporary history rename, while the verified history,
+			// receipt metadata and attribution still refer to the same file.
+			rename := s.fs.rename
+			s.fs.rename = func(from, to string) error {
+				if to == s.StorePath() {
+					return os.ErrPermission
+				}
+				return rename(from, to)
+			}
+			ordinary := s.AddSimple("user", "still waiting to be saved")
+			require.ErrorIs(t, s.Flush(true), os.ErrPermission)
+			s.fs.rename = rename
+			require.False(t, s.CanAcceptDelivery(gen))
+			require.False(t, openTestMessageStore(t, dir, "encrypted").PrepareDelivery(gen))
+			require.False(t, s.PrepareDelivery(uuid.NewString()))
+			switch step {
+			case "ordinary flush before retry":
+				require.NoError(t, s.Flush(true))
+				require.False(t, s.CanAcceptDelivery(gen), "a background flush cannot reopen delivery")
+			case "reply edited":
+				require.True(t, s.UpdateBody(turns[0].reply, "answer changed"))
+			case "file replaced":
+				copy, err := os.ReadFile(s.StorePath())
+				require.NoError(t, err)
+				replacement := filepath.Join(dir, "other.json")
+				require.NoError(t, os.WriteFile(replacement, copy, 0o600))
+				require.NoError(t, os.Rename(replacement, s.StorePath()))
+			}
+			require.True(t, s.PrepareDelivery(gen))
+			require.True(t, s.CanAcceptDelivery(gen))
+			if step == "direct retry" || step == "ordinary flush before retry" {
+				checkCarriedTurns(t, s, gen, turns)
+			} else {
+				for i := range turns {
+					turns[i].reply = ""
+				}
+			}
+			require.NoError(t, s.Close())
+			reopened := openTestMessageStore(t, dir, "encrypted")
+			checkCarriedTurns(t, reopened, gen, turns)
+			saved, ok := reopened.GetByID(ordinary.ID)
+			require.True(t, ok)
+			require.Equal(t, ordinary.Body, saved.Body)
+		})
+	}
+}
