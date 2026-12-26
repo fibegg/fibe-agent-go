@@ -1286,6 +1286,31 @@ func TestCodexSteerReportUnknownDiscrimination(t *testing.T) {
 
 // --- Rate Limits, Rollout Reader & RefreshProviderUsage tests ---
 
+func TestCodexRateLimitsKeepDistinctDurations(t *testing.T) {
+	for _, tt := range []struct {
+		short, standard            int64
+		shortID, label, standardID string
+	}{
+		{60, 300, "window_60m", "1h", "five_hour"},
+		{1200, 1440, "window_1200m", "20h", "daily"},
+		{9000, 10080, "window_9000m", "150h", "seven_day"},
+	} {
+		t.Run(tt.shortID, func(t *testing.T) {
+			snap := CodexRateLimits(map[string]any{
+				"primary":   map[string]any{"windowDurationMins": tt.short, "usedPercent": 21},
+				"secondary": map[string]any{"window_minutes": tt.standard, "used_percent": 14},
+			})
+			require.Len(t, snap.Windows, 2)
+			require.Equal(t, tt.shortID, snap.Windows[0].ID)
+			require.Equal(t, tt.label, snap.Windows[0].Label)
+			require.Equal(t, tt.short*60, snap.Windows[0].WindowSeconds)
+			require.Equal(t, tt.standardID, snap.Windows[1].ID)
+			require.Equal(t, tt.standard*60, snap.Windows[1].WindowSeconds)
+			require.Equal(t, tt.shortID, *snap.PrimaryWindowID)
+		})
+	}
+}
+
 func TestCodexRateLimitsRolloutAndRefresh(t *testing.T) {
 	const future int64 = 2_000_000_000
 	const resetISO = "2033-05-18T03:33:20.000Z"

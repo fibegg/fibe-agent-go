@@ -116,21 +116,12 @@ func codexRateLimitsAt(value any, accountPlan any, nowMs int64) types.ProviderUs
 		if !minOK || minutesFloat < 1 || !usedOK {
 			continue
 		}
-		var id string
-		switch {
-		case minutesFloat <= 360:
-			id = "five_hour"
-		case minutesFloat >= 1200 && minutesFloat <= 1680:
-			id = "daily"
-		case minutesFloat >= 9000 && minutesFloat <= 11520:
-			id = "seven_day"
-		}
 		candidate := provider.BuildUsageWindow(
 			int64(math.Round(minutesFloat)),
 			used,
 			provider.EpochSeconds(firstNonNil(win["resetsAt"], win["resets_at"])),
 			"",
-			id,
+			"",
 		)
 		parsed, _ := provider.RolloverUsageWindow(candidate, nowMs)
 		previous, exists := windowsMap[parsed.ID]
