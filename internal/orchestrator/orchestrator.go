@@ -1084,15 +1084,18 @@ func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMess
 		o.handleRefreshProviderUsage(context.Background(), ctx)
 	case types.WSActionSendChatMessage:
 		err = o.handleWSSendChatMessage(context.Background(), ctx, msg)
-	case types.WSActionQueueMessage:
-		err = o.handleControlMessage(context.Background(), ControlActionQueue, ctx, busyPayload{
-			text:           msg.Text,
-			responseFormat: msg.ResponseFormat,
-		})
-	case types.WSActionSteerMessage:
-		err = o.handleControlMessage(context.Background(), ControlActionSteer, ctx, busyPayload{
-			text:           msg.Text,
-			responseFormat: msg.ResponseFormat,
+	case types.WSActionQueueMessage, types.WSActionSteerMessage:
+		action := ControlActionQueue
+		if msg.Action == types.WSActionSteerMessage {
+			action = ControlActionSteer
+		}
+		err = o.handleControlMessage(context.Background(), action, ctx, busyPayload{
+			text:                msg.Text,
+			images:              msg.Images,
+			audio:               msg.Audio,
+			audioFilename:       msg.AudioFilename,
+			attachmentFilenames: msg.AttachmentFilenames,
+			responseFormat:      msg.ResponseFormat,
 		})
 	case types.WSActionSubmitStory:
 		err = o.handleSubmitStory(ctx, msg.ActivityID, msg.Story)
@@ -2587,13 +2590,22 @@ func (o *Orchestrator) handleControlMessage(
 	requesterCtx *SessionContext,
 	payload busyPayload,
 ) error {
+	o.reserveMu.Lock()
 	target, failRes := o.resolveControlTarget(requesterCtx.ConversationID(), action)
+	// The browser may have queued its message just as the reply finished.
+	// Use the same idle handoff as a queue preparation that outlives a turn.
+	if target == nil && action == ControlActionQueue && failRes.Error == types.ErrorCodeAgentBusy &&
+		requesterCtx.IsAuthenticated() && !requesterCtx.IsDestroyed() && !o.hasSessionAction(requesterCtx.ConversationID()) {
+		target = requesterCtx
+	}
 	if target == nil {
+		o.reserveMu.Unlock()
 		o.emitControlResult(requesterCtx, failRes)
 		return nil
 	}
 
 	target.IncQueuePreparations()
+	o.reserveMu.Unlock()
 	payload.busyPolicy = BusyPolicy(action)
 	res, err := o.acceptBusyMessageWithPrepHeld(ctx, target, requesterCtx, payload)
 	if err != nil {
@@ -2711,7 +2723,7 @@ func (o *Orchestrator) acceptBusyMessageWithPrepHeld(
 	}
 
 	text := strings.TrimSpace(payload.text)
-	if text == "" && len(payload.images) == 0 && len(payload.attachmentFilenames) == 0 {
+	if text == "" && len(payload.images) == 0 && len(payload.attachmentFilenames) == 0 && payload.audio == "" && payload.audioFilename == "" {
 		return APISendResult{Accepted: false, Error: "text is required and must be non-empty"}, nil
 	}
 

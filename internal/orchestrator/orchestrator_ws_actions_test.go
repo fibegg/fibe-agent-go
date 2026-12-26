@@ -1076,3 +1076,51 @@ func TestRuntimeStatusLiveStateAndModelOptions(t *testing.T) {
 	assert.Contains(t, calls[1].Prompt, "User: first message")
 	assert.Contains(t, calls[1].SystemPrompt, RemoteFileDeliveryInstruction)
 }
+
+func TestWSControlPreservesMediaDuringBusyTurn(t *testing.T) {
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.supportsSteerContent = false // media must fall back to the queue
+	})
+	id := conversation.InboxConversationID
+	sess, err := h.orch.SessionRegistry().Create(id, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sess.SetProcessing(true, nil)
+	defer sess.SetProcessing(false, nil)
+	doc, err := h.uploadsSvc.SaveFileFromBuffer([]byte("note"), "text/plain", id, "note.txt")
+	require.NoError(t, err)
+	provided, err := h.uploadsSvc.SaveAudioFromBuffer([]byte("audio"), "audio/webm", id)
+	require.NoError(t, err)
+	for _, msg := range []WSClientMessage{
+		{Action: types.WSActionQueueMessage, Images: []string{"data:image/png;base64,eA=="}},
+		{Action: types.WSActionSteerMessage, AttachmentFilenames: []string{doc}, AudioFilename: provided},
+		{Action: types.WSActionQueueMessage, Audio: "data:audio/webm;base64,eA=="},
+	} {
+		require.NoError(t, h.orch.HandleClientMessage(sess, msg))
+	}
+	queue := sess.QueuedTurnsSnapshot()
+	require.Len(t, queue, 3)
+	require.Len(t, queue[0].ImageURLs, 1)
+	require.Equal(t, []string{doc}, queue[1].AttachmentFilenames)
+	require.Equal(t, provided, queue[1].AudioFilename)
+	require.NotEmpty(t, queue[2].AudioFilename)
+}
+
+func TestWSQueueAfterReplyStartsExactlyOnceAndSteerStillRequiresRun(t *testing.T) {
+	h := newTestHarness(t)
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sess.SetAuthenticated(true)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionQueueMessage, Text: "next question"}))
+	ev, _ := waitForEvent(t, sub, types.WSEventControlResult, 2*time.Second)
+	require.Equal(t, true, ev.Data["accepted"])
+	require.Equal(t, "started", ev.Data["resolvedPolicy"])
+	require.NoError(t, h.orch.HandleClientMessage(sess, WSClientMessage{Action: types.WSActionSteerMessage, Text: "steer only"}))
+	ev, _ = waitForEvent(t, sub, types.WSEventControlResult, 2*time.Second)
+	require.Equal(t, false, ev.Data["accepted"])
+	calls := h.strat.getExecuteCalls()
+	require.Len(t, calls, 1)
+	require.Contains(t, calls[0].Prompt, "next question")
+}
