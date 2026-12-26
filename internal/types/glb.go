@@ -114,7 +114,7 @@ func CheckGLB(bytes []byte) error {
 
 	totalAccessors := int64(0)
 	for _, acc := range model.Accessors {
-		if acc.Count == nil || *acc.Count <= 0 || acc.Sparse != nil {
+		if acc.Count == nil || *acc.Count <= 0 || *acc.Count > 6_000_000 || acc.Sparse != nil {
 			return fail()
 		}
 		totalAccessors += int64(*acc.Count)
@@ -139,30 +139,46 @@ func CheckGLB(bytes []byte) error {
 			}
 			offset = *bv.ByteOffset
 		}
-		start := jsonEnd + 8 + offset
-		end := start + *bv.ByteLength
-		if start < jsonEnd+8 || end > len(bytes) {
+		if offset > binLen || *bv.ByteLength > binLen-offset {
 			return fail()
 		}
+		start := jsonEnd + 8 + offset
+		end := start + *bv.ByteLength
 
 		var width, height int
 		if img.MimeType == "image/png" && binary.BigEndian.Uint32(bytes[start:start+4]) == 0x89504e47 {
 			width = int(binary.BigEndian.Uint32(bytes[start+16 : start+20]))
 			height = int(binary.BigEndian.Uint32(bytes[start+20 : start+24]))
 		} else if img.MimeType == "image/jpeg" && binary.BigEndian.Uint16(bytes[start:start+2]) == 0xffd8 {
-			pos := start + 2
-			for pos+9 <= end && bytes[pos] == 0xff {
-				marker := bytes[pos+1]
+			for pos := start + 2; pos < end && bytes[pos] == 0xff; {
+				// Skip JPEG fill bytes. Standalone markers have no length.
+				for pos < end && bytes[pos] == 0xff {
+					pos++
+				}
+				if pos >= end {
+					break
+				}
+				marker := bytes[pos]
+				pos++
+				if marker == 1 || (marker >= 0xd0 && marker <= 0xd7) {
+					continue
+				}
+				if marker == 0 || marker == 0xd8 || marker == 0xd9 || marker == 0xda || pos+2 > end {
+					break
+				}
+				length := int(binary.BigEndian.Uint16(bytes[pos : pos+2]))
+				if length < 2 || length > end-pos {
+					break
+				}
 				if marker >= 0xc0 && marker <= 0xc3 {
-					height = int(binary.BigEndian.Uint16(bytes[pos+5 : pos+7]))
-					width = int(binary.BigEndian.Uint16(bytes[pos+7 : pos+9]))
+					if length < 8 {
+						break
+					}
+					height = int(binary.BigEndian.Uint16(bytes[pos+3 : pos+5]))
+					width = int(binary.BigEndian.Uint16(bytes[pos+5 : pos+7]))
 					break
 				}
-				segLen := int(binary.BigEndian.Uint16(bytes[pos+2 : pos+4]))
-				if segLen < 2 {
-					break
-				}
-				pos += 2 + segLen
+				pos += length
 			}
 		}
 		if width <= 0 || width > 4096 || height <= 0 || height > 4096 {

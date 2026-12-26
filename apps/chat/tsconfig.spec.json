@@ -35,6 +35,7 @@
     "src/**/*.jsx",
     "../../shared/agent-mode.constants.ts",
     "../../shared/api-paths.ts",
+    "../../shared/glb.ts",
     "../../shared/file-checkpoints.ts",
     "../../shared/effort.constants.ts",
     "../../shared/provider-auth-errors.ts",

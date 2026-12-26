@@ -28,20 +28,28 @@ export function checkGlb(bytes: Uint8Array) {
     requireValid(image.uri === undefined && block && block.buffer === 0);
     const start = jsonEnd + 8 + (block.byteOffset ?? 0);
     const end = start + block.byteLength;
-    requireValid(Number.isSafeInteger(start) && start >= jsonEnd + 8 && end <= bytes.length && block.byteLength >= 24);
+    requireValid(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
+      start >= jsonEnd + 8 && end <= bytes.length && block.byteLength >= 24);
     let width = 0, height = 0;
     if (image.mimeType === 'image/png' && view.getUint32(start) === 0x89504e47) {
       width = view.getUint32(start + 16);
       height = view.getUint32(start + 20);
     } else if (image.mimeType === 'image/jpeg' && view.getUint16(start) === 0xffd8) {
-      for (let pos = start + 2; pos + 9 <= end && bytes[pos] === 255;) {
-        const marker = bytes[pos + 1];
+      for (let pos = start + 2; pos < end && bytes[pos] === 255;) {
+        while (pos < end && bytes[pos] === 255) pos++;
+        requireValid(pos < end);
+        const marker = bytes[pos++];
+        if (marker === 1 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+        requireValid(marker !== 0 && marker !== 0xd8 && marker !== 0xd9 && marker !== 0xda && pos + 2 <= end);
+        const length = view.getUint16(pos);
+        requireValid(length >= 2 && length <= end - pos);
         if (marker >= 0xc0 && marker <= 0xc3) {
-          height = view.getUint16(pos + 5);
-          width = view.getUint16(pos + 7);
+          requireValid(length >= 8);
+          height = view.getUint16(pos + 3);
+          width = view.getUint16(pos + 5);
           break;
         }
-        pos += 2 + view.getUint16(pos + 2);
+        pos += length;
       }
     }
     pixels += width * height;
