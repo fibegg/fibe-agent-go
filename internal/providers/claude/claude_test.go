@@ -1497,3 +1497,59 @@ func TestWireControlCancelRequestCancelsInFlightHandler(t *testing.T) {
 	n, _ := rPipe.Read(buf)
 	require.Equal(t, 0, n)
 }
+
+func TestRetireConversationFencesFirstAndSubsequentSessionReports(t *testing.T) {
+	for _, reported := range []bool{false, true} {
+		t.Run(fmt.Sprint("reported=", reported), func(t *testing.T) {
+			id := "erase-during-turn"
+			s := NewClaudeStrategy(false, provider.StaticDataDirProvider{DataDir: t.TempDir(), ConversationID: id})
+			rec := &claudeConversationRecord{recordKey: id, workspaceDir: s.GetWorkingDir()}
+			recordsMu.Lock()
+			globalRecords[id] = rec
+			recordsMu.Unlock()
+			state := &streamTurnState{sessionID: "old"}
+			if reported {
+				s.saveReportedSession(rec, state)
+				require.Equal(t, "old", s.readSessionMarker(rec.workspaceDir))
+			}
+			RetireConversation(id)
+			require.NoError(t, s.ClearSession())
+			s.saveReportedSession(rec, state)
+			require.Empty(t, s.readSessionMarker(rec.workspaceDir))
+			s.writeSessionMarker(rec.workspaceDir, "replacement")
+			state.sessionID = "late"
+			s.saveReportedSession(rec, state)
+			require.Equal(t, "replacement", s.readSessionMarker(rec.workspaceDir))
+		})
+	}
+}
+
+func TestClaudeReservesDuringInitializeAndCancelsOnRemoval(t *testing.T) {
+	logs := installFakeClaude(t, "slow_start")
+	id := "one-initializer"
+	s := NewClaudeStrategy(false, provider.StaticDataDirProvider{DataDir: t.TempDir(), ConversationID: id})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.ExecutePromptStreaming(ctx, "work", "opus", func(string) {}, nil, "", nil) }()
+	require.Eventually(t, func() bool {
+		entries, err := os.ReadDir(logs)
+		if err != nil || len(entries) != 1 {
+			return false
+		}
+		raw, err := os.ReadFile(filepath.Join(logs, entries[0].Name()))
+		return err == nil && json.Valid(raw)
+	}, 3*time.Second, time.Millisecond)
+	_, err := s.getOrCreateRecord(ctx, s.GetWorkingDir(), "opus", "", nil, nil)
+	require.EqualError(t, err, "AGENT_BUSY")
+	RetireConversation(id)
+	require.Error(t, <-done)
+	recordsMu.Lock()
+	record := globalRecords[id]
+	recordsMu.Unlock()
+	require.Nil(t, record)
+	require.Empty(t, s.readSessionMarker(s.GetWorkingDir()))
+	for _, call := range readCallLogs(t, logs) {
+		require.Empty(t, call.UserMessages)
+	}
+}

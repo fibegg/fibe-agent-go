@@ -60,6 +60,7 @@ type claudeConversationRecord struct {
 	mu               sync.Mutex
 	wire             *wireSession
 	recordKey        string
+	cancelStart      context.CancelFunc
 	workspaceDir     string
 	sessionID        string
 	busy             bool
@@ -873,11 +874,6 @@ func (s *ClaudeStrategy) CompactSession(ctx context.Context, model string) error
 		return err
 	}
 	record.mu.Lock()
-	if record.busy {
-		record.mu.Unlock()
-		return errors.New("AGENT_BUSY")
-	}
-	record.busy = true
 	sessID := record.sessionID
 	record.mu.Unlock()
 
@@ -1055,11 +1051,6 @@ func (s *ClaudeStrategy) runTurnAttempt(
 	}
 
 	record.mu.Lock()
-	if record.busy {
-		record.mu.Unlock()
-		return false, errors.New("AGENT_BUSY")
-	}
-	record.busy = true
 	recordSessionID := record.sessionID
 	record.mu.Unlock()
 	s.setActiveRecord(record)
@@ -1129,10 +1120,14 @@ func (s *ClaudeStrategy) saveReportedSession(record *claudeConversationRecord, s
 	if state.sessionID == "" || state.sessionID == state.savedSessionID {
 		return
 	}
-	state.savedSessionID = state.sessionID
 	record.mu.Lock()
+	defer record.mu.Unlock()
+	if record.closed {
+		return
+	}
+	state.savedSessionID = state.sessionID
 	record.sessionID = state.sessionID
-	record.mu.Unlock()
+	// Retirement waits for this write before removing the conversation directory.
 	s.writeSessionMarker(record.workspaceDir, state.sessionID)
 }
 
@@ -1168,29 +1163,30 @@ func (s *ClaudeStrategy) getOrCreateRecord(
 	runtimeOpts *provider.RuntimeOptions,
 	callbacks *provider.StreamingCallbacks,
 ) (*claudeConversationRecord, error) {
-	recordKey := s.getRecordKey(workspaceDir)
-
-	recordsMu.Lock()
-	existing := globalRecords[recordKey]
-	if existing != nil {
-		existing.mu.Lock()
-		isClosed := existing.closed
-		isBusy := existing.busy
-		existing.mu.Unlock()
-		if !isClosed {
-			if isBusy {
-				recordsMu.Unlock()
-				return existing, nil
-			}
-			delete(globalRecords, recordKey)
-			recordsMu.Unlock()
-			closeRecordDirect(existing)
-		} else {
-			recordsMu.Unlock()
-		}
-	} else {
-		recordsMu.Unlock()
+	startCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	record := &claudeConversationRecord{
+		recordKey:    s.getRecordKey(workspaceDir),
+		workspaceDir: workspaceDir,
+		busy:         true,
+		questionsCh:  make(chan struct{}),
+		cancelStart:  cancel,
 	}
+	// Reserve before launching the CLI. Logout and erasure can now cancel an
+	// initialization in progress, and a second caller cannot launch a sibling.
+	recordsMu.Lock()
+	if globalRecords[record.recordKey] != nil {
+		recordsMu.Unlock()
+		return nil, errors.New("AGENT_BUSY")
+	}
+	globalRecords[record.recordKey] = record
+	recordsMu.Unlock()
+	ready := false
+	defer func() {
+		if !ready {
+			s.closeRecord(record)
+		}
+	}()
 
 	claudeExecutable, err := ResolveClaude()
 	if err != nil {
@@ -1226,12 +1222,7 @@ func (s *ClaudeStrategy) getOrCreateRecord(
 	providerTokens := provider.BuildProviderArgs(claudeProviderArgsConfig(model))
 	extraArgs := ProviderTokensToExtraArgs(providerTokens)
 
-	record := &claudeConversationRecord{
-		recordKey:    recordKey,
-		workspaceDir: workspaceDir,
-		sessionID:    firstNonEmpty(markerSessionID, fibeSessionID),
-		questionsCh:  make(chan struct{}),
-	}
+	record.sessionID = firstNonEmpty(markerSessionID, fibeSessionID)
 
 	askFn := func(askCtx context.Context, form []types.FormQuestion) ([][]string, error) {
 		record.incQuestions()
@@ -1274,22 +1265,27 @@ func (s *ClaudeStrategy) getOrCreateRecord(
 		},
 	}
 
-	wire, err := startAndInitializeSession(ctx, wireOpts)
+	wire, err := startAndInitializeSession(startCtx, wireOpts)
 	if err != nil && wireOpts.SessionID != "" && sessionIDInUseRe.MatchString(err.Error()) {
 		// Claude keeps an earlier session under the conversation's ID that this conversation no longer continues.
 		s.Log.Warn("Claude already has a session with the conversation ID; starting a session with a new ID")
 		wireOpts.SessionID = ""
 		record.sessionID = ""
-		wire, err = startAndInitializeSession(ctx, wireOpts)
+		wire, err = startAndInitializeSession(startCtx, wireOpts)
 	}
 	if err != nil {
 		return nil, err
 	}
+	record.mu.Lock()
+	if record.closed {
+		record.mu.Unlock()
+		wire.Close()
+		return nil, provider.ErrInterrupted
+	}
 	record.wire = wire
-
-	recordsMu.Lock()
-	globalRecords[recordKey] = record
-	recordsMu.Unlock()
+	record.cancelStart = nil
+	record.mu.Unlock()
+	ready = true
 	return record, nil
 }
 
@@ -1785,6 +1781,16 @@ func readMarkerFile(p string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// RetireConversation fences late SDK messages before a deleted conversation's
+// data directory is removed or reused by its replacement.
+func RetireConversation(id string) {
+	recordsMu.Lock()
+	record := globalRecords[id]
+	delete(globalRecords, id)
+	recordsMu.Unlock()
+	closeRecordDirect(record)
+}
+
 func closeRecordDirect(record *claudeConversationRecord) {
 	if record == nil {
 		return
@@ -1795,6 +1801,9 @@ func closeRecordDirect(record *claudeConversationRecord) {
 		return
 	}
 	record.closed = true
+	if record.cancelStart != nil {
+		record.cancelStart()
+	}
 	wire := record.wire
 	record.mu.Unlock()
 

@@ -209,7 +209,7 @@ func (r *Registry) stopAllOpencodeServers() {
 	wg.Wait()
 }
 
-// StopConversationRuntime stops any warm Pi or OpenCode server for conversationID.
+// StopConversationRuntime stops warm servers and fences Claude on removal.
 func (r *Registry) StopConversationRuntime(conversationID string, removed bool) {
 	r.mu.Lock()
 	piRt := r.piRuntimes[conversationID]
@@ -222,6 +222,9 @@ func (r *Registry) StopConversationRuntime(conversationID string, removed bool) 
 	}
 	r.mu.Unlock()
 
+	if removed {
+		claude.RetireConversation(conversationID)
+	}
 	if piRt != nil {
 		_ = piRt.Stop(true)
 	}
