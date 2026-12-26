@@ -453,13 +453,18 @@ func (s *FibeSyncService) saveUnsent() any {
 // ResendUnsent calls resend for every conversation with changes that Fibe had not received when the Agent stopped.
 // Conversations that Fibe has are not sent again: a copy that a person removed there would come back.
 func (s *FibeSyncService) ResendUnsent(resend func(conversationID string)) {
+	// Leave each ID in the restart snapshot until its callback has had a
+	// chance to queue the live work. Forget may remove later IDs meanwhile.
 	s.mu.Lock()
-	ids := s.unsent
-	s.mu.Unlock()
-	for _, id := range ids {
+	for len(s.unsent) > 0 {
+		id := s.unsent[0]
+		s.mu.Unlock()
 		resend(id)
+		s.mu.Lock()
+		if len(s.unsent) > 0 && s.unsent[0] == id {
+			s.unsent = s.unsent[1:]
+		}
 	}
-	s.mu.Lock()
 	s.unsent = nil
 	s.mu.Unlock()
 }
@@ -837,7 +842,15 @@ func (s *FibeSyncService) Forget(conversationID string) {
 		delete(s.notBefore, key)
 		delete(s.synced, key)
 	}
+	_, persisted := s.savedUnsent[conversationID]
+	s.unsent = slices.DeleteFunc(s.unsent, func(id string) bool { return id == conversationID })
 	s.mu.Unlock()
+
+	// A crash after deletion must not reschedule this ID from the last
+	// restart snapshot. Flush after dropping the mutex used by saveUnsent.
+	if persisted && s.stateWriter != nil {
+		_ = s.stateWriter.Flush(true) // The writer reports any persistence error.
+	}
 
 	timeout := time.NewTimer(forgetTimeout)
 	defer timeout.Stop()

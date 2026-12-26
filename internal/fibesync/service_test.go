@@ -903,3 +903,47 @@ func TestHydrationMergesRecentRemoteRowsAcrossLocalPageBoundaries(t *testing.T) 
 	require.True(t, ok)
 	require.Equal(t, "local", reply.ReplyRequestID)
 }
+
+func TestForgetRemovesRestartRetryWithoutWaitingForShutdown(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "unsent.json")
+	start := func() *FibeSyncService {
+		svc := NewService(StaticConfig{SyncEnabled: true, APIURL: "http://localhost", APIKey: "test", AgentID: "1"}, Options{StateFile: stateFile, Debounce: time.Hour})
+		t.Cleanup(svc.Close)
+		return svc
+	}
+	saved := func() []string {
+		t.Helper()
+		raw, err := os.ReadFile(stateFile)
+		require.NoError(t, err)
+		var ids []string
+		require.NoError(t, json.Unmarshal(raw, &ids))
+		return ids
+	}
+	svc := start()
+	content := func() string { return `[{"id":"m"}]` }
+	svc.SyncMessages(content, "later")
+	svc.SyncActivity(content, "keep")
+	svc.SyncMessages(content, "removed")
+	require.NoError(t, svc.stateWriter.Flush(true))
+	require.Equal(t, []string{"keep", "later", "removed"}, saved())
+
+	// Simulate a process stop immediately after acknowledging deletion.
+	svc.Forget("removed")
+	require.Equal(t, []string{"keep", "later"}, saved())
+	svc.Close()
+
+	restarted := start()
+	var called []string
+	restarted.ResendUnsent(func(id string) {
+		called = append(called, id)
+		if id == "keep" {
+			restarted.Forget("later")
+		}
+	})
+	require.Equal(t, []string{"keep"}, called)
+	require.NotContains(t, saved(), "later")
+	// Re-using the same conversation ID for genuinely new work still works.
+	restarted.SyncMessages(content, "later")
+	require.NoError(t, restarted.stateWriter.Flush(true))
+	require.Equal(t, []string{"later"}, saved())
+}
