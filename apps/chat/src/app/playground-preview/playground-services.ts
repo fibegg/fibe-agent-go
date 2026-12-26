@@ -19,11 +19,11 @@ export function normalizePlaygroundServices(
     const parsed = parseRawService(item);
     if (!parsed) continue;
 
-    const key = `${parsed.name}\n${parsed.url}`;
+    const key = JSON.stringify([parsed.name, parsed.url]);
     if (seen.has(key)) continue;
     seen.add(key);
     services.push({
-      id: serviceId(parsed.name, parsed.url),
+      id: key,
       name: parsed.name,
       url: parsed.url,
       source,
@@ -68,8 +68,4 @@ function inferServiceName(url: string): string {
   } catch {
     return 'service';
   }
-}
-
-function serviceId(name: string, url: string): string {
-  return `${name}:${url}`.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase();
 }

@@ -15,10 +15,12 @@ type ParentPreviewMessage = {
 export function usePlaygroundServices(selectedPlayground?: string | null) {
   const [services, setServices] = useState<PlaygroundPreviewService[]>([]);
   const [loading, setLoading] = useState(true);
+  const latestRequest = useRef(0);
   const parentProvidedRef = useRef(false);
   const playground = selectedPlayground?.trim() ?? '';
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
+    const request = ++latestRequest.current;
     setLoading(true);
     try {
       const path = playground
@@ -27,17 +29,24 @@ export function usePlaygroundServices(selectedPlayground?: string | null) {
       const res = await apiRequest(path, { signal }).catch(() => null);
       if (!res?.ok) return;
       const data = await res.json();
+      if (request !== latestRequest.current || signal?.aborted) return;
       if (parentProvidedRef.current && !playground) return;
       setServices(normalizePlaygroundServices(data?.services ?? data?.urls, 'cli'));
+    } catch {
+      // A malformed or interrupted response cannot replace a known service list.
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, [playground]);
 
   useEffect(() => {
     const ac = new AbortController();
+    setServices(previous => previous[0]?.source === 'cli' ? [] : previous);
     void refresh(ac.signal);
-    return () => ac.abort();
+    return () => {
+      ++latestRequest.current;
+      ac.abort();
+    };
   }, [refresh]);
 
   useEffect(() => {

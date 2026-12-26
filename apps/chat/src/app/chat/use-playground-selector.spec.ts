@@ -63,6 +63,42 @@ describe('usePlaygroundSelector', () => {
     expect(mockApiRequest).toHaveBeenCalledWith('/api/playgrounds/current');
   });
 
+  it.each([new Response(null, {status: 503}), Response.json({}), Response.json({current: 1})])(
+    'keeps the existing link and never auto-links on an inconclusive lookup %#', async failed => {
+      const first = [{name: 'first', type: 'directory', path: 'first'}];
+      mockApiRequest.mockResolvedValueOnce(Response.json({current: 'second'}))
+        .mockResolvedValueOnce(Response.json(first))
+        .mockResolvedValueOnce(failed)
+        .mockResolvedValueOnce(Response.json(first))
+        .mockResolvedValueOnce(Response.json({ok: true}));
+      const { result } = renderHook(usePlaygroundSelector);
+      await act(async () => { await result.current.refreshCurrentLink(); });
+      await act(async () => { await result.current.open(); });
+      expect(result.current.currentLink).toBe('second');
+      expect(result.current.entries).toEqual(first);
+      expect(mockApiRequest).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('cannot auto-link based on a lookup predating a manual selection', async () => {
+    const first = [{name: 'first', type: 'directory', path: 'first'}];
+    let finish!: () => void;
+    mockApiRequest.mockResolvedValueOnce(Response.json(first))
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(Response.json({current: null}));
+      }))
+      .mockResolvedValueOnce(Response.json({ok: true}))
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json({ok: true}));
+    const { result } = renderHook(usePlaygroundSelector);
+    let opening!: Promise<void>;
+    act(() => { opening = result.current.open(); });
+    await act(async () => { await result.current.linkPlayground('selected'); });
+    await act(async () => { finish(); await opening; });
+    expect(result.current.currentLink).toBe('selected');
+    expect(mockApiRequest).toHaveBeenCalledTimes(3);
+  });
+
   it('browseTo navigates to a subdirectory and updates breadcrumbs', async () => {
     const rootEntries = [{ name: 'sub', path: 'sub', type: 'directory' }];
     const subEntries = [{ name: 'file.ts', path: 'sub/file.ts', type: 'file' }];

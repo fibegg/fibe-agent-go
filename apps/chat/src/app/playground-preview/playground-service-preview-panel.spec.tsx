@@ -36,6 +36,19 @@ describe('PlaygroundServicePreviewPanel', () => {
     expect(frame.src).toBe('https://admin.example.test/');
   });
 
+  it('selects one distinct URL and sends diagnostics to the same target despite similar names', async () => {
+    const { normalizePlaygroundServices } = await import('./playground-services');
+    const { fetchPreviewDiagnostics } = await import('./preview-diagnostics');
+    const rows = normalizePlaygroundServices(['web|a-b.demo.test', 'web|a.b.demo.test', 'web|a.b.demo.test']);
+    render(<PlaygroundServicePreviewPanel services={rows} onClose={vi.fn()} />);
+    const buttons = screen.getAllByRole('button', {name: 'web'});
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1]);
+    expect(buttons.map(b => b.getAttribute('aria-pressed'))).toEqual(['false','true']);
+    expect((screen.getByTitle('web preview') as HTMLIFrameElement).src).toBe('https://a.b.demo.test/');
+    expect(fetchPreviewDiagnostics).toHaveBeenLastCalledWith('https://a.b.demo.test', expect.any(AbortSignal));
+  });
+
   it('shows a placeholder when no services are available', () => {
     render(<PlaygroundServicePreviewPanel services={[]} loading={false} onClose={vi.fn()} />);
 

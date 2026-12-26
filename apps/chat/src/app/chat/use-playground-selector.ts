@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { apiRequest } from '../api-url';
 import { API_PATHS } from '@shared/api-paths';
 
@@ -19,8 +19,16 @@ export function usePlaygroundSelector() {
   const [pathHistory, setPathHistory] = useState<string[]>([]);
   const autoMountedRef = useRef(false);
   const manualUnlinkedRef = useRef(false);
+  const linkRequest = useRef(0);
+  const browseRequest = useRef(0);
+
+  useEffect(() => () => {
+    ++linkRequest.current;
+    ++browseRequest.current;
+  }, []);
 
   const fetchEntries = useCallback(async (path: string) => {
+    const request = ++browseRequest.current;
     setLoading(true);
     setError(null);
     try {
@@ -30,27 +38,33 @@ export function usePlaygroundSelector() {
       const res = await apiRequest(url);
       if (!res.ok) throw new Error(res.status === 404 ? 'Path not found' : 'Failed to browse');
       const data = (await res.json()) as BrowseEntry[];
+      if (request !== browseRequest.current) return;
       setEntries(Array.isArray(data) ? data : []);
       setBrowsePath(path);
     } catch (e) {
+      if (request !== browseRequest.current) return;
       setEntries([]);
       setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
-      setLoading(false);
+      if (request === browseRequest.current) setLoading(false);
     }
   }, []);
 
   const fetchCurrentLink = useCallback(async () => {
+    const request = ++linkRequest.current;
     try {
       const res = await apiRequest(API_PATHS.PLAYGROUNDS_CURRENT);
-      if (res.ok) {
-        const data = (await res.json()) as { current: string | null };
-        setCurrentLink(data.current);
-        if (data.current) manualUnlinkedRef.current = false;
-        return data.current;
-      }
-    } catch { /* ignore */ }
-    return null;
+      if (!res.ok) return;
+      const data = (await res.json()) as { current?: unknown };
+      if (request !== linkRequest.current) return;
+      const link = data?.current;
+      // Only a confirmed null permits auto-mounting. Keep the last known
+      // selection on failed, malformed, or superseded lookups.
+      if (link !== null && (typeof link !== 'string' || !link.trim())) return;
+      setCurrentLink(link);
+      if (link) manualUnlinkedRef.current = false;
+      return link;
+    } catch { return; }
   }, []);
 
   const browseTo = useCallback((path: string) => {
@@ -73,6 +87,7 @@ export function usePlaygroundSelector() {
   }, [fetchEntries]);
 
   const linkPlayground = useCallback(async (path: string): Promise<boolean> => {
+    ++linkRequest.current;
     setLinking(true);
     try {
       const res = await apiRequest(API_PATHS.PLAYGROUNDS_LINK, {
@@ -97,6 +112,7 @@ export function usePlaygroundSelector() {
 
   const smartMount = useCallback(async (): Promise<boolean> => {
     if (linking) return false;
+    const request = ++linkRequest.current;
     setLinking(true);
     setError(null);
     try {
@@ -114,6 +130,7 @@ export function usePlaygroundSelector() {
         targetPath = firstDir.path;
       }
 
+      if (request !== linkRequest.current) return false;
       const linkRes = await apiRequest(API_PATHS.PLAYGROUNDS_LINK, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -137,6 +154,7 @@ export function usePlaygroundSelector() {
   }, [linking, browsePath, fetchEntries]);
 
   const unlinkPlayground = useCallback(async (): Promise<boolean> => {
+    ++linkRequest.current;
     setUnlinking(true);
     setError(null);
     try {
@@ -164,7 +182,7 @@ export function usePlaygroundSelector() {
   const open = useCallback(async () => {
     void fetchEntries('');
     const link = await fetchCurrentLink();
-    if (!link && !manualUnlinkedRef.current && !autoMountedRef.current) {
+    if (link === null && !manualUnlinkedRef.current && !autoMountedRef.current) {
       autoMountedRef.current = true;
       void smartMount();
     }

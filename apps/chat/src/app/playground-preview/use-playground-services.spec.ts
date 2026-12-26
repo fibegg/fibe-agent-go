@@ -41,6 +41,25 @@ describe('usePlaygroundServices', () => {
     ]);
   });
 
+  it('cannot restore a previous Playground after a late manual refresh', async () => {
+    let finish!: () => void;
+    const services = (host: string) => Response.json({ urls: ['web|' + host] });
+    mockApiRequest.mockResolvedValueOnce(services('first.example.test'))
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(services('first.example.test'));
+      }))
+      .mockResolvedValueOnce(services('second.example.test'));
+    const { result, rerender } = renderHook(usePlaygroundServices, { initialProps: 'first' });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.refresh(); });
+    rerender('second');
+    await waitFor(() => expect(result.current.services[0]?.url).toBe('https://second.example.test'));
+    await act(async () => { finish(); await pending; });
+    expect(result.current.services[0]?.url).toBe('https://second.example.test');
+    expect(result.current.loading).toBe(false);
+  });
+
   it('refreshes when the selected playground changes', async () => {
     mockApiRequest
       .mockResolvedValueOnce({
