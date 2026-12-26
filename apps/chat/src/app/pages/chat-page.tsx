@@ -1419,6 +1419,7 @@ export function ChatPage() {
                     closeMobileSidebar();
                   }}
                   selectedPath={viewingFile?.path ?? null}
+                  selectedSource={viewingFile?.source}
                   dirtyPaths={pageDirtyPaths}
                   onPlaygroundUploaded={refetchPlaygrounds}
                   onAgentUploaded={refetchAgentFiles}
@@ -1507,6 +1508,7 @@ export function ChatPage() {
             }}
             onResizeStart={leftResize.startResize}
             selectedPath={viewingFile?.path ?? null}
+            selectedSource={viewingFile?.source}
             dirtyPaths={pageDirtyPaths}
             onPlaygroundUploaded={refetchPlaygrounds}
             onAgentUploaded={refetchAgentFiles}

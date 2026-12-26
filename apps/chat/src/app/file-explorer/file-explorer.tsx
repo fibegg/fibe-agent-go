@@ -68,6 +68,7 @@ export function FileExplorer({
   onToggleCollapse,
   onFileSelect,
   selectedPath: selectedPathProp,
+  selectedSource: selectedSourceProp,
   refreshTrigger,
   tree: treeProp,
   agentTree: agentTreeProp,
@@ -95,6 +96,7 @@ export function FileExplorer({
   onToggleCollapse?: () => void;
   onFileSelect?: (entry: PlaygroundEntry) => void;
   selectedPath?: string | null;
+  selectedSource?: FileTab;
   refreshTrigger?: number;
   tree?: PlaygroundEntry[] | null;
   agentTree?: PlaygroundEntry[] | null;
@@ -129,14 +131,15 @@ export function FileExplorer({
   const [quickSelectedIndex, setQuickSelectedIndex] = useState(0);
   const [selectedFileLocal, setSelectedFileLocal] =
     useState<PlaygroundEntry | null>(null);
-  const [animatingPaths, setAnimatingPaths] = useState<
-    Map<string, FileAnimationType>
-  >(new Map());
-  const [animatingPrev, setAnimatingPrev] = useState<PlaygroundEntry[] | null>(
+  const [animation, setAnimation] = useState<{
+    tab: FileTab;
+    previous: PlaygroundEntry[];
+    paths: Map<string, FileAnimationType>;
+  } | null>(null);
+  const [dirtyPaths, setDirtyPaths] = useState<Set<string>>(new Set());
+  const prevTreeRef = useRef<{ tab: FileTab; tree: PlaygroundEntry[] } | null>(
     null,
   );
-  const [dirtyPaths, setDirtyPaths] = useState<Set<string>>(new Set());
-  const prevTreeRef = useRef<PlaygroundEntry[]>([]);
 
   const controlled = isControlledTree(treeProp);
   const controlledAgent = isControlledTree(agentTreeProp);
@@ -217,11 +220,19 @@ export function FileExplorer({
       : raw;
   }, [agentFileContentApiPath]);
 
+  // Global search can open a file from the workspace outside the active tab.
+  const selectedSource =
+    selectedSourceProp ??
+    (selectedPathProp === undefined ? selectedFileLocal?.source : undefined) ??
+    effectiveTab;
   const selectedFile =
     selectedPathProp !== undefined
-      ? tree.length > 0
-        ? findEntryByPath(tree, selectedPathProp ?? '')
-        : null
+      ? findEntryByPath(
+          selectedSource === 'agent'
+            ? agentTreeWithMeta
+            : playgroundTreeWithMeta,
+          selectedPathProp ?? '',
+        )
       : selectedFileLocal;
 
   const [playgroundUrls, setPlaygroundUrls] = useState<string[]>([]);
@@ -322,12 +333,15 @@ export function FileExplorer({
 
   useEffect(() => {
     const prev = prevTreeRef.current;
-    prevTreeRef.current = activeTree;
-    if (prev.length === 0 || activeTree.length === 0) return;
-    const diff = diffTrees(prev, activeTree);
+    prevTreeRef.current = { tab: effectiveTab, tree: activeTree };
+    if (prev?.tab !== effectiveTab || !activeTree.length) {
+      setAnimation(null);
+      return;
+    }
+    if (!prev.tree.length) return;
+    const diff = diffTrees(prev.tree, activeTree);
     if (diff.size === 0) return;
-    setAnimatingPaths(diff);
-    setAnimatingPrev(prev);
+    setAnimation({ tab: effectiveTab, previous: prev.tree, paths: diff });
 
     setExpanded((currentExpanded) => {
       let changed = false;
@@ -347,13 +361,14 @@ export function FileExplorer({
       }
       return changed ? nextExpanded : currentExpanded;
     });
+  }, [activeTree, effectiveTab]);
 
-    const timer = setTimeout(() => {
-      setAnimatingPaths(new Map());
-      setAnimatingPrev(null);
-    }, 600);
+  // Equal refreshes replace the tree array without changing the animation deadline.
+  useEffect(() => {
+    if (!animation) return;
+    const timer = setTimeout(() => setAnimation(null), 600);
     return () => clearTimeout(timer);
-  }, [activeTree]);
+  }, [animation]);
 
   useEffect(() => {
     if (!isGlobalSearch) return;
@@ -410,12 +425,13 @@ export function FileExplorer({
       ? new Set([...dirtyPaths, ...dirtyPathsProp])
       : dirtyPaths;
 
+  const visibleAnimation =
+    !isGlobalSearch && animation?.tab === effectiveTab ? animation : null;
   const displayTree = useMemo(() => {
-    if (animatingPaths.size > 0 && animatingPrev) {
-      return mergeAnimatingRemoved(animatingPrev, tree, animatingPaths);
-    }
-    return tree;
-  }, [tree, animatingPaths, animatingPrev]);
+    if (!visibleAnimation) return tree;
+    const { previous, paths } = visibleAnimation;
+    return mergeAnimatingRemoved(previous, tree, paths);
+  }, [tree, visibleAnimation]);
 
   const filteredTree = useMemo(
     () => filterTreeByQuery(displayTree, searchQuery),
@@ -763,13 +779,16 @@ export function FileExplorer({
                         depth={depth}
                         isExpanded={expanded.has(entry.path)}
                         isSelected={
-                          selectedPathProp !== undefined
+                          entry.source === selectedSource &&
+                          (selectedPathProp !== undefined
                             ? selectedPathProp === entry.path
-                            : openFileEntry?.path === entry.path &&
-                              openFileEntry.source === entry.source
+                            : openFileEntry?.path === entry.path)
                         }
-                        isDirty={effectiveDirtyPaths?.has(entry.path) ?? false}
-                        animType={animatingPaths.get(entry.path)}
+                        isDirty={
+                          entry.source === selectedSource &&
+                          effectiveDirtyPaths.has(entry.path)
+                        }
+                        animType={visibleAnimation?.paths.get(entry.path)}
                         onToggle={handleToggle}
                         onFileClick={handleFileClick}
                       />

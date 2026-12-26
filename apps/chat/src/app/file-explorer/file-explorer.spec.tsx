@@ -257,6 +257,160 @@ describe('FileExplorer', () => {
     );
   });
 
+  describe('workspace changes while a removal is animating', () => {
+    const file = (name: string): PlaygroundEntry => ({
+      name,
+      path: name,
+      type: 'file',
+      mtime: 10,
+    });
+    const readme = file('readme.txt');
+    const old = file('old.txt');
+    const added = file('new.txt');
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('expires the removed Agent row on its original deadline across equal refreshes', async () => {
+      const view = (agentTree: PlaygroundEntry[]) => (
+        <FileExplorer tree={[readme]} activeTab="agent" agentTree={agentTree} />
+      );
+      const { rerender } = render(view([readme, old]));
+      rerender(view([readme]));
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      rerender(view([{ ...readme }]));
+      act(() => {
+        vi.advanceTimersByTime(299);
+      });
+      expect(screen.getByText('old.txt')).toBeTruthy();
+      rerender(view([{ ...readme }]));
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      await act(() => Promise.resolve());
+      expect(screen.queryByText('old.txt')).toBeNull();
+      expect(screen.getByText('readme.txt')).toBeTruthy();
+    });
+
+    it('switches tabs without displaying or selecting files from the departing workspace', async () => {
+      const onFileSelect = vi.fn();
+      const view = (activeTab: 'playground' | 'agent') => (
+        <FileExplorer
+          tree={[readme, old]}
+          agentTree={[readme, added]}
+          activeTab={activeTab}
+          onFileSelect={onFileSelect}
+        />
+      );
+      const { rerender } = render(view('playground'));
+      expect(screen.getByText('old.txt')).toBeTruthy();
+      rerender(view('agent'));
+      await act(() => Promise.resolve());
+      expect(screen.queryByText('old.txt')).toBeNull();
+      rerender(view('agent'));
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(screen.queryByText('old.txt')).toBeNull();
+      fireEvent.click(screen.getByText('readme.txt'));
+      expect(onFileSelect).toHaveBeenLastCalledWith({
+        ...readme,
+        source: 'agent',
+      });
+      rerender(view('playground'));
+      await act(() => Promise.resolve());
+      expect(screen.queryByText('new.txt')).toBeNull();
+      fireEvent.click(screen.getByText('readme.txt'));
+      expect(onFileSelect).toHaveBeenLastCalledWith({
+        ...readme,
+        source: 'playground',
+      });
+    });
+
+    it('never merges a pending removal into global search or another tab', async () => {
+      const view = (
+        tree: PlaygroundEntry[],
+        activeTab: 'playground' | 'agent',
+      ) => (
+        <FileExplorer tree={tree} agentTree={[added]} activeTab={activeTab} />
+      );
+      const { rerender } = render(view([readme, old], 'playground'));
+      rerender(view([readme], 'playground'));
+      await act(() => Promise.resolve());
+      expect(screen.getByText('old.txt')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Search files' }));
+      const query = screen.getByPlaceholderText('Search all files...');
+      fireEvent.change(query, { target: { value: 'txt' } });
+      expect(screen.queryByText('old.txt')).toBeNull();
+      expect(screen.getByText('new.txt')).toBeTruthy();
+      fireEvent.change(query, { target: { value: '' } });
+      expect(screen.getByText('old.txt')).toBeTruthy();
+      rerender(view([readme], 'agent'));
+      expect(screen.queryByText('old.txt')).toBeNull();
+      expect(screen.queryByText('readme.txt')).toBeNull();
+      rerender(view([readme], 'playground'));
+      await act(() => Promise.resolve());
+      expect(screen.queryByText('old.txt')).toBeNull();
+    });
+  });
+
+  it('marks a shared search path only in the selected workspace, even off the active tab', async () => {
+    const readme: PlaygroundEntry = {
+      name: 'readme.txt',
+      path: 'readme.txt',
+      type: 'file',
+    };
+    const onFileSelect = vi.fn();
+    const view = (selectedSource?: 'agent' | 'playground') => (
+      <FileExplorer
+        tree={[readme]}
+        agentTree={[readme]}
+        activeTab="playground"
+        selectedPath={readme.path}
+        selectedSource={selectedSource}
+        dirtyPaths={new Set([readme.path])}
+        onFileSelect={onFileSelect}
+      />
+    );
+    const { rerender } = render(view());
+    fireEvent.click(screen.getByRole('button', { name: 'Search files' }));
+    fireEvent.change(screen.getByPlaceholderText('Search all files...'), {
+      target: { value: 'readme' },
+    });
+    await act(() => Promise.resolve());
+    const rows = () => screen.getAllByRole('button', { name: 'readme.txt' });
+    const checkMarker = (index: number) => {
+      const hits = rows();
+      expect(hits).toHaveLength(2);
+      expect(hits[index].className).toContain('bg-primary/10');
+      expect(hits[1 - index].className).not.toContain('bg-primary/10');
+      expect(screen.getByTitle('Unsaved changes').closest('button')).toBe(
+        hits[index],
+      );
+    };
+    checkMarker(0);
+    fireEvent.click(rows()[1]);
+    expect(onFileSelect).toHaveBeenLastCalledWith({
+      ...readme,
+      source: 'agent',
+    });
+    rerender(view('agent'));
+    await act(() => Promise.resolve());
+    checkMarker(1);
+    fireEvent.click(rows()[0]);
+    expect(onFileSelect).toHaveBeenLastCalledWith({
+      ...readme,
+      source: 'playground',
+    });
+  });
+
   it('searches across playground and agent files and preserves the selected source', async () => {
     const onFileSelect = vi.fn();
     const tree: PlaygroundEntry[] = [

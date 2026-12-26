@@ -35,6 +35,7 @@ interface ChatLeftPanelProps {
   onFileSelect: (entry: PlaygroundEntry) => void;
   onResizeStart: (e: PanelResizeStartEvent) => void;
   selectedPath: string | null;
+  selectedSource?: FileTab;
   dirtyPaths: Set<string>;
   onPlaygroundUploaded?: () => void;
   onAgentUploaded?: () => void;
@@ -76,6 +77,7 @@ export const ChatLeftPanel = memo(function ChatLeftPanel({
   onFileSelect,
   onResizeStart,
   selectedPath,
+  selectedSource,
   dirtyPaths,
   onPlaygroundUploaded,
   onAgentUploaded,
@@ -135,6 +137,7 @@ export const ChatLeftPanel = memo(function ChatLeftPanel({
               onSettingsClick={onSettingsClick}
               onFileSelect={onFileSelect}
               selectedPath={selectedPath}
+              selectedSource={selectedSource}
               dirtyPaths={dirtyPaths}
               onPlaygroundUploaded={onPlaygroundUploaded}
               onAgentUploaded={onAgentUploaded}
