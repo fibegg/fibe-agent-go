@@ -27,6 +27,19 @@ describe('PlaygroundServicePreviewPanel', () => {
     expect(frame.src).toBe('https://admin.example.test/');
   });
 
+  it.each([
+    [window.location.origin + '/preview', false],
+    ['/preview', false],
+    ['https://app.example.test/preview', true],
+  ] as const)('limits origin access on preview %s', (url, allowed) => {
+    const target = { ...services[0], url };
+    render(<PlaygroundServicePreviewPanel services={[target]} initialServiceId="app" onClose={vi.fn()} />);
+    const frame = screen.getByTitle('app preview');
+    const permissions = frame.getAttribute('sandbox')?.split(' ') ?? [];
+    expect(permissions).toContain('allow-scripts');
+    expect(permissions.includes('allow-same-origin')).toBe(allowed);
+  });
+
   it('switches between preview services', () => {
     render(<PlaygroundServicePreviewPanel services={services} initialServiceId="app" onClose={vi.fn()} />);
 

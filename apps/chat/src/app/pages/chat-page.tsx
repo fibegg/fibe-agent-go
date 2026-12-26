@@ -1,4 +1,4 @@
-import { isParentMessage } from '../parent-message';
+import { isParentMessage, parentMessageTarget } from '../parent-message';
 import {
   ChevronDown,
   GitCompareArrows,
@@ -506,7 +506,7 @@ export function ChatPage() {
           conversationId: activeConversationId,
           title: conversation?.title ?? activeConversationId,
         },
-        '*',
+        parentMessageTarget(),
       );
     } catch {
       // Parent may be unavailable outside the Rails iframe.
@@ -1036,7 +1036,7 @@ export function ChatPage() {
             type: 'agent_status_update',
             isWorking: state === CHAT_STATES.AWAITING_RESPONSE,
           },
-          '*',
+          parentMessageTarget(),
         );
       } catch {
         // ignore across cross-origin if parent is unavailable
@@ -1206,7 +1206,7 @@ export function ChatPage() {
       });
 
       try {
-        window.parent.postMessage({ type: 'player_message_sent' }, '*');
+        window.parent.postMessage({ type: 'player_message_sent' }, parentMessageTarget());
       } catch {
         // ignore across cross-origin if parent is unavailable
       }

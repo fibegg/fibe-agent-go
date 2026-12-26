@@ -50,6 +50,17 @@ describe('IframeReadySignal', () => {
     expect(parentWindow.postMessage).toHaveBeenCalledWith({ type: 'iframe_ready' }, '*');
   });
 
+  it('uses the parent origin when the embedding URL is available', () => {
+    const ref = vi.spyOn(document, 'referrer', 'get').mockReturnValue('https://bridge.example/work');
+    try {
+      render(<IframeReadySignal />);
+      act(() => { animationFrameCallback?.(performance.now()); });
+      expect(parentWindow.postMessage).toHaveBeenCalledWith({ type: 'iframe_ready' }, 'https://bridge.example');
+    } finally {
+      ref.mockRestore();
+    }
+  });
+
   it('does not post more than once across remounts', () => {
     const first = render(<IframeReadySignal />);
 

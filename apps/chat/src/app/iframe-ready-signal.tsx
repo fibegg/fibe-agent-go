@@ -1,3 +1,4 @@
+import { parentMessageTarget } from './parent-message';
 import { useEffect } from 'react';
 
 let iframeReadyPosted = false;
@@ -14,7 +15,7 @@ export function IframeReadySignal() {
       if (iframeReadyPosted) return;
 
       iframeReadyPosted = true;
-      window.parent.postMessage({ type: 'iframe_ready' }, '*');
+      window.parent.postMessage({ type: 'iframe_ready' }, parentMessageTarget('discovery'));
     });
 
     return () => window.cancelAnimationFrame(frame);

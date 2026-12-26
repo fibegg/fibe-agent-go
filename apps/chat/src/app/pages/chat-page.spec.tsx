@@ -665,6 +665,27 @@ describe('ChatPage', () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    ['https://bridge.example/work', 'https://bridge.example'],
+    ['', window.location.origin],
+    ['about:blank', window.location.origin],
+  ])('limits conversation and status updates to the embedding origin for %s', (referrer, origin) => {
+    const postMessage = vi.fn();
+    vi.stubGlobal('parent', { postMessage });
+    const ref = vi.spyOn(document, 'referrer', 'get').mockReturnValue(referrer);
+    try {
+      render(<ChatPage />, { wrapper });
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'fibe_conversation_changed' }), origin,
+      );
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'agent_status_update' }), origin,
+      );
+    } finally {
+      ref.mockRestore();
+    }
+  });
+
   it('focuses a posted message id in the active conversation', async () => {
     vi.mocked(useConversations).mockReturnValue({
       conversations: [

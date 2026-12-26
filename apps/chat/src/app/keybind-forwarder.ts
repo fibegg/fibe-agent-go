@@ -1,3 +1,4 @@
+import { parentMessageTarget } from './parent-message';
 /**
  * Forwards iframe Ctrl/Meta shortcuts to the parent without consuming them,
  * while keeping essential browser and editing shortcuts local.
@@ -54,7 +55,7 @@ function onKeydown(e: KeyboardEvent): void {
         altKey: e.altKey,
         metaKey: e.metaKey,
       },
-      '*',
+      parentMessageTarget(),
     );
   } catch {
     // A restrictive parent frame may reject cross-frame messages.

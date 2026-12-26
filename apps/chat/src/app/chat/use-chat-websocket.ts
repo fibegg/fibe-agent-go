@@ -1,3 +1,4 @@
+import { parentMessageTarget } from '../parent-message';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ProviderUsageSnapshot } from '@shared/types';
@@ -507,9 +508,7 @@ export function useChatWebSocket(
         finishProviderUsageRefresh();
         if (window.parent === window) return;
         try {
-          const targetOrigin = window.location.ancestorOrigins?.[0] ??
-            new URL(document.referrer || window.location.href).origin;
-          window.parent.postMessage({ type: 'fibe_provider_usage_updated', providerUsage }, targetOrigin);
+          window.parent.postMessage({ type: 'fibe_provider_usage_updated', providerUsage }, parentMessageTarget());
         } catch { /* The embedding parent may have navigated. */ }
       },
       sessions_updated: (d) => {

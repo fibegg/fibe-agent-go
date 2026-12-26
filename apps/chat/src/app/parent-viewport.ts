@@ -1,4 +1,4 @@
-import { isParentMessage } from './parent-message';
+import { isParentMessage, parentMessageTarget } from './parent-message';
 
 export interface ParentViewportMessage {
   type: 'viewport';
@@ -143,7 +143,7 @@ export function initParentViewport(): void {
   // Focus events never bubble across frame boundaries. Ask the parent to sample
   // its visual viewport throughout keyboard opening/closing, including iOS PWA.
   const requestViewport = () =>
-    window.parent.postMessage({ type: 'viewport_request' }, '*');
+    window.parent.postMessage({ type: 'viewport_request' }, parentMessageTarget('discovery'));
   document.addEventListener('focusin', requestViewport, true);
   document.addEventListener('focusout', requestViewport, true);
   window.addEventListener('pageshow', requestViewport);

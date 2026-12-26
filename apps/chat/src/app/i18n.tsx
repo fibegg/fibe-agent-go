@@ -1,4 +1,4 @@
-import { isParentMessage } from './parent-message';
+import { isParentMessage, parentMessageTarget } from './parent-message';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { LOCALES, LOCALE_OPTIONS, TRANSLATIONS, type Locale, type TranslationKey } from './i18n/locales';
 
@@ -98,7 +98,7 @@ export function requestFrameLocale(): void {
   if (typeof window.parent.postMessage !== 'function') return;
 
   try {
-    window.parent.postMessage({ type: LOCALE_REQUEST_TYPE }, '*');
+    window.parent.postMessage({ type: LOCALE_REQUEST_TYPE }, parentMessageTarget('discovery'));
   } catch {
     // A parent frame may reject postMessage in unusual embed contexts.
   }
@@ -139,11 +139,11 @@ function handleFrameLocaleMessage(event: MessageEvent): void {
 function acknowledgeFrameLocaleMessage(locale: Locale, requestId: string | undefined, origin: string): void {
   if (typeof window === 'undefined' || window === window.parent) return;
   if (typeof window.parent.postMessage !== 'function') return;
-  const targetOrigin = origin && origin !== 'null' ? origin : '*';
+  const targetOrigin = origin && origin !== 'null' ? origin : parentMessageTarget();
   try {
     window.parent.postMessage({ type: 'locale_applied', locale, requestId }, targetOrigin);
   } catch {
-    window.parent.postMessage({ type: 'locale_applied', locale, requestId }, '*');
+    // Never broaden the destination after a failed acknowledgement.
   }
 }
 

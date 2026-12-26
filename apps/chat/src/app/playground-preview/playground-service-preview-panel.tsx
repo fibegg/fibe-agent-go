@@ -15,6 +15,19 @@ import {
   type PreviewDiagnosticsResult,
 } from './preview-diagnostics';
 
+function previewSandbox(url: string): string {
+  const base = 'allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-scripts allow-downloads';
+  try {
+    const target = new URL(url, window.location.href);
+    if ((target.protocol === 'http:' || target.protocol === 'https:') && target.origin !== window.location.origin) {
+      return base + ' allow-same-origin';
+    }
+  } catch {
+    // Invalid or opaque targets get no access to the Agent origin.
+  }
+  return base;
+}
+
 export function PlaygroundServicePreviewPanel({
   services,
   initialServiceId,
@@ -216,7 +229,7 @@ export function PlaygroundServicePreviewPanel({
               src={selected.url}
               title={t('preview.frameTitle', { service: selected.name })}
               className="h-full w-full border-0 bg-white"
-              sandbox="allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts allow-downloads"
+              sandbox={previewSandbox(selected.url)}
             />
           </>
         ) : (
