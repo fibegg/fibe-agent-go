@@ -433,6 +433,10 @@ func ClaudeAuthUsage(payload any, cached *types.ProviderUsageSnapshot) types.Pro
 			cloned.PlanLabel = planLabel
 		}
 		cloned.ObservedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+		if hasLoggedIn && loggedInVal && cloned.Status == "auth_required" {
+			cloned.Status = "healthy"
+			return provider.NormalizeUsage(cloned)
+		}
 		return cloned
 	}
 

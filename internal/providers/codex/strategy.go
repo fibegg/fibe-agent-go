@@ -930,6 +930,7 @@ func (s *OpenaiCodexStrategy) emitProviderUsage(
 	turnTokens *types.SessionUsageMetrics,
 	previousTotals *types.SessionUsageMetrics,
 	turnTotals *types.SessionUsageMetrics,
+	turnErr error,
 ) {
 	raw := s.isRawAPIKey()
 	var rollout *CodexRollout
@@ -969,7 +970,18 @@ func (s *OpenaiCodexStrategy) emitProviderUsage(
 
 	if tokens != nil || (rollout != nil && rollout.Limits != nil) {
 		snapshot.SessionUsage = tokens
-		snapshot.Status = "healthy"
+		// Deferred token accounting is not evidence that a failed turn
+		// authenticated. Preserve usage while reporting the actual outcome.
+		var authErr *types.ProviderAuthError
+		switch {
+		case errors.As(turnErr, &authErr):
+			snapshot.Status = "auth_required"
+		case turnErr != nil:
+			snapshot.Status = "unknown"
+		default:
+			snapshot.Status = "healthy"
+			snapshot = provider.NormalizeUsage(snapshot)
+		}
 		cb(snapshot)
 	}
 }
@@ -1570,7 +1582,7 @@ func (s *OpenaiCodexStrategy) executePromptStreamingExec(
 	onChunk func(chunk string),
 	callbacks *provider.StreamingCallbacks,
 	systemPrompt string,
-) error {
+) (turnErr error) {
 	if s.WasStreamInterrupted() {
 		return provider.ErrInterrupted
 	}
@@ -1703,7 +1715,9 @@ func (s *OpenaiCodexStrategy) executePromptStreamingExec(
 		if tid == "" {
 			tid = existingSessionID
 		}
-		s.emitProviderUsage(callbacks.OnProviderUsage, tid, usageStartedAt, providerTokens, nil, nil)
+		defer func() {
+			s.emitProviderUsage(callbacks.OnProviderUsage, tid, usageStartedAt, providerTokens, nil, nil, turnErr)
+		}()
 	}
 	if s.WasStreamInterrupted() {
 		return provider.ErrInterrupted
@@ -1760,7 +1774,7 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 	callbacks *provider.StreamingCallbacks,
 	systemPrompt string,
 	runtimeOpts *provider.RuntimeOptions,
-) error {
+) (turnErr error) {
 	if s.WasStreamInterrupted() {
 		return provider.ErrInterrupted
 	}
@@ -1818,7 +1832,7 @@ func (s *OpenaiCodexStrategy) executePromptStreamingAppServer(
 			if existingSessionID == "" {
 				prevBase = provider.BuildSessionUsage(0, 0, nil, nil)
 			}
-			s.emitProviderUsage(callbacks.OnProviderUsage, capturedThreadID, usageStartedAt, lastTok, prevBase, totalTok)
+			s.emitProviderUsage(callbacks.OnProviderUsage, capturedThreadID, usageStartedAt, lastTok, prevBase, totalTok, turnErr)
 		}
 		appServer.Close()
 	}()

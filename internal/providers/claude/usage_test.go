@@ -210,6 +210,19 @@ func TestFetchClaudeOAuthUsage(t *testing.T) {
 	require.Nil(t, FetchClaudeOAuthUsage(context.Background(), "tok", &OAuthUsageOptions{Endpoint: srvRedir.URL}))
 }
 
+func TestClaudeAuthUsageRechecksCachedRestrictionsAfterLogin(t *testing.T) {
+	for used, want := range map[float64]string{0.25: "healthy", 0.9: "warning", 1: "exhausted"} {
+		cached := ClaudeRateLimits(map[string]any{"rateLimitType": "five_hour", "utilization": used, "resetsAt": 2_000_000_000})
+		cached.Status = "auth_required"
+		require.Equal(t, "auth_required", ClaudeAuthUsage(map[string]any{}, cached).Status)
+		require.Equal(t, "auth_required", ClaudeAuthUsage(map[string]any{"loggedIn": false}, cached).Status)
+		got := ClaudeAuthUsage(map[string]any{"loggedIn": true}, cached)
+		require.Equal(t, want, got.Status)
+		require.Equal(t, cached.Windows, got.Windows)
+		require.Equal(t, "auth_required", cached.Status)
+	}
+}
+
 func TestClaudeAuthUsage(t *testing.T) {
 	apiSnap := ClaudeAuthUsage(map[string]any{"authMethod": "api_key", "loggedIn": true}, nil)
 	require.Equal(t, "api_key", apiSnap.AuthMode)

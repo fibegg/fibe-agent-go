@@ -399,3 +399,23 @@ func TestPassiveMetricsPreserveBalanceAndAuthThroughCredentialReset(t *testing.T
 	require.NotNil(t, svc.GetSnapshot())
 	require.Equal(t, int64(1), svc.GetSnapshot().SessionUsage.InputTokens)
 }
+
+func TestInconclusiveRefreshCannotClearAuthenticationFailure(t *testing.T) {
+	strat := &stubUsageStrategy{}
+	svc := NewService(Options{DataDir: t.TempDir(), ResolveStrategy: func() StrategyProvider { return strat }})
+	defer svc.Close()
+	snap := provider.NewUsageSnapshot("gemini", "oauth")
+	snap.Status = "auth_required"
+	svc.RecordPassiveUpdate(snap)
+	strat.setRefresh(func(context.Context, *types.ProviderUsageSnapshot, *provider.UsageRefreshContext) (*types.ProviderUsageSnapshot, error) {
+		unknown := provider.NewUsageSnapshot("gemini", "oauth")
+		return &unknown, nil
+	})
+	require.Equal(t, "auth_required", svc.Refresh(context.Background(), true).Status)
+	strat.setRefresh(func(context.Context, *types.ProviderUsageSnapshot, *provider.UsageRefreshContext) (*types.ProviderUsageSnapshot, error) {
+		healthy := provider.NewUsageSnapshot("gemini", "oauth")
+		healthy.Status = "healthy"
+		return &healthy, nil
+	})
+	require.Equal(t, "healthy", svc.Refresh(context.Background(), true).Status)
+}

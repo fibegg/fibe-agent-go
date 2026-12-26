@@ -567,6 +567,7 @@ func TestGeminiQuotaRefresh(t *testing.T) {
 	require.Equal(t, "status_only", snap.Kind)
 	require.Empty(t, snap.Windows)
 	require.Empty(t, gotAuth)
+	require.Equal(t, "auth_required", snap.Status)
 
 	// Valid token -> picks most constraining daily bucket (90% used)
 	futureMs := time.Now().Add(time.Minute).UnixMilli()
@@ -586,6 +587,12 @@ func TestGeminiQuotaRefresh(t *testing.T) {
 	require.Equal(t, 90.0, snap.Windows[0].UsedPercent)
 	require.NotNil(t, snap.Windows[0].ResetsAt)
 	require.Equal(t, "2033-05-18T03:33:20.000Z", *snap.Windows[0].ResetsAt)
+
+	statusCode = http.StatusUnauthorized
+	snap, err = s.RefreshProviderUsage(context.Background(), nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "auth_required", snap.Status)
+	require.Empty(t, snap.Windows)
 
 	// 403 degrades gracefully
 	statusCode = http.StatusForbidden

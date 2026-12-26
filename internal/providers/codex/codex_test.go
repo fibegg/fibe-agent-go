@@ -159,12 +159,14 @@ func runFakeCodexAppServer() {
 	}
 
 	completeTurn := func(activeThreadID string) {
-		notify("account/rateLimits/updated", map[string]any{
-			"rateLimits": map[string]any{
-				"primary":   map[string]any{"windowDurationMins": 10080, "usedPercent": 81},
-				"secondary": nil,
-			},
-		})
+		if mode != "failed-with-usage" {
+			notify("account/rateLimits/updated", map[string]any{
+				"rateLimits": map[string]any{
+					"primary":   map[string]any{"windowDurationMins": 10080, "usedPercent": 81},
+					"secondary": nil,
+				},
+			})
+		}
 		notify("thread/tokenUsage/updated", map[string]any{
 			"threadId": activeThreadID,
 			"turnId":   turnID,
@@ -178,6 +180,9 @@ func runFakeCodexAppServer() {
 			"error": nil,
 		}
 		switch mode {
+		case "failed-with-usage":
+			turnObj["status"] = "failed"
+			turnObj["error"] = map[string]any{"message": "HTTP 401 unauthorized"}
 		case "unknown-terminal":
 			turnObj["status"] = "mystery"
 		case "missing-terminal":
@@ -935,6 +940,23 @@ func TestCodexAppServerListModels(t *testing.T) {
 	t.Setenv("CODEX_FAKE_MODE", "model-loop")
 	_, err = s.ListModels(context.Background())
 	require.ErrorContains(t, err, "repeated a cursor")
+}
+
+func TestFailedCodexTurnReportsUsageWithoutClaimingHealthyCredentials(t *testing.T) {
+	home := setupCodexTestEnv(t)
+	t.Setenv("CODEX_AGENT_TRANSPORT", "app-server")
+	t.Setenv("CODEX_BIN", writeFakeCodexWrapper(t, home))
+	t.Setenv("CODEX_FAKE_MODE", "failed-with-usage")
+	s := NewOpenaiCodexStrategy(false, provider.StaticDataDirProvider{DataDir: home})
+	var snapshots []types.ProviderUsageSnapshot
+	err := s.ExecutePromptStreaming(context.Background(), "hello", "gpt-5.4", func(string) {}, &provider.StreamingCallbacks{
+		OnProviderUsage: func(snap types.ProviderUsageSnapshot) { snapshots = append(snapshots, snap) },
+	}, "", nil)
+	require.Error(t, err)
+	require.Len(t, snapshots, 1)
+	require.NotNil(t, snapshots[0].SessionUsage)
+	require.Equal(t, int64(3), snapshots[0].SessionUsage.InputTokens)
+	require.Equal(t, "auth_required", snapshots[0].Status)
 }
 
 func TestCodexAppServerTurnEffortInteractiveForkCompact(t *testing.T) {

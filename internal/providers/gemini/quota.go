@@ -218,7 +218,7 @@ func FetchGeminiQuota(ctx context.Context, credentials any, project string) type
 	}
 	if expiry, ok := provider.NumericFloat(creds["expiry_date"]); ok {
 		if expiry <= float64(time.Now().UnixMilli()) {
-			return GoogleQuotaUsage(nil, "gemini")
+			return GoogleQuotaUsage(map[string]any{"loggedIn": false}, "gemini")
 		}
 	}
 
@@ -250,6 +250,9 @@ func FetchGeminiQuota(ctx context.Context, credentials any, project string) type
 		_ = resp.Body.Close()
 	}()
 
+	if resp.StatusCode == http.StatusUnauthorized {
+		return GoogleQuotaUsage(map[string]any{"loggedIn": false}, "gemini")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return GoogleQuotaUsage(nil, "gemini")
 	}

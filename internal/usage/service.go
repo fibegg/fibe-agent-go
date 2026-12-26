@@ -400,7 +400,7 @@ func (s *ProviderUsageService) RecordPassiveUpdate(update types.ProviderUsageSna
 	if status == "unknown" && previous != nil {
 		status = previous.Status
 	}
-	if quotaError != nil && *quotaError != "" {
+	if quotaError != nil && *quotaError != "" && status != "auth_required" {
 		status = "exhausted"
 	}
 
@@ -799,6 +799,10 @@ func (s *ProviderUsageService) runRefreshProbe(
 	}
 
 	merged := *cloneSnapshot(update)
+	if previous != nil && previous.Status == "auth_required" && update.Status == "unknown" && len(update.Windows) == 0 && update.Balance == nil {
+		// A failed or inconclusive probe cannot establish a fresh login.
+		merged.Status = "auth_required"
+	}
 	merged.Windows = finalWindows
 	merged.SessionUsage = sessionUsage
 	merged.QuotaError = quotaError
