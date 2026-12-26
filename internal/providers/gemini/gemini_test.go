@@ -18,10 +18,10 @@ import (
 )
 
 type fakeGeminiAuthConn struct {
-	mu      sync.Mutex
-	events  []string
-	doneCh  chan string
-	urlCh   chan string
+	mu     sync.Mutex
+	events []string
+	doneCh chan string
+	urlCh  chan string
 }
 
 func newFakeGeminiAuthConn() *fakeGeminiAuthConn {
@@ -46,8 +46,11 @@ func (f *fakeGeminiAuthConn) SendAuthURLGenerated(u string) {
 func (f *fakeGeminiAuthConn) SendDeviceCode(c string) { f.record("device:" + c) }
 func (f *fakeGeminiAuthConn) SendAuthManualToken()    { f.record("manual"); f.doneCh <- "manual" }
 func (f *fakeGeminiAuthConn) SendAuthSuccess()        { f.record("success"); f.doneCh <- "success" }
-func (f *fakeGeminiAuthConn) SendAuthStatus(s string) { f.record("status:" + s); f.doneCh <- "status:" + s }
-func (f *fakeGeminiAuthConn) SendError(m string)      { f.record("error:" + m) }
+func (f *fakeGeminiAuthConn) SendAuthStatus(s string) {
+	f.record("status:" + s)
+	f.doneCh <- "status:" + s
+}
+func (f *fakeGeminiAuthConn) SendError(m string) { f.record("error:" + m) }
 
 type fakeGeminiLogoutConn struct {
 	success bool
@@ -394,6 +397,24 @@ func TestGeminiStreamingSessionsToolsAndRecovery(t *testing.T) {
 	require.NoError(t, s.ExecutePromptStreaming(context.Background(), "current turn", "flash", func(c string) { chunks = append(chunks, c) }, nil, "", nil))
 	require.Equal(t, []string{"current recovered response"}, chunks)
 
+	// Neither another chat with the same prompt nor our own previous answer
+	// can supply a response if this invocation did not write its turn.
+	t.Setenv("GEMINI_FAKE_SKIP_SESSION_WRITE", "1")
+	t.Setenv("GEMINI_FAKE_STDERR", "")
+	for _, sid := range []string{
+		"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+		"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+	} {
+		require.NoError(t, s.ClearSession())
+		t.Setenv("GEMINI_FAKE_SESSION_ID", sid)
+		chunks = nil
+		err = s.ExecutePromptStreaming(context.Background(), "current turn", "flash", func(c string) { chunks = append(chunks, c) }, nil, "", nil)
+		require.ErrorContains(t, err, "returned no output")
+		require.Empty(t, chunks)
+		require.False(t, s.HasNativeSessionSupport())
+	}
+	t.Setenv("GEMINI_FAKE_SKIP_SESSION_WRITE", "")
+
 	// 4. Quota exhaustion emits exhausted provider usage snapshot
 	t.Setenv("GEMINI_FAKE_STDOUT_EMPTY", "")
 	t.Setenv("GEMINI_FAKE_STDERR", "")
@@ -578,4 +599,25 @@ func TestGeminiQuotaRefresh(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "api_key_usage", snap.Kind)
 	require.Equal(t, "healthy", snap.Status)
+}
+
+func TestRecoverGeminiSessionOutputTiesAnswerToNewDecodedTurn(t *testing.T) {
+	const prompt = "system\nthis turn"
+	session := geminiSessionFile{sessionID: "ours", filePath: "a", content: `{"messages":[
+		{"type":"user","content":"system\nthis turn"},
+		{"type":"gemini","content":"previous response"},
+		{"type":"user","content":"system\nthis turn"},
+		{"type":"gemini","content":"current "},
+		{"type":"message","role":"assistant","content":"response"}
+	]}`}
+	before := map[string]int{"a": 2}
+	other := geminiSessionFile{sessionID: "other", filePath: "b", content: session.content}
+	sessions := []geminiSessionFile{other, session}
+	require.Equal(t, "current response", recoverGeminiSessionOutput(sessions, before, "ours", prompt))
+	require.Empty(t, recoverGeminiSessionOutput(sessions, before, "", prompt))
+	require.Empty(t, recoverGeminiSessionOutput(sessions, before, "missing", prompt))
+	require.Empty(t, recoverGeminiSessionOutput(sessions, before, "ours", "this turn"))
+	require.Empty(t, recoverGeminiSessionOutput(sessions, map[string]int{"a": 5}, "ours", prompt))
+	other.sessionID = "ours"
+	require.Empty(t, recoverGeminiSessionOutput([]geminiSessionFile{session, other}, before, "ours", prompt))
 }

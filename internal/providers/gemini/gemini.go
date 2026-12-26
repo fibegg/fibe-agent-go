@@ -57,16 +57,9 @@ var (
 )
 
 type geminiSessionFile struct {
-	sessionID     string
-	filePath      string
-	lastUpdatedMs int64
-	mtimeMs       int64
-	content       string
-}
-
-type geminiCapturedSession struct {
 	sessionID string
-	output    string
+	filePath  string
+	content   string
 }
 
 func getGeminiHomeEnv() map[string]string {
@@ -337,34 +330,7 @@ func readGeminiSessionFile(filePath string) *geminiSessionFile {
 	if sessionID == "" {
 		return nil
 	}
-	info, err := os.Stat(filePath)
-	if err != nil {
-		return nil
-	}
-	mtimeMs := info.ModTime().UnixMilli()
-	lastUpdatedMs := mtimeMs
-	if lu, ok := header["lastUpdated"].(string); ok {
-		if t, ok := parseTimestampMs(lu); ok {
-			lastUpdatedMs = t
-		}
-	}
-	return &geminiSessionFile{
-		sessionID:     sessionID,
-		filePath:      filePath,
-		lastUpdatedMs: lastUpdatedMs,
-		mtimeMs:       mtimeMs,
-		content:       content,
-	}
-}
-
-func parseTimestampMs(s string) (int64, bool) {
-	s = strings.TrimSpace(s)
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t.UnixMilli(), true
-		}
-	}
-	return 0, false
+	return &geminiSessionFile{sessionID: sessionID, filePath: filePath, content: content}
 }
 
 func parseGeminiSessionHeader(content string) map[string]any {
@@ -455,97 +421,37 @@ func isGeminiAssistantSessionRecord(record map[string]any) bool {
 	return record["type"] == "gemini" || (record["type"] == "message" && record["role"] == "assistant")
 }
 
-func sliceRunesMax(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
+// A workspace can contain concurrent conversations with identical prompts.
+// Recover only a newly appended turn in the session identified by this stream.
+func recoverGeminiSessionOutput(sessions []geminiSessionFile, before map[string]int, sessionID, prompt string) string {
+	if sessionID == "" || strings.TrimSpace(prompt) == "" {
+		return ""
 	}
-	return string(r[:max])
-}
-
-func extractGeminiSessionOutput(content, promptNeedle string) string {
-	records := parseGeminiSessionRecords(content)
-	trimmedNeedle := sliceRunesMax(strings.TrimSpace(promptNeedle), 512)
-
-	if trimmedNeedle != "" {
-		for i := len(records) - 1; i >= 0; i-- {
-			rec := records[i]
-			if !isGeminiUserSessionRecord(rec) {
-				continue
-			}
-			text := geminiSessionRecordText(rec)
-			if !strings.Contains(text, trimmedNeedle) {
-				continue
-			}
-			var chunks []string
-			for j := i + 1; j < len(records); j++ {
-				respRec := records[j]
-				if isGeminiUserSessionRecord(respRec) {
-					break
-				}
-				if !isGeminiAssistantSessionRecord(respRec) {
-					continue
-				}
-				if respText := geminiSessionRecordText(respRec); respText != "" {
-					chunks = append(chunks, respText)
-				}
-			}
-			return strings.TrimSpace(strings.Join(chunks, ""))
-		}
-	}
-
-	for i := len(records) - 1; i >= 0; i-- {
-		rec := records[i]
-		if !isGeminiAssistantSessionRecord(rec) {
+	var output string
+	for _, sess := range sessions {
+		if sess.sessionID != sessionID {
 			continue
 		}
-		if out := strings.TrimSpace(geminiSessionRecordText(rec)); out != "" {
-			return out
-		}
-	}
-	return ""
-}
-
-func (s *Strategy) captureSessionAfterRun(workspaceDir string, knownSessionIDs map[string]bool, startedAtMs int64, promptNeedle string) *geminiCapturedSession {
-	cutoffMs := startedAtMs - 5_000
-	all := s.readProjectSessions(workspaceDir)
-	var sessions []geminiSessionFile
-	for _, sess := range all {
-		if !knownSessionIDs[sess.sessionID] || sess.lastUpdatedMs >= cutoffMs || sess.mtimeMs >= cutoffMs {
-			sessions = append(sessions, sess)
-		}
-	}
-	if len(sessions) == 0 {
-		return nil
-	}
-	sort.SliceStable(sessions, func(i, j int) bool {
-		maxI := sessions[i].lastUpdatedMs
-		if sessions[i].mtimeMs > maxI {
-			maxI = sessions[i].mtimeMs
-		}
-		maxJ := sessions[j].lastUpdatedMs
-		if sessions[j].mtimeMs > maxJ {
-			maxJ = sessions[j].mtimeMs
-		}
-		return maxI > maxJ
-	})
-
-	trimmedNeedle := sliceRunesMax(strings.TrimSpace(promptNeedle), 512)
-	if trimmedNeedle != "" {
-		for _, sess := range sessions {
-			if strings.Contains(sess.content, trimmedNeedle) {
-				return &geminiCapturedSession{
-					sessionID: sess.sessionID,
-					output:    extractGeminiSessionOutput(sess.content, promptNeedle),
+		records := parseGeminiSessionRecords(sess.content)
+		minIndex := before[sess.filePath]
+		for i := len(records) - 1; i >= minIndex; i-- {
+			if !isGeminiUserSessionRecord(records[i]) {
+				continue
+			}
+			if output != "" || strings.TrimSpace(geminiSessionRecordText(records[i])) != strings.TrimSpace(prompt) {
+				return ""
+			}
+			var chunks strings.Builder
+			for _, rec := range records[i+1:] {
+				if isGeminiAssistantSessionRecord(rec) {
+					chunks.WriteString(geminiSessionRecordText(rec))
 				}
 			}
+			output = strings.TrimSpace(chunks.String())
+			break
 		}
 	}
-	newest := sessions[0]
-	return &geminiCapturedSession{
-		sessionID: newest.sessionID,
-		output:    extractGeminiSessionOutput(newest.content, promptNeedle),
-	}
+	return output
 }
 
 // EnsureSettingsWithAuthType updates <geminiConfigDir>/settings.json with security.auth.selectedType while preserving all existing keys.
@@ -1067,11 +973,10 @@ func (s *Strategy) ExecutePromptStreaming(
 		effectivePrompt = systemPrompt + "\n" + finalPrompt
 	}
 
-	knownSessionIDs := make(map[string]bool)
+	sessionLengths := make(map[string]int)
 	for _, sess := range s.readProjectSessions(workspaceDir) {
-		knownSessionIDs[sess.sessionID] = true
+		sessionLengths[sess.filePath] = len(parseGeminiSessionRecords(sess.content))
 	}
-	startedAtMs := time.Now().UnixMilli()
 	geminiArgs := BuildGeminiArgs(effectivePrompt, model, storedSessionID)
 
 	envMap := getGeminiProcessEnvMap(s.GetProviderRuntimeEnv())
@@ -1390,14 +1295,13 @@ func (s *Strategy) ExecutePromptStreaming(
 		}
 	}
 
-	var capturedSession *geminiCapturedSession
-	if exitCode == 0 {
-		capturedSession = s.captureSessionAfterRun(workspaceDir, knownSessionIDs, startedAtMs, finalPrompt)
-	}
-	if exitCode == 0 && !hasEmittedOutput && capturedSession != nil && capturedSession.output != "" {
-		hasEmittedOutput = true
-		if onChunk != nil {
-			onChunk(capturedSession.output)
+	if exitCode == 0 && terminalStatus == "success" && !hasEmittedOutput && streamSessionID != "" {
+		output := recoverGeminiSessionOutput(s.readProjectSessions(workspaceDir), sessionLengths, streamSessionID, effectivePrompt)
+		if output != "" {
+			hasEmittedOutput = true
+			if onChunk != nil {
+				onChunk(output)
+			}
 		}
 	}
 
@@ -1462,8 +1366,6 @@ func (s *Strategy) ExecutePromptStreaming(
 		if capturedSessionID == "" {
 			if storedSessionID != "" && storedSessionID != geminiResumeLatest {
 				capturedSessionID = storedSessionID
-			} else if capturedSession != nil {
-				capturedSessionID = capturedSession.sessionID
 			}
 		}
 		if capturedSessionID != "" {
