@@ -21,6 +21,8 @@ export function usePlaygroundSelector() {
   const manualUnlinkedRef = useRef(false);
   const linkRequest = useRef(0);
   const browseRequest = useRef(0);
+  // Both pickers can act before React has rendered their disabled controls.
+  const changingLink = useRef(false);
 
   useEffect(() => () => {
     ++linkRequest.current;
@@ -51,6 +53,7 @@ export function usePlaygroundSelector() {
   }, []);
 
   const fetchCurrentLink = useCallback(async () => {
+    if (changingLink.current) return;
     const request = ++linkRequest.current;
     try {
       const res = await apiRequest(API_PATHS.PLAYGROUNDS_CURRENT);
@@ -87,8 +90,11 @@ export function usePlaygroundSelector() {
   }, [fetchEntries]);
 
   const linkPlayground = useCallback(async (path: string): Promise<boolean> => {
+    if (changingLink.current) return false;
+    changingLink.current = true;
     ++linkRequest.current;
     setLinking(true);
+    setError(null);
     try {
       const res = await apiRequest(API_PATHS.PLAYGROUNDS_LINK, {
         method: 'POST',
@@ -106,12 +112,14 @@ export function usePlaygroundSelector() {
       setError(e instanceof Error ? e.message : 'Link failed');
       return false;
     } finally {
+      changingLink.current = false;
       setLinking(false);
     }
   }, []);
 
   const smartMount = useCallback(async (): Promise<boolean> => {
-    if (linking) return false;
+    if (changingLink.current) return false;
+    changingLink.current = true;
     const request = ++linkRequest.current;
     setLinking(true);
     setError(null);
@@ -149,11 +157,14 @@ export function usePlaygroundSelector() {
       setError(e instanceof Error ? e.message : 'Smart mount failed');
       return false;
     } finally {
+      changingLink.current = false;
       setLinking(false);
     }
-  }, [linking, browsePath, fetchEntries]);
+  }, [browsePath, fetchEntries]);
 
   const unlinkPlayground = useCallback(async (): Promise<boolean> => {
+    if (changingLink.current) return false;
+    changingLink.current = true;
     ++linkRequest.current;
     setUnlinking(true);
     setError(null);
@@ -175,6 +186,7 @@ export function usePlaygroundSelector() {
       setError(e instanceof Error ? e.message : 'Failed to unlink playground');
       return false;
     } finally {
+      changingLink.current = false;
       setUnlinking(false);
     }
   }, [browsePath, fetchEntries]);

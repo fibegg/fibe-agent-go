@@ -99,6 +99,24 @@ describe('PlaygroundSelector', () => {
     });
   });
 
+  it('blocks other choices while unlinking from either selector', () => {
+    const onLink = vi.fn().mockResolvedValue(true);
+    const onLinked = vi.fn();
+    renderSelector({
+      entries: [{ name: 'first', path: 'first', type: 'directory' }],
+      currentLink: 'second',
+      unlinking: true,
+      onLink,
+      onLinked,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Link Playground' }));
+    const entry = screen.getByRole('option', { name: /first/ });
+    expect(entry.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(entry);
+    expect(onLink).not.toHaveBeenCalled();
+    expect(onLinked).not.toHaveBeenCalled();
+  });
+
   it('shows loading state', () => {
     renderSelector({ loading: true });
     fireEvent.click(screen.getByRole('button', { name: 'Link Playground' }));

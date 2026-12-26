@@ -221,7 +221,7 @@ export function PlaygroundSelector({
                       type="button"
                       role="option"
                       aria-selected={isLinked}
-                      disabled={linking || isLinked}
+                      disabled={linking || unlinking || isLinked}
                       onClick={() => void handleLink(entry.path)}
                       className={`${ENTRY_CLASS_BASE} ${isLinked ? LINKED_CLASS : ENTRY_HOVER_CLASS} disabled:opacity-50`}
                     >

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { usePlaygroundSelector } from './use-playground-selector';
 
 const mockApiRequest = vi.fn();
@@ -97,6 +97,67 @@ describe('usePlaygroundSelector', () => {
     await act(async () => { finish(); await opening; });
     expect(result.current.currentLink).toBe('selected');
     expect(mockApiRequest).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['link', 'unlink', 'smart'] as const)(
+    'allows only one write across both selectors during a pending %s',
+    async (operation) => {
+      const { result } = renderHook(() => usePlaygroundSelector());
+      let finish!: (response: Response) => void;
+      const waiting = new Promise<Response>((resolve) => { finish = resolve; });
+      if (operation === 'smart') {
+        mockApiRequest.mockResolvedValueOnce(Response.json([
+          { type: 'directory', name: 'auto', path: 'auto' },
+        ]));
+      }
+      mockApiRequest.mockReturnValueOnce(waiting).mockResolvedValue({ ok: false });
+      let write!: Promise<boolean>;
+      await act(async () => {
+        const selector = result.current;
+        write = operation === 'link' ? selector.linkPlayground('selected') :
+          operation === 'unlink' ? selector.unlinkPlayground() : selector.smartMount();
+        if (operation === 'smart') {
+          await waitFor(() => expect(mockApiRequest).toHaveBeenCalledTimes(2));
+        }
+        // Same-render calls from a second control must not race the first.
+        expect(await selector.linkPlayground('late')).toBe(false);
+        expect(await selector.unlinkPlayground()).toBe(false);
+        expect(await selector.smartMount()).toBe(false);
+        await selector.refreshCurrentLink();
+      });
+      expect(mockApiRequest).toHaveBeenCalledTimes(operation === 'smart' ? 2 : 1);
+      expect(result.current.unlinking).toBe(operation === 'unlink');
+      expect(result.current.linking).toBe(operation !== 'unlink');
+      mockApiRequest.mockResolvedValueOnce(Response.json([]));
+      await act(async () => {
+        finish(Response.json({}));
+        expect(await write).toBe(true);
+      });
+      expect(result.current.currentLink).toBe(
+        operation === 'link' ? 'selected' : operation === 'smart' ? 'auto' : null,
+      );
+      expect(result.current.linking || result.current.unlinking).toBe(false);
+      mockApiRequest.mockReset().mockResolvedValueOnce(Response.json({}));
+      await act(async () => {
+        expect(await result.current.linkPlayground('next')).toBe(true);
+      });
+      expect(result.current.currentLink).toBe('next');
+    },
+  );
+
+  it('unlocks the selector after an unsuccessful unlink and clears the error on retry', async () => {
+    const { result } = renderHook(() => usePlaygroundSelector());
+    mockApiRequest.mockRejectedValueOnce(new Error('interrupted'));
+    await act(async () => {
+      expect(await result.current.unlinkPlayground()).toBe(false);
+    });
+    expect(result.current.error).toBe('interrupted');
+    mockApiRequest.mockResolvedValueOnce(Response.json({}));
+    await act(async () => {
+      expect(await result.current.linkPlayground('next')).toBe(true);
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.currentLink).toBe('next');
   });
 
   it('browseTo navigates to a subdirectory and updates breadcrumbs', async () => {
