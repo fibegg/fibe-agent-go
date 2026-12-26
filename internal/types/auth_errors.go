@@ -37,7 +37,7 @@ func IsProviderAuthFailureMessage(msg string) bool {
 
 var (
 	ansiStripRe      = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*(?:\x1b\\)|[()#][0-9A-Za-z]|[=>78])`)
-	multiSpaceRe     = regexp.MustCompile(`\s+`)
+	multiSpaceRe     = regexp.MustCompile(`[ \t\r\f]+`)
 	httpStatusCodeRe = regexp.MustCompile(`(?i)(?:^|[\s{,])(?:"?(?:statusCode|status|code)"?\s*[:=]\s*"?|status(?:Code)?\s+|HTTP(?:/\d(?:\.\d)?)?(?:\s+|:\s*))([45]\d{2})\b`)
 	providerStatusRe = regexp.MustCompile(`(?i)\b(?:status|code)"?\s*[:=]\s*"?([A-Z_]{3,})"?`)
 	threeDigitRe     = regexp.MustCompile(`^\d{3}$`)
@@ -59,13 +59,13 @@ var (
 		kind   string
 		reason string
 	}{
-		{regexp.MustCompile(`(?i)\b(?:401|unauthorized)\b`), "auth", "the credentials were rejected"},
-		{regexp.MustCompile(`(?i)\b(?:403|forbidden)\b`), "auth", "the credentials do not have access"},
+		{regexp.MustCompile(`(?i)\bunauthorized\b`), "auth", "the credentials were rejected"},
+		{regexp.MustCompile(`(?i)\bforbidden\b`), "auth", "the credentials do not have access"},
 		{regexp.MustCompile(`(?i)\b(?:invalid|incorrect|malformed|expired|revoked)[^\n]{0,100}\b(?:api[\s_-]?key|key|token|credential|credentials|auth|oauth)\b`), "auth", "the API key or token is invalid"},
 		{regexp.MustCompile(`(?i)\b(?:api[\s_-]?key|key|token|credential|credentials|auth|oauth)[^\n]{0,100}\b(?:invalid|incorrect|malformed|expired|revoked)\b`), "auth", "the API key or token is invalid"},
 		{regexp.MustCompile(`(?i)\b(?:invalid_api_key|authentication_error|auth_error|invalid x-api-key)\b`), "auth", "the API key or token is invalid"},
 		{regexp.MustCompile(`(?i)\b(?:no|missing)[^\n]{0,80}\b(?:api[\s_-]?key|token|credential|credentials)\b`), "missing_credentials", "credentials are missing"},
-		{regexp.MustCompile(`(?i)\b(?:api[\s_-]?key|token|credential|credentials)[^\n]{0,80}\b(?:is|are)?\s*missing\b`), "missing_credentials", "credentials are missing"},
+		{regexp.MustCompile(`(?i)\b(?:api[\s_-]?key|token|credential|credentials)[^\n]{0,80}\b(?:is|are)?[ \t]*missing\b`), "missing_credentials", "credentials are missing"},
 		{regexp.MustCompile(`(?i)\b(?:not authenticated|authentication required|login required|not logged in|please (?:log in|login|sign in|authenticate))\b`), "auth", "the provider requires authentication"},
 	}
 
@@ -197,7 +197,7 @@ func DetectProviderFailure(output string) *ProviderFailure {
 	if structured != nil {
 		collectPrimitives(structured, &leaves)
 	}
-	combined := strings.Join(leaves, " ") + " " + output
+	combined := strings.Join(leaves, "\n") + "\n" + output
 	cleaned := StripANSI(combined)
 	normalized := strings.TrimSpace(multiSpaceRe.ReplaceAllString(cleaned, " "))
 	if normalized == "" {
@@ -263,6 +263,14 @@ func DetectProviderFailure(output string) *ProviderFailure {
 			StatusCode:     statusCode,
 			ProviderStatus: providerStatus,
 		}
+	}
+
+	if statusCode == 401 || statusCode == 403 {
+		reason := "the credentials were rejected"
+		if statusCode == 403 {
+			reason = "the credentials do not have access"
+		}
+		return &ProviderFailure{Kind: "auth", Reason: reason, StatusCode: statusCode, ProviderStatus: providerStatus}
 	}
 
 	for _, rule := range authFailureRules {

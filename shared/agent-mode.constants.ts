@@ -33,7 +33,7 @@ export function resolveAgentMode(raw: string): AgentModeValue | null {
   if (triggerValue) return triggerValue;
   const lower = trimmed.toLowerCase();
 
-  if (lower in AGENT_MODES) {
+  if (Object.hasOwn(AGENT_MODES, lower)) {
     return AGENT_MODES[lower as AgentModeKey];
   }
 

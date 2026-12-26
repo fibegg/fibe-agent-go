@@ -95,3 +95,19 @@ func TestResponseFormatAndGenerativeChatSchemas(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderClassificationKeepsSeparateLogLinesAndRequiresStatusContext(t *testing.T) {
+	for _, output := range []string{
+		"SyntaxError: Unexpected token\ninvalid input",
+		"key not present\r\nmissing file",
+		"read 401 lines and wrote 403",
+		"File test.go:401",
+	} {
+		require.Nil(t, DetectProviderAuthFailure("Test", output), output)
+	}
+	for _, output := range []string{
+		"HTTP 401", "status: 403", `{"error":{"statusCode":401}}`, "invalid token",
+	} {
+		require.NotNil(t, DetectProviderAuthFailure("Test", output), output)
+	}
+}

@@ -25,12 +25,12 @@ export interface ProviderFailure {
 
 const AUTH_FAILURE_REASONS: Array<{ pattern: RegExp; reason: string; kind?: ProviderFailureKind }> = [
   {
-    pattern: /\b(?:401|unauthorized)\b/i,
+    pattern: /\bunauthorized\b/i,
     reason: 'the credentials were rejected',
     kind: 'auth',
   },
   {
-    pattern: /\b(?:403|forbidden)\b/i,
+    pattern: /\bforbidden\b/i,
     reason: 'the credentials do not have access',
     kind: 'auth',
   },
@@ -55,7 +55,7 @@ const AUTH_FAILURE_REASONS: Array<{ pattern: RegExp; reason: string; kind?: Prov
     kind: 'missing_credentials',
   },
   {
-    pattern: /\b(?:api[\s_-]?key|token|credential|credentials)[^\n]{0,80}\b(?:is|are)?\s*missing\b/i,
+    pattern: /\b(?:api[\s_-]?key|token|credential|credentials)[^\n]{0,80}\b(?:is|are)?[ \t]*missing\b/i,
     reason: 'credentials are missing',
     kind: 'missing_credentials',
   },
@@ -101,7 +101,7 @@ export function providerAuthFailureMessage(providerLabel: string, reason: string
 }
 
 function normalizeProviderOutput(output: string): string {
-  return output.replace(ANSI_RE, '').replace(/\s+/g, ' ').trim();
+  return output.replace(ANSI_RE, '').replace(/[^\S\n]+/g, ' ').trim();
 }
 
 function extractErrorJson(output: string): unknown | null {
@@ -204,8 +204,8 @@ function reasonFor(statusCode: number | undefined, providerStatus: string | unde
 
 export function detectProviderFailure(output: string): ProviderFailure | null {
   const structured = extractErrorJson(output);
-  const structuredText = structured ? collectPrimitiveText(structured).join(' ') : '';
-  const normalized = normalizeProviderOutput(`${structuredText} ${output}`);
+  const structuredText = structured ? collectPrimitiveText(structured).join('\n') : '';
+  const normalized = normalizeProviderOutput(`${structuredText}\n${output}`);
   if (!normalized) return null;
 
   const statusCode = statusCodeFrom(structured, normalized);
@@ -222,6 +222,11 @@ export function detectProviderFailure(output: string): ProviderFailure | null {
   const baseReason = reasonFor(statusCode, providerStatus, 'provider request failed');
   if (statusCode === 429 || /\brate limit(?:ed)?\b/i.test(normalized)) {
     return { kind: 'rate_limit', reason: baseReason, statusCode, providerStatus };
+  }
+
+  if (statusCode === 401 || statusCode === 403) {
+    const reason = statusCode === 401 ? 'the credentials were rejected' : 'the credentials do not have access';
+    return { kind: 'auth', reason, statusCode, providerStatus };
   }
 
   const authMatch = AUTH_FAILURE_REASONS.find(({ pattern }) => pattern.test(normalized));
