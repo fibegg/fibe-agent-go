@@ -15,11 +15,11 @@ const GHWrapperDirEnv = "FIBE_GH_WRAPPER_DIR"
 const githubCredentialKey = "credential.https://github.com"
 
 var (
-	githubAccountRe  = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	githubTokenRe    = regexp.MustCompile(`^[\x21-\x7e]+$`)
-	githubOrgRe      = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
-	sshRemoteRe      = regexp.MustCompile(`^[^/@]*@[^/:]*:`)
-	digitsOnlyRe     = regexp.MustCompile(`^\d+$`)
+	githubAccountRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	githubTokenRe   = regexp.MustCompile(`^[\x21-\x7e]+$`)
+	githubOrgRe     = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	sshRemoteRe     = regexp.MustCompile(`^[^/@]*@[^/:]*:`)
+	digitsOnlyRe    = regexp.MustCompile(`^\d+$`)
 )
 
 // InstallationCredential represents one GitHub installation token and its optional organization account.
@@ -340,15 +340,19 @@ func (s *GitCredentialStore) Write(credentials []InstallationCredential) error {
 		b.WriteString(cred.Token)
 		b.WriteByte('\n')
 	}
-	nextPath := s.tokens + ".next"
-	if err := os.WriteFile(nextPath, []byte(b.String()), 0o600); err != nil {
+	next, err := os.CreateTemp(s.dir, "tokens.*.next")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(nextPath, 0o600); err != nil {
-		_ = os.Remove(nextPath)
+	defer os.Remove(next.Name())
+	if _, err := next.WriteString(b.String()); err != nil {
+		_ = next.Close()
 		return err
 	}
-	return os.Rename(nextPath, s.tokens)
+	if err := next.Close(); err != nil {
+		return err
+	}
+	return os.Rename(next.Name(), s.tokens)
 }
 
 // Remove deletes the private credential store directory recursively.

@@ -162,3 +162,36 @@ func TestGitCredentialStoreAndGHWrapperScripts(t *testing.T) {
 	require.Equal(t, "", tok)
 	require.Equal(t, 7, code)
 }
+
+func TestConcurrentCredentialSnapshotsRemainWholeAndPrivate(t *testing.T) {
+	store, err := NewGitCredentialStore(t.TempDir())
+	require.NoError(t, err)
+	defer store.Remove()
+	first := []InstallationCredential{{Account: "one", Token: "ghs_first"}, {Account: "two", Token: "ghs_second"}}
+	second := []InstallationCredential{{Account: "three", Token: "ghs_third"}}
+	ready := make(chan struct{})
+	done := make(chan error, 24)
+	for i := range cap(done) {
+		go func() {
+			<-ready
+			if i%2 == 0 {
+				done <- store.Write(first)
+			} else {
+				done <- store.Write(second)
+			}
+		}()
+	}
+	close(ready)
+	for range cap(done) {
+		require.NoError(t, <-done)
+	}
+	info, err := os.Stat(store.tokens)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	contents, err := os.ReadFile(store.tokens)
+	require.NoError(t, err)
+	require.Contains(t, []string{"one ghs_first\ntwo ghs_second\n", "three ghs_third\n"}, string(contents))
+	leftovers, err := filepath.Glob(filepath.Join(store.dir, "*.next"))
+	require.NoError(t, err)
+	require.Empty(t, leftovers)
+}

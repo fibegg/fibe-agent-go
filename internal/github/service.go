@@ -107,6 +107,7 @@ type GithubTokenRefreshService struct {
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
+	publishMu          sync.Mutex
 	mu                 sync.Mutex
 	stopped            bool
 	isInitialRefresh   bool
@@ -740,6 +741,10 @@ func originOrganization(parentCtx context.Context, repoRoot string) string {
 }
 
 func (s *GithubTokenRefreshService) publish() {
+	// Serialize the snapshot together with its file, environment and MCP
+	// publication. A late writer must never restore an older installation.
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
 	s.mu.Lock()
 	primary := ""
 	if p := s.primaryLocked(); p != nil {

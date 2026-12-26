@@ -42,6 +42,7 @@ var (
 	tomlBareKeyRe          = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	piEnvVarRe             = regexp.MustCompile(`^[A-Za-z_][A-Za-z_0-9]*$`)
 
+	writeMCPMu             sync.Mutex
 	managedOverrideMu      sync.RWMutex
 	managedFibeMcpOverride *McpServerEntry
 )
@@ -518,7 +519,7 @@ func writeIndentedJSONFile(p string, payload map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, b, 0o644)
+	return writePrivateConfig(p, string(b))
 }
 
 type providerWriterFunc func(servers map[string]McpServerEntry, fullManifest bool) error
@@ -653,7 +654,7 @@ func writeCodexMcpConfig(servers map[string]McpServerEntry, fullManifest bool) e
 	} else {
 		finalContent = tomlBlocks + "\n"
 	}
-	if err := os.WriteFile(configPath, []byte(finalContent), 0o644); err != nil {
+	if err := writePrivateConfig(configPath, finalContent); err != nil {
 		return err
 	}
 	mcpLog.Log(fmt.Sprintf("Wrote Codex MCP config (TOML) to %s", configPath))
@@ -995,6 +996,8 @@ func parseServersFromJSON(raw string) (map[string]McpServerEntry, bool, bool) {
 // WriteMcpConfig writes provider MCP configuration from MCP_CONFIG_JSON,
 // with any supplied extraServers taking priority.
 func WriteMcpConfig(extraServers ...map[string]McpServerEntry) {
+	writeMCPMu.Lock()
+	defer writeMCPMu.Unlock()
 	rawProvider := os.Getenv("AGENT_PROVIDER")
 	if rawProvider == "" {
 		rawProvider = "claude-code"
