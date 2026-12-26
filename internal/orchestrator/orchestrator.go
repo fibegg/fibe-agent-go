@@ -828,6 +828,7 @@ func (o *Orchestrator) GetSessionActions(conversationID string) (SessionActions,
 	if conversationID == conversation.InboxConversationID ||
 		source.Meta.Readonly ||
 		source.MessageStore.Count() == 0 ||
+		source.MessageStore.HasUnsettledRequests() ||
 		o.conversations.IsRetiring(conversationID) ||
 		o.sessions.HasSessionAction(conversationID) ||
 		o.sessions.ReservedForConversation(conversationID) != nil ||
@@ -889,7 +890,8 @@ func (o *Orchestrator) ForkConversation(ctx context.Context, conversationID stri
 	}
 
 	// Re-check reservation after acquiring session action lock.
-	if o.sessions.ReservedForConversation(conversationID) != nil || o.conversations.IsRetiring(conversationID) {
+	if o.sessions.ReservedForConversation(conversationID) != nil || o.conversations.IsRetiring(conversationID) ||
+		source.MessageStore.HasUnsettledRequests() {
 		return types.ConversationMeta{}, ErrSessionActionUnavailable
 	}
 
@@ -971,7 +973,8 @@ func (o *Orchestrator) CompactConversation(ctx context.Context, conversationID s
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, err := o.requireBundle(conversationID); err != nil {
+	source, err := o.requireBundle(conversationID)
+	if err != nil {
 		return err
 	}
 	actions, err := o.GetSessionActions(conversationID)
@@ -986,7 +989,8 @@ func (o *Orchestrator) CompactConversation(ctx context.Context, conversationID s
 	}
 	defer o.sessions.DeleteSessionAction(conversationID)
 
-	if o.sessions.ReservedForConversation(conversationID) != nil || o.conversations.IsRetiring(conversationID) {
+	if o.sessions.ReservedForConversation(conversationID) != nil || o.conversations.IsRetiring(conversationID) ||
+		source.MessageStore.HasUnsettledRequests() {
 		return ErrSessionActionUnavailable
 	}
 

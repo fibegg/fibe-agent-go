@@ -1862,6 +1862,20 @@ func (s *MessageStore) MarkRequestOutcomeUnknown(requestID string) error {
 	return s.UpdateRequestState(strings.ToLower(requestID), "outcome_unknown", nil)
 }
 
+// HasUnsettledRequests includes durable work awaiting recovery, even when
+// no provider session has been reserved yet.
+func (s *MessageStore) HasUnsettledRequests() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, m := range s.messages {
+		if m.Role == "user" && m.ApiRequest != nil &&
+			(m.ApiRequest.State == "pending" || m.ApiRequest.State == "running") {
+			return true
+		}
+	}
+	return false
+}
+
 // GetApiRequestMessages returns deep clones of all user messages carrying an apiRequest receipt.
 func (s *MessageStore) GetApiRequestMessages() []types.StoredMessage {
 	s.mu.RLock()

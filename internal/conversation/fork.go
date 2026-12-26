@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/fibegg/fibe-agent-go/internal/stores"
@@ -14,6 +15,8 @@ import (
 // ForkUploads copies only regular upload files (and companion .attachment.json metadata)
 // referenced by messages from <sourceDir>/uploads into <destinationDir>/uploads.
 // Symlinks, path traversal segments, and unreferenced files are never copied.
+// The caller supplies a cloned transcript. Drop references to missing upload
+// bytes from that copy so it never offers files the new conversation lacks.
 func ForkUploads(sourceDir, destinationDir string, messages []types.StoredMessage) error {
 	names := make(map[string]struct{})
 	order := make([]string, 0)
@@ -41,14 +44,28 @@ func ForkUploads(sourceDir, destinationDir string, messages []types.StoredMessag
 	fromDir := filepath.Join(sourceDir, "uploads")
 	toDir := filepath.Join(destinationDir, "uploads")
 
+	copied := make(map[string]bool, len(order))
+	retainCopied := func() {
+		missing := func(name string) bool { return !copied[name] }
+		for i := range messages {
+			row := &messages[i]
+			row.ImageURLs = slices.DeleteFunc(row.ImageURLs, missing)
+			row.AttachmentFilenames = slices.DeleteFunc(row.AttachmentFilenames, missing)
+			row.Attachments = slices.DeleteFunc(row.Attachments, func(att types.AttachmentMetadata) bool {
+				return missing(att.StoredFilename)
+			})
+		}
+	}
 	fi, err := os.Lstat(fromDir)
 	if err != nil {
 		if os.IsNotExist(err) {
+			retainCopied()
 			return nil
 		}
 		return err
 	}
 	if !fi.IsDir() {
+		retainCopied()
 		return nil
 	}
 
@@ -61,6 +78,9 @@ func ForkUploads(sourceDir, destinationDir string, messages []types.StoredMessag
 			continue
 		}
 		for _, file := range []string{name, name + ".attachment.json"} {
+			if file != name && !copied[name] {
+				continue
+			}
 			original := filepath.Join(fromDir, file)
 			st, err := os.Lstat(original)
 			if err != nil {
@@ -76,8 +96,12 @@ func ForkUploads(sourceDir, destinationDir string, messages []types.StoredMessag
 			if err := copyFileExclusive(original, filepath.Join(toDir, file), st.Mode().Perm()); err != nil {
 				return err
 			}
+			if file == name {
+				copied[name] = true
+			}
 		}
 	}
+	retainCopied()
 	return nil
 }
 
@@ -116,7 +140,7 @@ func (m *ConversationManager) ForkConversation(sourceID string, title ...string)
 		return types.ConversationMeta{}, fmt.Errorf("Conversation not found: %s", sourceID)
 	}
 	sourceMeta := m.bundleMetaSnapshot(source)
-	if sourceID == InboxConversationID || sourceMeta.Readonly || m.IsRetiring(sourceID) {
+	if sourceID == InboxConversationID || sourceMeta.Readonly || m.IsRetiring(sourceID) || source.MessageStore.HasUnsettledRequests() {
 		return types.ConversationMeta{}, fmt.Errorf("Conversation cannot be forked: %s", sourceID)
 	}
 

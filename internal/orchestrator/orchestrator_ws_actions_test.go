@@ -1165,3 +1165,41 @@ func TestPreferencePersistenceFailuresNotifyWithoutExposingPathsOrDiscardingActi
 		})
 	}
 }
+
+func TestSessionActionsRejectDurableWorkBeforeALiveReservationExists(t *testing.T) {
+	for _, state := range []string{"pending", "running"} {
+		t.Run(state, func(t *testing.T) {
+			h := newTestHarness(t)
+			meta, err := h.convMgr.Create("Recovery")
+			require.NoError(t, err)
+			store := h.convMgr.Get(meta.ID).MessageStore
+			gen, err := store.DeliveryGeneration()
+			require.NoError(t, err)
+			requestID := uuid.NewString()
+			_, err = store.Add(stores.AddMessageOptions{
+				Role: "user", Body: "unsent", Request: &stores.RequestAddition{ID: requestID, Metadata: types.StoredApiRequest{
+					StoreGeneration: gen, Fingerprint: "fingerprint", Text: "unsent", BusyPolicy: "queue", State: state,
+				}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, store.Flush(true))
+			require.Nil(t, h.orch.SessionRegistry().ReservedForConversation(meta.ID))
+			actions, err := h.orch.GetSessionActions(meta.ID)
+			require.NoError(t, err)
+			assert.False(t, actions.Fork)
+			assert.False(t, actions.Compact)
+			_, err = h.orch.ForkConversation(context.Background(), meta.ID)
+			assert.ErrorIs(t, err, ErrSessionActionUnavailable)
+			assert.ErrorIs(t, h.orch.CompactConversation(context.Background(), meta.ID), ErrSessionActionUnavailable)
+			_, err = h.convMgr.ForkConversation(meta.ID)
+			assert.Error(t, err)
+			assert.Empty(t, h.strat.adoptedIDs)
+			require.Equal(t, state, store.All()[0].ApiRequest.State)
+			require.NoError(t, store.UpdateRequestState(requestID, "failed", nil))
+			actions, err = h.orch.GetSessionActions(meta.ID)
+			require.NoError(t, err)
+			assert.True(t, actions.Fork)
+			assert.True(t, actions.Compact)
+		})
+	}
+}

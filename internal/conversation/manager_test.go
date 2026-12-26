@@ -14,6 +14,7 @@ import (
 
 	"github.com/fibegg/fibe-agent-go/internal/stores"
 	"github.com/fibegg/fibe-agent-go/internal/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -772,4 +773,34 @@ func TestTurnMarkersRecoveryAndClaudeSessionMarkers(t *testing.T) {
 		errs := m.ReconcileInterruptedPublications()
 		require.Empty(t, errs)
 	})
+}
+
+func TestForkExcludesMissingUploadReferencesAndOrphanedSidecars(t *testing.T) {
+	dir := t.TempDir()
+	m := newTestManager(t, Options{DataDir: dir, DefaultConvDir: filepath.Join(dir, "default")})
+	source, err := m.Create("Source")
+	require.NoError(t, err)
+	uploads := filepath.Join(m.DataDirFor(source.ID), "uploads")
+	require.NoError(t, os.MkdirAll(uploads, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(uploads, "kept.png"), []byte("existing"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(uploads, "missing.pdf.attachment.json"), []byte("{}"), 0o600))
+	src := m.Get(source.ID).MessageStore
+	_, err = src.Add(stores.AddMessageOptions{
+		Role: "user", Body: "history", ImageURLs: []string{"missing.png", "kept.png"},
+		AttachmentFilenames: []string{"missing.pdf"},
+		Attachments:         []types.AttachmentMetadata{{StoredFilename: "missing.pdf", OriginalFilename: "Report.pdf", Kind: "document"}, {StoredFilename: "kept.png", Kind: "image"}},
+	})
+	require.NoError(t, err)
+	fork, err := m.ForkConversation(source.ID)
+	require.NoError(t, err)
+	copied := m.Get(fork.ID).MessageStore.All()
+	require.Len(t, copied, 1)
+	require.Equal(t, "history", copied[0].Body)
+	assert.Equal(t, []string{"kept.png"}, copied[0].ImageURLs)
+	assert.Empty(t, copied[0].AttachmentFilenames)
+	require.Len(t, copied[0].Attachments, 1)
+	require.Equal(t, "kept.png", copied[0].Attachments[0].StoredFilename)
+	assert.NoFileExists(t, filepath.Join(m.DataDirFor(fork.ID), "uploads", "missing.pdf.attachment.json"))
+	assert.Len(t, src.All()[0].Attachments, 2)
+	assert.FileExists(t, filepath.Join(uploads, "missing.pdf.attachment.json"))
 }
