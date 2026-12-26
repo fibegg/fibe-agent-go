@@ -1,6 +1,7 @@
 package stores
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -39,8 +40,9 @@ type snapshotFailure struct {
 // A new request never reached the provider. Recovery must first prove the
 // request was removed, without changing any prior receipt or cancellation.
 type failedAdmission struct {
-	requestID string
-	guard     *generationMetadata
+	requestID    string
+	guard        *generationMetadata
+	priorHistory *[sha256.Size]byte
 }
 
 func canonicalStorePath(p string) string {
@@ -817,6 +819,39 @@ func (s *MessageStore) rememberFailure(failure snapshotFailure) {
 	unavailablePaths[key] = &failure
 }
 
+// rollbackDigest identifies the exact plaintext of an open history file. The
+// ordinary writer escapes HTML characters, whereas the checkpoint writer does
+// not. Both writers encrypt with fresh randomness. Only failed admissions pay
+// for reading the previous publication and comparing the rollback.
+func (s *MessageStore) rollbackDigest(f *os.File) (string, *[sha256.Size]byte) {
+	version, err := FDFileVersion(f.Fd())
+	if err != nil {
+		return "", nil
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return "", nil
+	}
+	if after, err := FDFileVersion(f.Fd()); err != nil || after != version {
+		return "", nil
+	}
+	data := raw
+	if s.opts.EncryptionKey != "" {
+		plain, err := crypto.DecryptData(string(raw), s.opts.EncryptionKey)
+		if err != nil {
+			return "", nil
+		}
+		data = []byte(plain)
+	}
+	if bytes.ContainsAny(data, "<>&") {
+		var escaped bytes.Buffer
+		json.HTMLEscape(&escaped, data)
+		data = escaped.Bytes()
+	}
+	digest := sha256.Sum256(data)
+	return version, &digest
+}
+
 // PrepareDelivery retries a failed snapshot or rolled-back new admission.
 // Reads and background workers never lift a latch. Failures after acceptance
 // remain closed until retirement or restart.
@@ -844,6 +879,23 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 		if err != nil || dir != failure.directory {
 			return false
 		}
+		// Flush replaced the file. Only a live rollback to the entire previously
+		// confirmed history can carry its reply proof onto that replacement.
+		var recoveredFile string
+		if restore && failure.admission != nil && failure.admission.priorHistory != nil {
+			f, err := os.Open(s.storePath)
+			if err != nil {
+				return false
+			}
+			version, digest := s.rollbackDigest(f)
+			_ = f.Close()
+			if digest == nil {
+				return false
+			}
+			if *digest == *failure.admission.priorHistory {
+				recoveredFile = version
+			}
+		}
 		meta, err := s.readGenerationMetadataNoLock()
 		if err != nil || meta == nil || meta.Generation != generation || (meta.Publication != nil && meta.Publication.Directory != dir) {
 			return false
@@ -862,8 +914,17 @@ func (s *MessageStore) PrepareDelivery(generation string) bool {
 		unavailablePathsMu.RLock()
 		current := unavailablePaths[key] == failure
 		unavailablePathsMu.RUnlock()
-		if !current || !restore || !meta.Unconfirmed {
+		if !current || !restore {
 			return current
+		}
+
+		if recoveredFile != "" && meta.Publication != nil {
+			meta.Publication.File = recoveredFile
+			if ok, err := s.matchesPublication(meta.Publication); err != nil || !ok {
+				return false
+			}
+		} else if !meta.Unconfirmed {
+			return true
 		}
 		meta.Unconfirmed = false
 		data, err := marshalCompactNoEscape(meta)
@@ -2134,6 +2195,7 @@ func (s *MessageStore) checkpoint(
 
 		var rollback func()
 		var recoveryGuard *generationMetadata
+		var priorFile *os.File
 		var directory string
 
 		fail := func(err error, holdingProofMu bool) error {
@@ -2146,9 +2208,15 @@ func (s *MessageStore) checkpoint(
 				return err
 			}
 			if holdingProofMu && opts.newRequestID != "" && rollback == nil && recoveryGuard != nil {
+				admission := &failedAdmission{requestID: opts.newRequestID, guard: recoveryGuard}
+				if priorFile != nil {
+					if version, digest := s.rollbackDigest(priorFile); version == recoveryGuard.Publication.File {
+						admission.priorHistory = digest
+					}
+				}
 				s.rememberFailure(snapshotFailure{
 					writer: s.writerID, directory: directory, generation: generation,
-					admission: &failedAdmission{requestID: opts.newRequestID, guard: recoveryGuard},
+					admission: admission,
 				})
 				return err
 			}
@@ -2246,6 +2314,14 @@ func (s *MessageStore) checkpoint(
 		}
 
 		if canPublish {
+			// A failed confirmation can leave the new file at the active path.
+			// Keep the previous inode available until this admission finishes.
+			if opts.newRequestID != "" && previous != nil {
+				if f, err := os.Open(s.storePath); err == nil {
+					priorFile = f
+					defer f.Close()
+				}
+			}
 			recoveryGuard = &generationMetadata{
 				Generation:  metadata.Generation,
 				Publication: previous,

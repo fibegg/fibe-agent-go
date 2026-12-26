@@ -1207,3 +1207,171 @@ func TestFailedNewAdmissionRequiresRollbackAndOriginalProof(t *testing.T) {
 		})
 	}
 }
+
+func TestAdmissionRecoveryPreservesRepliesAcrossRestart(t *testing.T) {
+	for phase, name := range []string{"success", "guard", "history", "confirmation"} {
+		for _, prior := range []bool{false, true} {
+			for _, suspend := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/prior=%t/suspend=%t", name, prior, suspend), func(t *testing.T) {
+					checkAdmissionRestart(t, phase, prior, suspend)
+				})
+			}
+		}
+	}
+}
+
+func checkAdmissionRestart(t *testing.T, phase int, prior, suspend bool) {
+	t.Helper()
+	dir := t.TempDir()
+	var key string
+	if suspend {
+		key = "encrypted"
+	}
+	s := openTestMessageStore(t, dir, key)
+	gen, err := s.DeliveryGeneration()
+	require.NoError(t, err)
+	var replies []types.StoredMessage
+	complete := func(id, body string) {
+		t.Helper()
+		require.NoError(t, s.MarkRequestRunning(id))
+		reply, err := s.Add(AddMessageOptions{Role: "assistant", Body: body, ReplyRequestID: id})
+		require.NoError(t, err)
+		require.NoError(t, s.CommitScheduledReply(id, reply.ID, func() bool { return s.MatchesGeneration(gen) }))
+		replies = append(replies, reply)
+	}
+	if prior {
+		id, _ := admitHelper(t, s, gen, "first")
+		require.NoError(t, s.FlushRequestAdmission(gen))
+		complete(id, "first <reply> & text")
+		if suspend {
+			require.NoError(t, s.Close())
+			s = openTestMessageStore(t, dir, key)
+		}
+	}
+	peer := openTestMessageStore(t, dir, key)
+	req := ScheduledRequestAdmission{RequestID: uuid.NewString(), StoreGeneration: gen, Text: "next", Fingerprint: "next", BusyPolicy: "queue"}
+
+	rename := s.fs.rename
+	var calls int
+	s.fs.rename = func(from, to string) error {
+		calls++
+		if calls == phase {
+			return errors.New("publication interrupted")
+		}
+		return rename(from, to)
+	}
+	msg, err := s.AdmitScheduledRequest(req)
+	s.fs.rename = rename
+	if phase != 0 {
+		require.ErrorContains(t, err, "publication interrupted")
+		_, found := s.GetByID(req.RequestID)
+		require.False(t, found)
+		_, committed := s.GetCommittedRequestState(req.RequestID, gen)
+		require.False(t, committed)
+		require.False(t, peer.PrepareDelivery(gen))
+		require.False(t, s.PrepareDelivery(uuid.NewString()))
+		if suspend {
+			// A rolled-back retirement may resume the writer, but a paused one cannot recover.
+			require.NoError(t, s.Quiesce())
+			require.False(t, s.PrepareDelivery(gen))
+			s.Resume()
+		}
+		require.False(t, s.CanAcceptDelivery(gen))
+		require.True(t, s.PrepareDelivery(gen))
+		require.True(t, s.PrepareDelivery(gen))
+		history := readDurableHistory(t, dir, key)
+		require.Len(t, history, 2*len(replies))
+		for _, row := range history {
+			require.NotEqual(t, req.RequestID, row.ID)
+		}
+		for _, reply := range replies {
+			state, ok := s.GetCommittedRequestState(reply.ReplyRequestID, gen)
+			require.True(t, ok)
+			require.Equal(t, &reply.ID, state.ReplyMessageID)
+		}
+		msg, err = s.AdmitScheduledRequest(req)
+	}
+	require.NoError(t, err)
+	require.Equal(t, req.RequestID, msg.ID)
+	replay := req
+	replay.RequestID = strings.ToUpper(req.RequestID)
+	duplicate, err := s.AdmitScheduledRequest(replay)
+	require.NoError(t, err)
+	require.Equal(t, msg.ID, duplicate.ID)
+	replay.Fingerprint = "different"
+	_, err = s.AdmitScheduledRequest(replay)
+	require.ErrorIs(t, err, ErrRequestIDConflict)
+	replay.StoreGeneration = uuid.NewString()
+	_, err = s.AdmitScheduledRequest(replay)
+	require.ErrorIs(t, err, ErrStoreGenerationChanged)
+
+	complete(msg.ID, "next response")
+	if suspend {
+		require.NoError(t, s.Quiesce())
+	}
+	require.NoError(t, s.Close())
+	reopened := openTestMessageStore(t, dir, key)
+	require.Len(t, readDurableHistory(t, dir, key), 2*len(replies))
+	for _, reply := range replies {
+		state, ok := reopened.GetCommittedRequestState(reply.ReplyRequestID, gen)
+		require.True(t, ok)
+		require.Equal(t, "completed", state.ExecutionState)
+		require.Equal(t, &reply.ID, state.ReplyMessageID)
+		saved, ok := reopened.GetByID(reply.ID)
+		require.True(t, ok)
+		require.Equal(t, reply.ReplyRequestID, saved.ReplyRequestID)
+		require.Equal(t, reply.Body, saved.Body)
+	}
+}
+
+func TestAdmissionRecoveryDoesNotRenewUnprovedReplies(t *testing.T) {
+	for _, name := range []string{"previous file replaced", "reply edited during rollback", "restart with unconfirmed guard"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTestMessageStore(t, dir)
+			gen, err := s.DeliveryGeneration()
+			require.NoError(t, err)
+			id, _ := admitHelper(t, s, gen, "first")
+			require.NoError(t, s.FlushRequestAdmission(gen))
+			require.NoError(t, s.MarkRequestRunning(id))
+			reply, err := s.Add(AddMessageOptions{Role: "assistant", Body: "answer", ReplyRequestID: id})
+			require.NoError(t, err)
+			require.NoError(t, s.CommitScheduledReply(id, reply.ID, func() bool { return s.MatchesGeneration(gen) }))
+			if name == "previous file replaced" {
+				// Even byte-identical history no longer has a current publication.
+				original, err := os.ReadFile(s.StorePath())
+				require.NoError(t, err)
+				other := filepath.Join(dir, "other.json")
+				require.NoError(t, os.WriteFile(other, original, 0600))
+				require.NoError(t, os.Rename(other, s.StorePath()))
+			}
+			req := ScheduledRequestAdmission{RequestID: uuid.NewString(), StoreGeneration: gen, Text: "again", Fingerprint: "again"}
+			rename := s.fs.rename
+			s.fs.rename = func(from, to string) error {
+				if to == s.StorePath() {
+					return errors.New("publication interrupted")
+				}
+				return rename(from, to)
+			}
+			_, err = s.AdmitScheduledRequest(req)
+			s.fs.rename = rename
+			require.ErrorContains(t, err, "publication interrupted")
+			switch name {
+			case "reply edited during rollback":
+				require.True(t, s.UpdateBody(reply.ID, "revised text"))
+			case "restart with unconfirmed guard":
+				require.NoError(t, s.Close())
+				ClearUnavailablePathForTests(s.StorePath())
+				s = openTestMessageStore(t, dir)
+				require.NoError(t, s.ReconcileInterruptedPublication())
+			}
+			require.True(t, s.PrepareDelivery(gen))
+			_, err = s.AdmitScheduledRequest(req)
+			require.NoError(t, err)
+			state, ok := openTestMessageStore(t, dir).GetCommittedRequestState(id, gen)
+			require.True(t, ok)
+			require.Equal(t, "completed", state.ExecutionState)
+			require.Nil(t, state.ReplyMessageID)
+		})
+	}
+}
