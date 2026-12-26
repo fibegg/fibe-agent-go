@@ -16,10 +16,13 @@ import (
 
 // Options configures a SequentialJSONWriter.
 type Options struct {
-	FilePath       string
-	Debounce       time.Duration
-	EncryptionKey  string
-	GetSnapshot    func() any
+	FilePath      string
+	Debounce      time.Duration
+	EncryptionKey string
+	GetSnapshot   func() any
+	// WriteSnapshot can replace the default JSON write for stores with a
+	// companion publication file. It runs on the same queue as checkpoints.
+	WriteSnapshot  func() error
 	OnWriteFailure func(err error)
 }
 
@@ -121,22 +124,11 @@ func (w *SequentialJSONWriter) performWrite() error {
 		return nil
 	}
 
-	snap := w.opts.GetSnapshot()
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		w.recordError(err)
-		return err
+	write := w.opts.WriteSnapshot
+	if write == nil {
+		write = w.writeJSON
 	}
-	payload := string(data)
-	if w.opts.EncryptionKey != "" {
-		payload, err = crypto.EncryptData(payload, w.opts.EncryptionKey)
-		if err != nil {
-			w.recordError(err)
-			return err
-		}
-	}
-
-	if err := WriteAtomically(w.opts.FilePath, []byte(payload), w.opts.OnWriteFailure); err != nil {
+	if err := write(); err != nil {
 		w.recordError(err)
 		return err
 	}
@@ -145,6 +137,22 @@ func (w *SequentialJSONWriter) performWrite() error {
 	w.writeError = nil
 	w.resultMu.Unlock()
 	return nil
+}
+
+func (w *SequentialJSONWriter) writeJSON() error {
+	snap := w.opts.GetSnapshot()
+	data, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload := string(data)
+	if w.opts.EncryptionKey != "" {
+		payload, err = crypto.EncryptData(payload, w.opts.EncryptionKey)
+		if err != nil {
+			return err
+		}
+	}
+	return WriteAtomically(w.opts.FilePath, []byte(payload), w.opts.OnWriteFailure)
 }
 
 func (w *SequentialJSONWriter) recordError(err error) {

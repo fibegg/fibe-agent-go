@@ -174,6 +174,11 @@ type MessageStore struct {
 	proofMu sync.Mutex
 	mu      sync.RWMutex
 
+	// Protected by proofMu. An ordinary write can retain a current publication
+	// only if it preserves every attributed request and reply from that file.
+	attributionFile   string
+	attributionDigest string
+
 	messages            []*types.StoredMessage
 	indexByID           map[string]*types.StoredMessage
 	corruptHistory      bool
@@ -235,17 +240,7 @@ func NewMessageStore(opts MessageStoreOptions) *MessageStore {
 	s.writer = persistence.NewSequentialJSONWriter(persistence.Options{
 		FilePath:      s.storePath,
 		Debounce:      200 * time.Millisecond,
-		EncryptionKey: opts.EncryptionKey,
-		GetSnapshot: func() any {
-			s.mu.Lock()
-			snap := make([]types.StoredMessage, len(s.messages))
-			for i, m := range s.messages {
-				snap[i] = CloneStoredMessage(*m)
-			}
-			s.flushedSeq = s.writeSeq
-			s.mu.Unlock()
-			return snap
-		},
+		WriteSnapshot: s.writeOrdinarySnapshot,
 		OnWriteFailure: func(error) {
 			// The snapshot did not reach the disk, so the next flush has to write again.
 			s.mu.Lock()
@@ -268,7 +263,13 @@ func NewMessageStore(opts MessageStoreOptions) *MessageStore {
 }
 
 func (s *MessageStore) loadInitial() error {
-	raw, err := os.ReadFile(s.storePath)
+	f, err := os.Open(s.storePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	file, _ := FDFileVersion(f.Fd())
+	raw, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
@@ -290,6 +291,109 @@ func (s *MessageStore) loadInitial() error {
 		s.messages = append(s.messages, &cp)
 	}
 	s.rebuildIndexLocked()
+	if current, err := FDFileVersion(f.Fd()); err == nil && current == file {
+		s.attributionFile = file
+		s.attributionDigest = s.attributionDigestLocked()
+	}
+	return nil
+}
+
+// Hash whole rows, including reply ownership, body and structured payload.
+// Only histories with reply links need the extra check.
+func (s *MessageStore) attributionDigestLocked() string {
+	if !s.containsAttribution {
+		return ""
+	}
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	linked := false
+	for _, m := range s.messages {
+		if !hasAttribution(m) {
+			continue
+		}
+		if m.ApiRequest != nil && m.ApiRequest.ReplyMessageID != "" {
+			linked = true
+		}
+		if err := enc.Encode(m); err != nil {
+			return ""
+		}
+	}
+	if !linked {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// A plain web turn or a debounced edit does not certify any new receipt.
+// Rebind a proven, unchanged set of attributed rows to the replacement file
+// only after the history and its containing directory have been synced.
+func (s *MessageStore) writeOrdinarySnapshot() error {
+	s.proofMu.Lock()
+	defer s.proofMu.Unlock()
+
+	s.mu.RLock()
+	if s.retired || s.closed {
+		s.mu.RUnlock()
+		return ErrStoreRetired
+	}
+	if s.corruptHistory {
+		s.mu.RUnlock()
+		return ErrHistoryUnavailable
+	}
+	data, err := json.MarshalIndent(s.messages, "", "  ")
+	digest := s.attributionDigestLocked()
+	seq := s.writeSeq
+	s.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	payload := string(data)
+	if s.opts.EncryptionKey != "" {
+		payload, err = crypto.EncryptData(payload, s.opts.EncryptionKey)
+		if err != nil {
+			return err
+		}
+	}
+
+	var carry *generationMetadata
+	if digest != "" && digest == s.attributionDigest && !s.lookupUnavailable() {
+		meta, err := s.readGenerationMetadataNoLock()
+		if err == nil && meta != nil && !meta.Unconfirmed && meta.Publication != nil &&
+			meta.Publication.File == s.attributionFile && meta.Publication.ReceiptStates != nil {
+			if ok, err := s.matchesPublication(meta.Publication); err == nil && ok {
+				carry = meta
+			}
+		}
+	}
+	file, err := s.writeDurably(s.storePath, payload, digest != "", true)
+	if err != nil {
+		return err
+	}
+	s.attributionFile, s.attributionDigest = file, digest
+	if carry != nil {
+		current, err := s.readGenerationMetadataNoLock()
+		if err != nil {
+			return err
+		}
+		if reflect.DeepEqual(current, carry) && !s.lookupUnavailable() {
+			carry.Publication.File = file
+			if ok, err := s.matchesPublication(carry.Publication); err != nil || !ok {
+				return ErrHistoryUnavailable
+			}
+			proof, err := marshalCompactNoEscape(carry)
+			if err != nil {
+				return err
+			}
+			if _, err := s.writeDurably(s.generationPath, string(proof), false, false); err != nil {
+				return err
+			}
+		}
+	}
+	s.mu.Lock()
+	if seq > s.flushedSeq {
+		s.flushedSeq = seq
+	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -1761,9 +1865,19 @@ func (s *MessageStore) FlushRequestAdmission(generation string) error {
 	})
 }
 
-// FlushCompletedTurn durably checkpoints messages.json without modifying generation proofs.
+// FlushCompletedTurn persists an ordinary turn without admitting a request.
 func (s *MessageStore) FlushCompletedTurn() error {
-	return s.checkpoint("", nil, checkpointOptions{})
+	s.mu.RLock()
+	blocked := s.retired || s.suspended || s.closed
+	corrupt := s.corruptHistory
+	s.mu.RUnlock()
+	if corrupt {
+		return ErrHistoryUnavailable
+	}
+	if blocked {
+		return ErrStoreClosed
+	}
+	return s.writer.Flush(true)
 }
 
 // SaveRequestOutcome durably persists outcome onto request id's receipt.
@@ -2342,6 +2456,7 @@ func (s *MessageStore) checkpoint(
 			rollback = apply()
 		}
 		jsonBytes, mErr := marshalIndentNoEscape(s.messages)
+		digest := s.attributionDigestLocked()
 		snapSeq := s.writeSeq
 		s.mu.Unlock()
 		if mErr != nil {
@@ -2396,6 +2511,7 @@ func (s *MessageStore) checkpoint(
 			if _, wErr := s.writeDurably(s.generationPath, string(confirmedJSON), false, false); wErr != nil {
 				return fail(wErr, true)
 			}
+			s.attributionFile, s.attributionDigest = file, digest
 		}
 		return nil
 	})
