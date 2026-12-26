@@ -628,7 +628,7 @@ func (o *Orchestrator) GetRuntimeStatus(includeDeliveryScope bool, conversationI
 		IsProcessing:  o.IsProcessing(),
 		QueueCount:    o.QueueCount(),
 		LastError:     o.LastError(),
-		ProviderUsage: o.ProviderUsageSnapshot(),
+		ProviderUsage: provider.UsageForAPI(o.ProviderUsageSnapshot()),
 	}
 	if includeDeliveryScope {
 		scope := o.ResolveDeliveryScope(conversationID, true)

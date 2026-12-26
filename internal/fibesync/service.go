@@ -20,6 +20,7 @@ import (
 
 	"github.com/fibegg/fibe-agent-go/internal/logger"
 	"github.com/fibegg/fibe-agent-go/internal/persistence"
+	"github.com/fibegg/fibe-agent-go/internal/provider"
 	"github.com/fibegg/fibe-agent-go/internal/types"
 	"github.com/google/uuid"
 )
@@ -294,19 +295,18 @@ type FibeSyncService struct {
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
-	mu              sync.Mutex
-	stopped         bool
-	pendingSyncs    map[string]*pendingSync
-	synced          map[string]map[string]syncedItem
-	notBefore       map[string]time.Time
-	hasPendingUsage bool
-	pendingUsage    *types.ProviderUsageSnapshot
-	syncingUsage    bool
-	mobileQueues    map[string]*mobileQueue
-	mobilePending   int
-	activeUploads   int
-	activeWorkers   int
-	workersIdle     chan struct{}
+	mu            sync.Mutex
+	stopped       bool
+	pendingSyncs  map[string]*pendingSync
+	synced        map[string]map[string]syncedItem
+	notBefore     map[string]time.Time
+	pendingUsage  []byte
+	syncingUsage  bool
+	mobileQueues  map[string]*mobileQueue
+	mobilePending int
+	activeUploads int
+	activeWorkers int
+	workersIdle   chan struct{}
 
 	// stateWriter is nil without a state file. savedUnsent is what the file holds, and unsent what it held at the
 	// start until ResendUnsent has run.
@@ -598,14 +598,13 @@ func (s *FibeSyncService) SyncProviderUsage(snapshot *types.ProviderUsageSnapsho
 	if !s.cfg.IsFibeSyncEnabled() {
 		return
 	}
-	var cloned *types.ProviderUsageSnapshot
-	if snapshot != nil {
-		if b, err := json.Marshal(snapshot); err == nil {
-			var copySnap types.ProviderUsageSnapshot
-			if json.Unmarshal(b, &copySnap) == nil {
-				cloned = &copySnap
-			}
-		}
+	// Freeze the body before enqueueing. An encoding error must never replace
+	// a pending observation with an explicit null (credential change).
+	body, err := marshalJSONNoEscape(struct {
+		ProviderUsage *types.ProviderUsageSnapshot `json:"provider_usage"`
+	}{ProviderUsage: provider.UsageForAPI(snapshot)})
+	if err != nil {
+		return
 	}
 
 	s.mu.Lock()
@@ -613,8 +612,7 @@ func (s *FibeSyncService) SyncProviderUsage(snapshot *types.ProviderUsageSnapsho
 		s.mu.Unlock()
 		return
 	}
-	s.pendingUsage = cloned
-	s.hasPendingUsage = true
+	s.pendingUsage = body
 	if !s.syncingUsage {
 		s.syncingUsage = true
 		s.beginWorkerLocked()
@@ -627,27 +625,19 @@ func (s *FibeSyncService) flushProviderUsageLoop() {
 	defer s.endWorker()
 	for {
 		s.mu.Lock()
-		if s.stopped || !s.hasPendingUsage {
+		if s.stopped || s.pendingUsage == nil {
 			s.syncingUsage = false
 			s.mu.Unlock()
 			return
 		}
-		snap := s.pendingUsage
+		body := s.pendingUsage
 		s.pendingUsage = nil
-		s.hasPendingUsage = false
 		s.mu.Unlock()
 
 		apiUrl := s.cfg.GetFibeApiUrl()
 		apiKey := s.cfg.GetFibeApiKey()
 		agentID := s.cfg.GetFibeAgentId()
 		if apiUrl == "" || apiKey == "" || agentID == "" {
-			continue
-		}
-
-		body, err := marshalJSONNoEscape(struct {
-			ProviderUsage *types.ProviderUsageSnapshot `json:"provider_usage"`
-		}{ProviderUsage: snap})
-		if err != nil {
 			continue
 		}
 
@@ -739,7 +729,6 @@ func (s *FibeSyncService) Close() {
 			p.timer = nil
 		}
 	}
-	s.hasPendingUsage = false
 	s.pendingUsage = nil
 	stateChanged := len(s.savedUnsent)+len(s.unsent)+len(s.pendingSyncs) > 0
 	done := s.workersIdle

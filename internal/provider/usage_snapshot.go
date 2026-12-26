@@ -274,6 +274,38 @@ func windowSortOrder(id string) int {
 	}
 }
 
+func higherPriorityWindow(a, b types.UsageWindow) bool {
+	exA, exB := isWindowExhausted(a), isWindowExhausted(b)
+	if exA != exB {
+		return exA
+	}
+	if a.RemainingPercent != b.RemainingPercent {
+		return a.RemainingPercent < b.RemainingPercent
+	}
+	ordA, ordB := windowSortOrder(a.ID), windowSortOrder(b.ID)
+	if ordA != ordB {
+		return ordA < ordB
+	}
+	return a.WindowSeconds < b.WindowSeconds
+}
+
+// UsageForAPI applies the Fibe API's eight-window limit to runtime responses
+// and callbacks. Keep the highest-priority restrictions and retain the whole
+// observation in the Agent so a later reset can promote another window.
+func UsageForAPI(snap *types.ProviderUsageSnapshot) *types.ProviderUsageSnapshot {
+	const maxWindows = 8
+	if snap == nil || len(snap.Windows) <= maxWindows {
+		return snap
+	}
+	out := *snap
+	ranked := append([]types.UsageWindow(nil), snap.Windows...)
+	sort.SliceStable(ranked, func(i, j int) bool { return higherPriorityWindow(ranked[i], ranked[j]) })
+	out.Windows = ranked[:maxWindows:maxWindows]
+	id := out.Windows[0].ID
+	out.PrimaryWindowID = &id
+	return &out
+}
+
 // NormalizeUsage selects primary_window_id and derives overall status.
 func NormalizeUsage(snap types.ProviderUsageSnapshot) types.ProviderUsageSnapshot {
 	if snap.Windows == nil {
@@ -281,24 +313,13 @@ func NormalizeUsage(snap types.ProviderUsageSnapshot) types.ProviderUsageSnapsho
 	}
 	snap.PrimaryWindowID = nil
 	if len(snap.Windows) > 0 {
-		sorted := make([]types.UsageWindow, len(snap.Windows))
-		copy(sorted, snap.Windows)
-		sort.SliceStable(sorted, func(i, j int) bool {
-			a, b := sorted[i], sorted[j]
-			exA, exB := isWindowExhausted(a), isWindowExhausted(b)
-			if exA != exB {
-				return exA
+		primary := snap.Windows[0]
+		for _, w := range snap.Windows[1:] {
+			if higherPriorityWindow(w, primary) {
+				primary = w
 			}
-			if a.RemainingPercent != b.RemainingPercent {
-				return a.RemainingPercent < b.RemainingPercent
-			}
-			ordA, ordB := windowSortOrder(a.ID), windowSortOrder(b.ID)
-			if ordA != ordB {
-				return ordA < ordB
-			}
-			return a.WindowSeconds < b.WindowSeconds
-		})
-		id := sorted[0].ID
+		}
+		id := primary.ID
 		snap.PrimaryWindowID = &id
 	}
 

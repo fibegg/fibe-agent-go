@@ -324,7 +324,7 @@ func (s *ProviderUsageService) GetSnapshot() *types.ProviderUsageSnapshot {
 
 // GetResponse returns the HTTP response envelope for GET /api/provider-usage.
 func (s *ProviderUsageService) GetResponse() UsageResponse {
-	return UsageResponse{ProviderUsage: s.GetSnapshot()}
+	return UsageResponse{ProviderUsage: provider.UsageForAPI(s.GetSnapshot())}
 }
 
 // RecordPassiveUpdate merges a passive provider usage snapshot into the current state,
@@ -639,7 +639,7 @@ func (s *ProviderUsageService) Refresh(ctx context.Context, force bool) *types.P
 
 // RefreshResponse returns the HTTP response envelope for POST /api/provider-usage/refresh.
 func (s *ProviderUsageService) RefreshResponse(ctx context.Context, force bool) UsageResponse {
-	return UsageResponse{ProviderUsage: s.Refresh(ctx, force)}
+	return UsageResponse{ProviderUsage: provider.UsageForAPI(s.Refresh(ctx, force))}
 }
 
 func (s *ProviderUsageService) runRefreshProbe(

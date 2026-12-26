@@ -1017,6 +1017,31 @@ func TestNothingOfADeletedConversationIsCopiedToFibe(t *testing.T) {
 	assert.Zero(t, sent.Load())
 }
 
+func TestUsageHTTPResponsesFitAPIWindowLimit(t *testing.T) {
+	h := newTestHarness(t)
+	snap := provider.NewUsageSnapshot("gemini", "oauth")
+	snap.Kind = "subscription"
+	for i := 1; i <= 9; i++ {
+		snap.Windows = append(snap.Windows, provider.BuildUsageWindow(int64(i*15), float64(i), nil, "", ""))
+	}
+	snap.Windows[8].Status = "rejected"
+	h.usageSvc.RecordPassiveUpdate(snap)
+	for _, got := range []*types.ProviderUsageSnapshot{
+		h.orch.GetRuntimeStatus(false, "").ProviderUsage,
+		h.usageSvc.GetResponse().ProviderUsage,
+		h.usageSvc.RefreshResponse(context.Background(), false).ProviderUsage,
+	} {
+		require.NotNil(t, got)
+		require.Len(t, got.Windows, 8)
+		require.Equal(t, "exhausted", got.Status)
+		require.Equal(t, "window_135m", *got.PrimaryWindowID)
+		require.Equal(t, *got.PrimaryWindowID, got.Windows[0].ID)
+	}
+	stored := h.usageSvc.GetSnapshot()
+	require.Len(t, stored.Windows, 9)
+	require.Equal(t, "window_15m", stored.Windows[0].ID)
+}
+
 func TestRuntimeStatusLiveStateAndModelOptions(t *testing.T) {
 	h := newTestHarness(t)
 

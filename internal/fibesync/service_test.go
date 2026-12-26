@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fibegg/fibe-agent-go/internal/provider"
 	"github.com/fibegg/fibe-agent-go/internal/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -639,6 +642,47 @@ func TestNotifyMobileOrderRetryAndProviderUsageCoalescing(t *testing.T) {
 	require.Contains(t, usageBodies[0], `"status":"healthy"`)
 	require.Equal(t, `{"provider_usage":null}`, usageBodies[1])
 	usageMu.Unlock()
+}
+
+func TestUsageCallbackBoundsWindowsAndNeverClearsOnEncodingError(t *testing.T) {
+	bodies := make(chan string, 3)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies <- string(b)
+	}))
+	defer srv.Close()
+	svc := NewService(StaticConfig{SyncEnabled: true, APIURL: srv.URL, APIKey: "test", AgentID: "id"}, fastOptions())
+	defer svc.Close()
+
+	snap := provider.NewUsageSnapshot("gemini", "oauth")
+	snap.Kind = "subscription"
+	for i := 1; i <= 9; i++ {
+		snap.Windows = append(snap.Windows, provider.BuildUsageWindow(int64(i*15), float64(i), nil, "", ""))
+	}
+	snap = provider.NormalizeUsage(snap)
+	svc.SyncProviderUsage(&snap)
+	require.NoError(t, svc.Flush(context.Background()))
+	require.Len(t, bodies, 1)
+	var body struct {
+		Snapshot *types.ProviderUsageSnapshot `json:"provider_usage"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(<-bodies), &body))
+	require.NotNil(t, body.Snapshot)
+	assert.Len(t, body.Snapshot.Windows, 8)
+	assert.Equal(t, "window_135m", *body.Snapshot.PrimaryWindowID)
+	assert.Equal(t, 9.0, body.Snapshot.Windows[0].UsedPercent)
+	assert.Len(t, snap.Windows, 9)
+	assert.Equal(t, 1.0, snap.Windows[0].UsedPercent)
+
+	snap.Windows = snap.Windows[:1]
+	snap.Windows[0].UsedPercent = math.NaN()
+	svc.SyncProviderUsage(&snap)
+	require.NoError(t, svc.Flush(context.Background()))
+	require.Empty(t, bodies, "an unencodable sample must not generate a clear request")
+	svc.SyncProviderUsage(nil)
+	require.NoError(t, svc.Flush(context.Background()))
+	require.Len(t, bodies, 1)
+	require.JSONEq(t, `{"provider_usage":null}`, <-bodies)
 }
 
 func TestFlushCatchesEditDuringUploadAndPreservesRetryBackoff(t *testing.T) {
