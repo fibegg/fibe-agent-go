@@ -24,6 +24,27 @@ export interface PlaygroundStats {
   hasGitRepo: boolean;
 }
 
+const EMPTY_STATS: PlaygroundStats = {
+  fileCount: 0,
+  totalLines: 0,
+  hasGitRepo: false,
+};
+
+async function loadStats(signal: AbortSignal): Promise<PlaygroundStats | null> {
+  try {
+    const res = await apiRequest(API_PATHS.PLAYGROUNDS_STATS, { signal });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<PlaygroundStats>;
+    return {
+      fileCount: data.fileCount ?? 0,
+      totalLines: data.totalLines ?? 0,
+      hasGitRepo: data.hasGitRepo === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function flattenEntries(entries: PlaygroundTreeEntry[]): PlaygroundEntryItem[] {
   const out: PlaygroundEntryItem[] = [];
   for (const e of entries) {
@@ -53,74 +74,53 @@ export function usePlaygroundFiles(): {
   const [tree, setTree] = useState<PlaygroundTreeEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [stats, setStats] = useState<PlaygroundStats>({
-    fileCount: 0,
-    totalLines: 0,
-    hasGitRepo: false,
-  });
+  const [stats, setStats] = useState<PlaygroundStats>(EMPTY_STATS);
+  const requestRef = useRef<AbortController | null>(null);
 
   const entries = useMemo(() => sortEntries(flattenEntries(tree)), [tree]);
 
   const refetch = useCallback(async () => {
+    requestRef.current?.abort();
+    const request = new AbortController();
+    requestRef.current = request;
+    const { signal } = request;
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest(API_PATHS.PLAYGROUNDS);
-      if (res.status === 401) {
-        setTree([]);
-        return;
+      const res = await apiRequest(API_PATHS.PLAYGROUNDS, { signal });
+      if (signal.aborted) return;
+      if (!res.ok && res.status !== 401) throw new Error('Failed to load playgrounds');
+      const data = res.status === 401 ? [] : await res.json();
+      if (signal.aborted) return;
+      const next = Array.isArray(data) ? data : [];
+      setTree(next);
+      if (next.length === 0) {
+        setStats(EMPTY_STATS);
+      } else {
+        // Keep statistics tied to this tree, without blocking the sidebar.
+        void loadStats(signal).then((value) => {
+          if (value && !signal.aborted) setStats(value);
+        });
       }
-      if (!res.ok) throw new Error('Failed to load playgrounds');
-      const data = (await res.json()) as PlaygroundTreeEntry[];
-      setTree(Array.isArray(data) ? data : []);
     } catch (e) {
-      // Don't clear tree on random network errors so the sidebar doesn't collapse
-      setError(e instanceof Error ? e.message : 'Failed to load');
+      // Keep the last tree on transient network failures.
+      if (!signal.aborted) setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void refetch();
+    return () => requestRef.current?.abort();
   }, [refetch]);
 
   useEffect(() => {
-    if (tree.length > 0 || loading) return;
-    const id = setInterval(() => void refetch(), REFETCH_WHEN_EMPTY_MS);
+    if (loading) return;
+    const delay = tree.length === 0 ? REFETCH_WHEN_EMPTY_MS : POLL_INTERVAL_MS;
+    const id = setInterval(() => void refetch(), delay);
     return () => clearInterval(id);
   }, [tree.length, loading, refetch]);
-
-  useEffect(() => {
-    if (tree.length === 0) return;
-    const id = setInterval(() => void refetch(), POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [tree.length, refetch]);
-
-  const fetchStats = useCallback(async () => {
-    try {
-      const res = await apiRequest(API_PATHS.PLAYGROUNDS_STATS);
-      if (res.ok) {
-        const data = (await res.json()) as Partial<PlaygroundStats>;
-        setStats({
-          fileCount: data.fileCount ?? 0,
-          totalLines: data.totalLines ?? 0,
-          hasGitRepo: data.hasGitRepo === true,
-        });
-      }
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchStats();
-  }, [fetchStats]);
-
-  useEffect(() => {
-    if (tree.length === 0) return;
-    void fetchStats();
-  }, [tree, fetchStats]);
 
   const refetchRef = useRef(refetch);
   refetchRef.current = refetch;

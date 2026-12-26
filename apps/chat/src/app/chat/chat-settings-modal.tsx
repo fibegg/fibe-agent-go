@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Activity,
@@ -150,6 +150,7 @@ export function ChatSettingsModal({
   const [syncSettings, setSyncSettings] = useState<FibeSyncSettings | null>(
     null,
   );
+  const syncQueue = useRef<Partial<FibeSyncSettings>[]>([]);
   const [syncSaving, setSyncSaving] = useState(false);
   const [rawDrawerOpen, setRawDrawerOpen] = useState(false);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
@@ -172,7 +173,8 @@ export function ChatSettingsModal({
   }, [open, isStandalone]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || syncQueue.current.length) return;
+    setSyncSettings(null);
     let cancelled = false;
     apiRequest(API_PATHS.FIBE_SYNC_SETTINGS)
       .then((r) => (r.ok ? r.json() : null))
@@ -189,22 +191,32 @@ export function ChatSettingsModal({
 
   if (!open) return null;
 
-  const updateSyncSetting = (key: keyof FibeSyncSettings, value: boolean) => {
+  const updateSyncSetting = async (key: keyof FibeSyncSettings, value: boolean) => {
     if (!syncSettings) return;
-    const next = { ...syncSettings, [key]: value };
-    setSyncSettings(next);
+    const queue = syncQueue.current;
+    queue.push({ [key]: value });
+    setSyncSettings((prev) => prev && { ...prev, [key]: value });
+    if (queue.length > 1) return;
+
+    // Each PATCH returns all settings. Apply changes in click order and
+    // overlay outstanding clicks on the last confirmed server state.
     setSyncSaving(true);
-    apiRequest(API_PATHS.FIBE_SYNC_SETTINGS, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ [key]: value }),
-    })
-      .then((r) =>
-        r.ok ? r.json() : Promise.reject(new Error('Failed to save sync setting')),
-      )
-      .then((data: FibeSyncSettings) => setSyncSettings(data))
-      .catch(() => setSyncSettings(syncSettings))
-      .finally(() => setSyncSaving(false));
+    let confirmed = syncSettings;
+    while (queue.length) {
+      try {
+        const response = await apiRequest(API_PATHS.FIBE_SYNC_SETTINGS, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(queue[0]),
+        });
+        if (response.ok) confirmed = await response.json();
+      } catch {
+        // Roll back only this change, preserving pending edits.
+      }
+      queue.shift();
+      setSyncSettings(Object.assign({}, confirmed, ...queue));
+    }
+    setSyncSaving(false);
   };
 
   const handleAuthClick = () => {
@@ -450,7 +462,7 @@ export function ChatSettingsModal({
                       icon={icon}
                       checked={syncSettings?.[key] ?? false}
                       disabled={!syncSettings}
-                      onChange={(checked) => updateSyncSetting(key, checked)}
+                      onChange={(checked) => void updateSyncSetting(key, checked)}
                     />
                   ))}
                 </div>

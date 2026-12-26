@@ -141,4 +141,50 @@ describe('usePlaygroundFiles', () => {
       expect((fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(callCountAfterMount);
     });
   });
+  it('discards an old tree after a newer refresh, even during JSON decoding', async () => {
+    let finish!: (data: unknown) => void;
+    const slowBody = new Promise((resolve) => { finish = resolve; });
+    const decode = vi.fn(() => slowBody);
+    let count = 0;
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      if (String(url).includes('stats')) return Response.json({ fileCount: 1 });
+      if (++count === 1) return { ok: true, json: decode } as unknown as Response;
+      return Response.json([{ path: 'current', name: 'current', type: 'file' }]);
+    });
+    const { result } = renderHook(usePlaygroundFiles);
+    await waitFor(() => expect(decode).toHaveBeenCalled());
+    await act(async () => { await result.current.refetch(); });
+    await act(async () => {
+      finish([{ path: 'old', name: 'old', type: 'file' }]);
+    });
+    expect(result.current.entries.map((entry) => entry.path)).toEqual(['current']);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBeNull();
+  });
+
+  it.each([200, 401])('clears counts on unlink and ignores late stats (%i)', async (status) => {
+    let finish!: (response: Response) => void;
+    const late = new Promise<Response>((resolve) => { finish = resolve; });
+    let mode: 'initial' | 'late' | 'empty' = 'initial';
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      if (String(url).includes('stats')) {
+        return mode === 'initial'
+          ? Response.json({ fileCount: 3, totalLines: 5, hasGitRepo: true })
+          : late;
+      }
+      return mode === 'empty'
+        ? Response.json([], { status })
+        : Response.json([{ path: 'ok', name: 'ok', type: 'file' }]);
+    });
+    const { result } = renderHook(usePlaygroundFiles);
+    await waitFor(() => expect(result.current.stats.fileCount).toBe(3));
+    mode = 'late';
+    await act(async () => { await result.current.refetch(); });
+    mode = 'empty';
+    await act(async () => { await result.current.refetch(); });
+    await act(async () => { finish(Response.json({ fileCount: 22, totalLines: 109 })); });
+    expect(result.current.entries).toEqual([]);
+    expect(result.current.stats).toEqual({ fileCount: 0, totalLines: 0, hasGitRepo: false });
+    expect(result.current.loading).toBe(false);
+  });
 });

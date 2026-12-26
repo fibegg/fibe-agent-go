@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ChatSettingsModal } from './chat-settings-modal';
 import { CHAT_STATES } from './chat-state';
 import { API_PATHS } from '@shared/api-paths';
@@ -128,6 +128,46 @@ describe('ChatSettingsModal', () => {
     expect(scrollTrack?.className).toContain('overflow-x-auto');
     expect(scrollTrack?.className).toContain('whitespace-nowrap');
     expect(scrollTrack?.className).not.toContain('truncate');
+  });
+
+  it('applies rapid sync changes in order and rolls back only failed updates', async () => {
+    const { apiRequest } = await import('../api-url');
+    const saved = { messages: true, activity: true, rawProviders: true, rawProviderCapture: true };
+    const changes: unknown[] = [];
+    const finish: Array<(r: Response) => void> = [];
+    vi.mocked(apiRequest).mockImplementation(async (url, opts) => {
+      if (url !== API_PATHS.FIBE_SYNC_SETTINGS) return Response.json({});
+      if (opts?.method !== 'PATCH') return Response.json(saved);
+      changes.push(JSON.parse(String(opts.body)));
+      return new Promise<Response>((resolve) => finish.push(resolve));
+    });
+    render(
+      <ChatSettingsModal
+        open={true}
+        onClose={vi.fn()}
+        state={CHAT_STATES.AUTHENTICATED}
+        onStartAuth={vi.fn()}
+        onReauthenticate={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    );
+    openTab(/sync & data/i);
+    const [messages, activity] = screen.getAllByRole('switch');
+    await waitFor(() => expect(messages.getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(messages);
+    fireEvent.click(activity);
+    fireEvent.click(messages);
+    expect(changes).toEqual([{ messages: false }]);
+    expect(messages.getAttribute('aria-checked')).toBe('true');
+    expect(activity.getAttribute('aria-checked')).toBe('false');
+    await act(async () => { finish[0](Response.json({ ...saved, messages: false })); });
+    expect(changes[1]).toEqual({ activity: false });
+    expect(messages.getAttribute('aria-checked')).toBe('true');
+    await act(async () => { finish[1](Response.json({ ...saved, messages: false, activity: false })); });
+    expect(changes[2]).toEqual({ messages: true });
+    await act(async () => { finish[2](new Response(null, { status: 503 })); });
+    expect(messages.getAttribute('aria-checked')).toBe('false');
+    expect(activity.getAttribute('aria-checked')).toBe('false');
   });
 
   it('downloads the original export with or without requestId from Sync & Data tab', async () => {

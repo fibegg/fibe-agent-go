@@ -52,10 +52,11 @@ export function useWorkspaceDrop({
               `Workspace upload failed for ${file.name}: ${res.status}`,
             );
           }
+          return res.ok;
         }),
       );
 
-      const anySuccess = results.some((r) => r.status === 'fulfilled');
+      const anySuccess = results.some((r) => r.status === 'fulfilled' && r.value);
       if (anySuccess) {
         onUploaded?.();
       }
