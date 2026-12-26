@@ -305,6 +305,7 @@ export function ChatPage() {
   type LocalToolItem =
     | {
         kind: 'ask';
+        revision?: number;
         questionId: string;
         question: string;
         placeholder?: string;
@@ -319,16 +320,23 @@ export function ChatPage() {
         cancelLabel?: string;
       };
 
+  const promptRevision = useRef(0);
   const [localToolItems, setLocalToolItems] = useState<LocalToolItem[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const handleLocalToolEvent = useCallback((data: ServerMessage) => {
     if (data.type === 'prompt_closed' && data.promptId) {
       setLocalToolItems(prev => prev.filter(i => !('questionId' in i) || i.questionId !== data.promptId));
+    } else if (data.type === 'error' && data.error === 'invalid_answers' && data.promptId) {
+      const revision = ++promptRevision.current;
+      setLocalToolItems((prev) => prev.map((item) =>
+        item.kind === 'ask' && item.questionId === data.promptId ? { ...item, revision } : item,
+      ));
     } else if (data.type === 'pending_prompts_snapshot') {
+      const revision = ++promptRevision.current;
       setLocalToolItems([
         ...(data.pendingPrompts ?? []).map(prompt => prompt.kind === 'question'
-          ? { kind: 'ask' as const, questionId: prompt.promptId, question: prompt.question, placeholder: prompt.placeholder, suggestions: prompt.suggestions, questions: prompt.questions }
+          ? { kind: 'ask' as const, revision, questionId: prompt.promptId, question: prompt.question, placeholder: prompt.placeholder, suggestions: prompt.suggestions, questions: prompt.questions }
           : { kind: 'confirm' as const, questionId: prompt.promptId, message: prompt.message, confirmLabel: prompt.confirmLabel, cancelLabel: prompt.cancelLabel }),
       ]);
     } else if (data.type === 'ask_user_prompt' && data.questionId && data.question) {
@@ -1668,7 +1676,7 @@ export function ChatPage() {
             {localToolItems.map((item) => {
               if (item.kind === 'ask') {
                 if (item.questions?.length) return (
-                  <QuestionForm key={item.questionId} questions={item.questions} id={item.questionId}
+                  <QuestionForm key={item.questionId} questions={item.questions} id={item.questionId} revision={item.revision}
                     onAnswer={answers => send({
                       action: WS_ACTION.ANSWER_USER_QUESTION, questionId: item.questionId, promptId: item.questionId,
                       ...(answers ? { answers } : { skipped: true }),

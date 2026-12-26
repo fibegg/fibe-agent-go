@@ -772,6 +772,22 @@ describe('useChatWebSocket message handlers', () => {
     );
   });
 
+  it('routes invalid form answers back to the affected prompt without aborting the turn', async () => {
+    const onLocal = vi.fn();
+    const { result } = renderHook(
+      () => useChatWebSocket(undefined, undefined, undefined, undefined, undefined, undefined, onLocal),
+      { wrapper },
+    );
+    await act(async () => { await Promise.resolve(); });
+    const error = { type: 'error', statusCode: 400, error: 'invalid_answers', promptId: 'db' };
+    act(() => {
+      messageHandler?.({ data: JSON.stringify({ type: 'stream_start' }) } as MessageEvent);
+      messageHandler?.({ data: JSON.stringify(error) } as MessageEvent);
+    });
+    expect(onLocal).toHaveBeenLastCalledWith(error);
+    expect(result.current.state).toBe(CHAT_STATES.AWAITING_RESPONSE);
+  });
+
   it('attempts automatic sign-in once and honors cancellation and explicit retries', async () => {
     const { result } = renderHook(() => useChatWebSocket(), { wrapper });
     await act(async () => { await Promise.resolve(); });

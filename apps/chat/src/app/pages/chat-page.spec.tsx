@@ -528,6 +528,36 @@ describe('ChatPage', () => {
     );
   });
 
+  it('keeps form answers editable when a pending prompt returns or an answer is rejected', async () => {
+    await act(async () => { render(<MemoryRouter><ChatPage /></MemoryRouter>); });
+    const callback = vi.mocked(useChatWebSocket).mock.calls.at(-1)?.[6];
+    const send = vi.mocked(useChatWebSocket).mock.results.at(-1)?.value.send;
+    const restore = () => act(() => callback?.({ type: 'pending_prompts_snapshot', pendingPrompts: [{
+      promptId: 'db', questionId: 'db', kind: 'question', question: 'Choose a database', placeholder: '',
+      questions: [{ id: 'one', prompt: 'Database?', options: [{ label: 'SQLite' }, { label: 'Postgres' }], allowCustomText: false, multiSelect: false }],
+    }] }));
+    restore();
+    fireEvent.click(screen.getByRole('radio', { name: 'SQLite' }));
+    const submit = screen.getByRole('button', { name: 'Submit answer' }) as HTMLButtonElement;
+    fireEvent.click(submit);
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(submit);
+    expect(send.mock.calls.filter(([msg]: [{ action: string }]) => msg.action === 'answer_user_question')).toHaveLength(1);
+    restore();
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    expect(submit.disabled).toBe(true);
+    act(() => callback?.({ type: 'error', statusCode: 400, error: 'invalid_answers', promptId: 'other' }));
+    expect(submit.disabled).toBe(true);
+    act(() => callback?.({ type: 'error', statusCode: 400, error: 'invalid_answers', promptId: 'db' }));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: 'Postgres' }));
+    fireEvent.click(submit);
+    expect(send).toHaveBeenLastCalledWith({ action: 'answer_user_question', questionId: 'db', promptId: 'db', answers: [['Postgres']] });
+    act(() => callback?.({ type: 'prompt_closed', promptId: 'db' }));
+    expect(screen.queryByRole('button', { name: 'Submit answer' })).toBeNull();
+  });
+
   it('lets the user edit a suggested reply before sending a plain text answer', () => {
     render(<MemoryRouter><ChatPage /></MemoryRouter>);
     const callback = vi.mocked(useChatWebSocket).mock.calls.at(-1)?.[6];

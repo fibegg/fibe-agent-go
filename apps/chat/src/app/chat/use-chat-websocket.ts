@@ -360,6 +360,10 @@ export function useChatWebSocket(
         setState(CHAT_STATES.UNAUTHENTICATED);
       },
       error: (d) => {
+        if (d.statusCode === 400 && d.error === 'invalid_answers' && d.promptId) {
+          onLocalToolEventRef.current?.(d);
+          return;
+        }
         if (d.statusCode === 409 && d.error === 'stale_prompt') {
           void refreshPrompts();
           return;

@@ -4,10 +4,12 @@ import { useT } from '../../i18n';
 
 export function QuestionForm({
   id,
+  revision = 0,
   questions,
   onAnswer,
 }: {
   id: string;
+  revision?: number;
   questions: FormQuestion[];
   onAnswer: (answers: string[][] | null) => void;
 }) {
@@ -16,13 +18,16 @@ export function QuestionForm({
     questions.map(() => []),
   );
   const [custom, setCustom] = useState<string[]>(() => questions.map(() => ''));
-  const [sent, setSent] = useState(false);
+  // A fresh pending snapshot or invalid-answer response allows a retry.
+  // Keep the choices and block duplicate submissions until then.
+  const [sentRevision, setSentRevision] = useState<number | null>(null);
+  const sent = sentRevision === revision;
   const answers = picked.map((row, i) => [
     ...new Set([...row, custom[i].trim()].filter(Boolean)),
   ]);
   const send = (values: string[][] | null) => {
     if (sent) return;
-    setSent(true);
+    setSentRevision(revision);
     onAnswer(values);
   };
   return (

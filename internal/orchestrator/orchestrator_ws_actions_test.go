@@ -245,6 +245,42 @@ func TestWSActions_AuthModelEffortModeUsageResetAndPrompts(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestWSInvalidFormAnswersAcknowledgeThePromptAndAllowRetry(t *testing.T) {
+	h := newTestHarness(t)
+	conv, err := h.convMgr.Create("Form")
+	require.NoError(t, err)
+	sess, err := h.orch.SessionRegistry().Create(conv.ID, true)
+	require.NoError(t, err)
+	sub := sess.Subscribe(32)
+	defer sub.Unsubscribe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan types.PromptAnswer, 1)
+	go func() {
+		done <- h.localMCP.AskForm(ctx, []types.FormQuestion{{
+			ID: "db", Prompt: "Database?", Options: []types.FormOption{{Label: "SQLite"}},
+		}}, conv.ID)
+	}()
+	ask, _ := waitForEvent(t, sub, types.WSEventAskUserPrompt, 2*time.Second)
+	id := ask.Data["promptId"].(string)
+	reply := WSClientMessage{Action: types.WSActionAnswerUserQuestion, PromptID: id, Answers: [][]string{{"unlisted"}}}
+	require.NoError(t, h.orch.HandleClientMessage(sess, reply))
+	rejected, _ := waitForEvent(t, sub, types.WSEventError, 2*time.Second)
+	require.Equal(t, "invalid_answers", rejected.Data["error"])
+	require.Equal(t, 400, rejected.Data["statusCode"])
+	require.Equal(t, id, rejected.Data["promptId"])
+	require.Len(t, h.orch.PendingPrompts(conv.ID), 1)
+	reply.Answers = [][]string{{"SQLite"}}
+	require.NoError(t, h.orch.HandleClientMessage(sess, reply))
+	select {
+	case answer := <-done:
+		require.Equal(t, reply.Answers, answer.Answers)
+	case <-time.After(2 * time.Second):
+		t.Fatal("corrected answer did not reach provider")
+	}
+	require.Empty(t, h.orch.PendingPrompts(conv.ID))
+}
+
 func TestWSActions_ChatQueueSteerSubmitStoryAndInterrupt(t *testing.T) {
 	turnStarted := make(chan struct{})
 	releaseTurn := make(chan struct{})

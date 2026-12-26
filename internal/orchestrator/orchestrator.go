@@ -1188,6 +1188,16 @@ func (o *Orchestrator) HandleClientMessage(ctx *SessionContext, msg WSClientMess
 			})
 			return nil
 		}
+		if errors.Is(err, mcp.ErrInvalidAnswers) && msg.Action == types.WSActionAnswerUserQuestion {
+			id := msg.PromptID
+			if id == "" {
+				id = msg.QuestionID
+			}
+			ctx.Send(types.WSEventError, map[string]any{
+				"error": "invalid_answers", "statusCode": 400, "promptId": id,
+			})
+			return nil
+		}
 		if errors.Is(err, mcp.ErrStalePrompt) &&
 			(msg.Action == types.WSActionAnswerUserQuestion || msg.Action == types.WSActionConfirmActionResponse) {
 			ctx.Send(types.WSEventError, map[string]any{
