@@ -9,6 +9,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -596,4 +597,38 @@ func TestInterruptRetiresPiGenerationBeforeAnotherTurnCanEnter(t *testing.T) {
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	require.Equal(t, generation, runtime.generation)
+}
+
+func TestDispatchedIdleCallbackCannotRetireAnAcquiredPiProcess(t *testing.T) {
+	r := NewRuntime()
+	rpc := &PiRPCProcess{exited: make(chan struct{})}
+	close(rpc.exited)
+	r.current = &runtimeEntry{rpc: rpc, fingerprint: "same"}
+	defer r.Stop(false)
+	r.Release(rpc)
+	old := r.idleTimer
+	require.NotNil(t, old)
+	actual, err := r.Acquire(context.Background(), "same", nil)
+	require.NoError(t, err)
+	require.Same(t, rpc, actual)
+	// Replay an already-dispatched callback after reacquisition and again
+	// after the second turn releases its own timer.
+	expire := func(timer *time.Timer) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.expireIdleLocked(timer)
+	}
+	expire(old)
+	require.True(t, rpc.Alive())
+	require.NotNil(t, r.current)
+	r.Release(actual)
+	latest := r.idleTimer
+	require.NotSame(t, old, latest)
+	expire(old)
+	require.Same(t, latest, r.idleTimer)
+	require.NotNil(t, r.current)
+	expire(latest)
+	<-r.closing
+	require.Nil(t, r.current)
+	require.False(t, rpc.Alive())
 }

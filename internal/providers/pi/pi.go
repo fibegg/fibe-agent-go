@@ -123,11 +123,17 @@ func (r *PiRuntime) Release(rpc *PiRPCProcess) {
 	idle = time.AfterFunc(5*time.Minute, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.idleTimer == idle {
-			r.stopLocked(false)
-		}
+		r.expireIdleLocked(idle)
 	})
 	r.idleTimer = idle
+}
+
+// Stop may have lost a race with a callback that was already dispatched.
+// Only the current release can expire this runtime.
+func (r *PiRuntime) expireIdleLocked(idle *time.Timer) {
+	if idle != nil && r.idleTimer == idle {
+		r.stopLocked(false)
+	}
 }
 
 func (r *PiRuntime) stopLocked(interrupt bool) chan struct{} {
