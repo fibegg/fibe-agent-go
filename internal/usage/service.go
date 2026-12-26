@@ -167,6 +167,8 @@ type ProviderUsageService struct {
 	mu                         sync.Mutex
 	closed                     bool
 	listeners                  map[uint64]Listener
+	notifications              []pendingNotification
+	notifying                  bool
 	nextListenerID             uint64
 	snapshot                   *types.ProviderUsageSnapshot
 	identity                   string
@@ -253,6 +255,7 @@ func (s *ProviderUsageService) Close() {
 		s.rolloverTimer = nil
 	}
 	clear(s.listeners)
+	s.notifications = nil
 	s.generation++
 }
 
@@ -282,10 +285,9 @@ func (s *ProviderUsageService) Subscribe(listener Listener) func() {
 // GetGeneration checks for credential changes and returns the current generation counter.
 func (s *ProviderUsageService) GetGeneration() int64 {
 	s.mu.Lock()
-	listeners, snap := s.checkCredentialsLocked()
+	s.checkCredentialsLocked()
 	gen := s.generation
-	s.mu.Unlock()
-	notifyListeners(listeners, snap)
+	s.unlockAndNotify()
 	return gen
 }
 
@@ -300,25 +302,16 @@ func (s *ProviderUsageService) NotBeforeMs() int64 {
 // persistence if needed, and returns a deep copy of the current snapshot (or nil).
 func (s *ProviderUsageService) GetSnapshot() *types.ProviderUsageSnapshot {
 	s.mu.Lock()
-	var pending []pendingNotification
-	if ls, snap := s.checkCredentialsLocked(); len(ls) > 0 {
-		pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-	}
+	s.checkCredentialsLocked()
 	if s.snapshot != nil {
 		rolled := provider.ApplyWindowRollover(*s.snapshot, s.now().UnixMilli())
-		if ls, snap := s.publishLocked(&rolled, false); len(ls) > 0 {
-			pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-		}
+		s.publishLocked(&rolled, false)
 	}
 	if s.persistencePending {
 		s.persistLocked()
 	}
 	out := cloneSnapshot(s.snapshot)
-	s.mu.Unlock()
-
-	for _, n := range pending {
-		notifyListeners(n.listeners, n.snapshot)
-	}
+	s.unlockAndNotify()
 	return out
 }
 
@@ -331,28 +324,20 @@ func (s *ProviderUsageService) GetResponse() UsageResponse {
 // accumulating session token/cost usage and preserving sparse fields across updates.
 func (s *ProviderUsageService) RecordPassiveUpdate(update types.ProviderUsageSnapshot, generation ...int64) {
 	s.mu.Lock()
-	var pending []pendingNotification
-	if ls, snap := s.checkCredentialsLocked(); len(ls) > 0 {
-		pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-	}
+	s.checkCredentialsLocked()
 	expectedGen := s.generation
 	if len(generation) > 0 {
 		expectedGen = generation[0]
 	}
 	if expectedGen != s.generation || s.credentialChangeInProgress {
-		s.mu.Unlock()
-		for _, n := range pending {
-			notifyListeners(n.listeners, n.snapshot)
-		}
+		s.unlockAndNotify()
 		return
 	}
 
 	// Ensure current snapshot has rollover applied before merging.
 	if s.snapshot != nil {
 		rolled := provider.ApplyWindowRollover(*s.snapshot, s.now().UnixMilli())
-		if ls, snap := s.publishLocked(&rolled, false); len(ls) > 0 {
-			pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-		}
+		s.publishLocked(&rolled, false)
 	}
 	current := s.snapshot
 	var previous *types.ProviderUsageSnapshot
@@ -360,6 +345,19 @@ func (s *ProviderUsageService) RecordPassiveUpdate(update types.ProviderUsageSna
 		previous = current
 	}
 
+	// A slower turn may report an earlier sample for the same window.
+	// Keep its additional windows and incremental accounting, but never
+	// rewind a newer observation. A tie still follows publication order.
+	if previous != nil && len(previous.Windows) > 0 && len(update.Windows) > 0 {
+		observed, obsErr := time.Parse(time.RFC3339Nano, update.ObservedAt)
+		latest, latestErr := time.Parse(time.RFC3339Nano, previous.ObservedAt)
+		if obsErr == nil && latestErr == nil && observed.Before(latest) {
+			stale := update
+			update = *cloneSnapshot(previous)
+			update.Windows = mergeWindows(&stale, previous.Windows)
+			update.SessionUsage = stale.SessionUsage
+		}
+	}
 	mergedWindows := mergeWindows(previous, update.Windows)
 
 	kind := update.Kind
@@ -427,14 +425,8 @@ func (s *ProviderUsageService) RecordPassiveUpdate(update types.ProviderUsageSna
 	merged.SessionUsage = provider.AddSessionUsage(prevSession, update.SessionUsage)
 
 	finalSnap := provider.ApplyWindowRollover(merged, s.now().UnixMilli())
-	if ls, snap := s.publishLocked(&finalSnap, false); len(ls) > 0 {
-		pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-	}
-	s.mu.Unlock()
-
-	for _, n := range pending {
-		notifyListeners(n.listeners, n.snapshot)
-	}
+	s.publishLocked(&finalSnap, false)
+	s.unlockAndNotify()
 }
 
 // AccumulateSessionUsage adds per-turn token/cost accounting onto the active usage snapshot.
@@ -465,19 +457,13 @@ func (s *ProviderUsageService) AccumulateSessionUsage(usage types.SessionUsageMe
 // or auth_required status without persisting any raw provider text.
 func (s *ProviderUsageService) RecordQuotaFailure(output string, generation ...int64) {
 	s.mu.Lock()
-	var pending []pendingNotification
-	if ls, snap := s.checkCredentialsLocked(); len(ls) > 0 {
-		pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-	}
+	s.checkCredentialsLocked()
 	expectedGen := s.generation
 	if len(generation) > 0 {
 		expectedGen = generation[0]
 	}
 	if expectedGen != s.generation || s.credentialChangeInProgress {
-		s.mu.Unlock()
-		for _, n := range pending {
-			notifyListeners(n.listeners, n.snapshot)
-		}
+		s.unlockAndNotify()
 		return
 	}
 
@@ -497,18 +483,13 @@ func (s *ProviderUsageService) RecordQuotaFailure(output string, generation ...i
 		}
 	}
 	if !isAuth && quotaErr == nil {
-		s.mu.Unlock()
-		for _, n := range pending {
-			notifyListeners(n.listeners, n.snapshot)
-		}
+		s.unlockAndNotify()
 		return
 	}
 
 	if s.snapshot != nil {
 		rolled := provider.ApplyWindowRollover(*s.snapshot, s.now().UnixMilli())
-		if ls, snap := s.publishLocked(&rolled, false); len(ls) > 0 {
-			pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-		}
+		s.publishLocked(&rolled, false)
 	}
 
 	var current types.ProviderUsageSnapshot
@@ -526,10 +507,7 @@ func (s *ProviderUsageService) RecordQuotaFailure(output string, generation ...i
 	}
 
 	if equalStrPtr(current.QuotaError, quotaErr) && current.Status == status {
-		s.mu.Unlock()
-		for _, n := range pending {
-			notifyListeners(n.listeners, n.snapshot)
-		}
+		s.unlockAndNotify()
 		return
 	}
 
@@ -537,23 +515,16 @@ func (s *ProviderUsageService) RecordQuotaFailure(output string, generation ...i
 	current.Status = status
 	current.Source = "quota_failure"
 	current.ObservedAt = s.now().UTC().Format("2006-01-02T15:04:05.000Z")
-	if ls, snap := s.publishLocked(&current, false); len(ls) > 0 {
-		pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-	}
-	s.mu.Unlock()
-
-	for _, n := range pending {
-		notifyListeners(n.listeners, n.snapshot)
-	}
+	s.publishLocked(&current, false)
+	s.unlockAndNotify()
 }
 
 // BeginCredentialChange suspends passive/refresh writes and clears cached usage while credentials rotate.
 func (s *ProviderUsageService) BeginCredentialChange() {
 	s.mu.Lock()
 	s.credentialChangeInProgress = true
-	ls, snap := s.clearLocked()
-	s.mu.Unlock()
-	notifyListeners(ls, snap)
+	s.clearLocked()
+	s.unlockAndNotify()
 }
 
 // FinishCredentialChange re-enables usage recording after credential rotation completes.
@@ -567,18 +538,17 @@ func (s *ProviderUsageService) FinishCredentialChange() {
 func (s *ProviderUsageService) Clear() {
 	s.mu.Lock()
 	s.credentialChangeInProgress = false
-	ls, snap := s.clearLocked()
-	s.mu.Unlock()
-	notifyListeners(ls, snap)
+	s.clearLocked()
+	s.unlockAndNotify()
 }
 
-func (s *ProviderUsageService) clearLocked() ([]Listener, *types.ProviderUsageSnapshot) {
+func (s *ProviderUsageService) clearLocked() {
 	s.generation++
 	s.inFlight = nil
 	s.hasLastRefresh = false
 	s.lastRefreshAt = time.Time{}
 	s.notBeforeMs = s.now().UnixMilli()
-	return s.publishLocked(nil, true)
+	s.publishLocked(nil, true)
 }
 
 // Refresh probes the active strategy for fresh provider usage, coalescing concurrent callers
@@ -715,16 +685,10 @@ func (s *ProviderUsageService) runRefreshProbe(
 	}
 
 	s.mu.Lock()
-	var pending []pendingNotification
-	if ls, snap := s.checkCredentialsLocked(); len(ls) > 0 {
-		pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-	}
+	s.checkCredentialsLocked()
 	if gen != s.generation {
 		result = cloneSnapshot(s.snapshot)
-		s.mu.Unlock()
-		for _, n := range pending {
-			notifyListeners(n.listeners, n.snapshot)
-		}
+		s.unlockAndNotify()
 		return
 	}
 
@@ -737,9 +701,7 @@ func (s *ProviderUsageService) runRefreshProbe(
 	}
 	if s.snapshot != nil {
 		rolled := provider.ApplyWindowRollover(*s.snapshot, nowMs)
-		if ls, snap := s.publishLocked(&rolled, false); len(ls) > 0 {
-			pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-		}
+		s.publishLocked(&rolled, false)
 	}
 	latest := s.snapshot
 	latestChanged := !reflect.DeepEqual(latest, cachedCopy)
@@ -749,10 +711,7 @@ func (s *ProviderUsageService) runRefreshProbe(
 	}
 	if latest != nil && latestChanged && previous == nil {
 		result = cloneSnapshot(latest)
-		s.mu.Unlock()
-		for _, n := range pending {
-			notifyListeners(n.listeners, n.snapshot)
-		}
+		s.unlockAndNotify()
 		return
 	}
 
@@ -814,15 +773,9 @@ func (s *ProviderUsageService) runRefreshProbe(
 	merged.Source = "manual_refresh"
 
 	finalSnap := provider.ApplyWindowRollover(merged, nowMs)
-	if ls, snap := s.publishLocked(&finalSnap, false); len(ls) > 0 {
-		pending = append(pending, pendingNotification{listeners: ls, snapshot: snap})
-	}
+	s.publishLocked(&finalSnap, false)
 	result = cloneSnapshot(s.snapshot)
-	s.mu.Unlock()
-
-	for _, n := range pending {
-		notifyListeners(n.listeners, n.snapshot)
-	}
+	s.unlockAndNotify()
 }
 
 type pendingNotification struct {
@@ -843,16 +796,15 @@ func (s *ProviderUsageService) currentIdentity() string {
 	return CredentialIdentity(files)
 }
 
-func (s *ProviderUsageService) checkCredentialsLocked() ([]Listener, *types.ProviderUsageSnapshot) {
+func (s *ProviderUsageService) checkCredentialsLocked() {
 	id := s.currentIdentity()
 	if id != s.identity {
 		s.identity = id
-		return s.clearLocked()
+		s.clearLocked()
 	}
-	return nil, nil
 }
 
-func (s *ProviderUsageService) publishLocked(snapshot *types.ProviderUsageSnapshot, force bool) ([]Listener, *types.ProviderUsageSnapshot) {
+func (s *ProviderUsageService) publishLocked(snapshot *types.ProviderUsageSnapshot, force bool) {
 	var normalized *types.ProviderUsageSnapshot
 	if snapshot != nil {
 		normalized = cloneSnapshot(snapshot)
@@ -865,19 +817,19 @@ func (s *ProviderUsageService) publishLocked(snapshot *types.ProviderUsageSnapsh
 		if s.rolloverTimer == nil {
 			s.scheduleRolloverLocked()
 		}
-		return nil, nil
+		return
 	}
 	s.snapshot = normalized
 	s.persistLocked()
 	s.scheduleRolloverLocked()
 	if len(s.listeners) == 0 {
-		return nil, nil
+		return
 	}
 	ls := make([]Listener, 0, len(s.listeners))
 	for _, fn := range s.listeners {
 		ls = append(ls, fn)
 	}
-	return ls, cloneSnapshot(s.snapshot)
+	s.notifications = append(s.notifications, pendingNotification{listeners: ls, snapshot: cloneSnapshot(s.snapshot)})
 }
 
 func (s *ProviderUsageService) persistLocked() {
@@ -962,10 +914,27 @@ func (s *ProviderUsageService) scheduleRolloverLocked() {
 	})
 }
 
-func notifyListeners(listeners []Listener, snap *types.ProviderUsageSnapshot) {
-	for _, fn := range listeners {
-		fn(cloneSnapshot(snap))
+// unlockAndNotify drains in publication order. A subscriber may read the
+// service or enqueue another update, so no callback runs under the lock.
+// While a drain is active, other publishers only append to its queue.
+func (s *ProviderUsageService) unlockAndNotify() {
+	if s.notifying || len(s.notifications) == 0 {
+		s.mu.Unlock()
+		return
 	}
+	s.notifying = true
+	for len(s.notifications) != 0 {
+		next := s.notifications[0]
+		s.notifications[0] = pendingNotification{}
+		s.notifications = s.notifications[1:]
+		s.mu.Unlock()
+		for _, fn := range next.listeners {
+			fn(cloneSnapshot(next.snapshot))
+		}
+		s.mu.Lock()
+	}
+	s.notifying = false
+	s.mu.Unlock()
 }
 
 func sameScope(a, b types.ProviderUsageSnapshot) bool {

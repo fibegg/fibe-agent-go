@@ -474,3 +474,81 @@ func TestRefreshDoesNotTreatCalculatedRolloverAsProviderObservation(t *testing.T
 		})
 	}
 }
+
+func TestUsageNotificationsKeepPublicationOrderDuringSlowListener(t *testing.T) {
+	svc := NewService(Options{DataDir: t.TempDir()})
+	defer svc.Close()
+	firstSeen := make(chan struct{})
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	delivered := make(chan float64, 4)
+	svc.Subscribe(func(snap *types.ProviderUsageSnapshot) {
+		if snap == nil {
+			delivered <- -1
+			return
+		}
+		remaining := snap.Windows[0].RemainingPercent
+		if remaining == 90 {
+			close(firstSeen)
+			<-resume
+		}
+		delivered <- remaining
+		if remaining == 0 {
+			// A listener may re-enter the service. Clear must follow this event.
+			svc.Clear()
+		}
+	})
+	first := makeSubscription(provider.BuildUsageWindow(300, 10, nil, "", ""))
+	first.ObservedAt = "2026-02-11T00:00:00Z"
+	last := makeSubscription(provider.BuildUsageWindow(300, 100, nil, "", ""))
+	last.ObservedAt = "2026-02-11T00:00:01Z"
+	var workers sync.WaitGroup
+	workers.Go(func() { svc.RecordPassiveUpdate(first) })
+	select {
+	case <-firstSeen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing first observation")
+	}
+	secondDone := make(chan struct{})
+	workers.Go(func() { svc.RecordPassiveUpdate(last); close(secondDone) })
+	select {
+	case <-secondDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked update behind listener")
+	}
+	release()
+	workers.Wait()
+	close(delivered)
+	var values []float64
+	for v := range delivered {
+		values = append(values, v)
+	}
+	require.Equal(t, []float64{90, 0, -1}, values)
+	require.Nil(t, svc.GetSnapshot())
+}
+
+func TestOlderPassiveQuotaCannotReplaceNewerWindowOrLoseUsage(t *testing.T) {
+	svc := NewService(Options{DataDir: t.TempDir()})
+	defer svc.Close()
+	current := makeSubscription(provider.BuildUsageWindow(300, 100, nil, "", ""))
+	current.ObservedAt = "2026-02-11T00:00:01Z"
+	current.SessionUsage = provider.BuildSessionUsage(3, 2, 0, nil)
+	svc.RecordPassiveUpdate(current)
+	older := makeSubscription(provider.BuildUsageWindow(300, 10, nil, "", ""), provider.BuildUsageWindow(10080, 20, nil, "", ""))
+	older.ObservedAt = "2026-02-11T00:00:00Z"
+	older.SessionUsage = provider.BuildSessionUsage(4, 1, 0, nil)
+	svc.RecordPassiveUpdate(older)
+	snap := svc.GetSnapshot()
+	require.NotNil(t, snap)
+	require.Equal(t, current.ObservedAt, snap.ObservedAt)
+	require.Equal(t, "exhausted", snap.Status)
+	require.Len(t, snap.Windows, 2)
+	require.Zero(t, snap.Windows[0].RemainingPercent)
+	require.Equal(t, float64(80), snap.Windows[1].RemainingPercent)
+	require.Equal(t, int64(7), snap.SessionUsage.InputTokens)
+	tied := makeSubscription(provider.BuildUsageWindow(300, 25, nil, "", ""))
+	tied.ObservedAt = current.ObservedAt
+	svc.RecordPassiveUpdate(tied)
+	require.Equal(t, float64(75), svc.GetSnapshot().Windows[0].RemainingPercent)
+}

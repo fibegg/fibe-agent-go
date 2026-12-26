@@ -41,7 +41,12 @@ const DEFAULT_PROPS = {
 };
 
 describe('ChatHeader', () => {
-  it('shows provider quota and refresh in the unified 1-row header', () => {
+  it.each([
+    [15, '15%'],
+    [0.06, '0.1%'],
+    [0.04, '<0.1%'],
+    [0, '0%'],
+  ] as const)('shows provider quota and refresh in the unified 1-row header (%s remaining)', (remaining, label) => {
     const providerUsage: ProviderUsageSnapshot = {
       schema_version: 1,
       kind: 'subscription',
@@ -56,8 +61,8 @@ describe('ChatHeader', () => {
           id: 'seven_day',
           label: '7d',
           window_seconds: 604800,
-          used_percent: 85,
-          remaining_percent: 15,
+          used_percent: 100 - remaining,
+          remaining_percent: remaining,
           resets_at: null,
           status: 'allowed_warning',
         },
@@ -79,12 +84,12 @@ describe('ChatHeader', () => {
         onRefreshProviderUsage={refresh}
       />,
     );
-    const trigger = screen.getByLabelText('Provider usage · 7d 15%');
+    const trigger = screen.getByLabelText(`Provider usage · 7d ${label}`);
     const details = trigger.closest('details');
     expect(details).not.toBeNull();
     if (details) details.open = true;
     expect(screen.getByText('Claude Max')).toBeTruthy();
-    expect(screen.getByText('15% left')).toBeTruthy();
+    expect(screen.getByText(`${label} left`)).toBeTruthy();
     fireEvent.click(
       screen.getByRole('button', { name: 'Refresh provider usage' }),
     );

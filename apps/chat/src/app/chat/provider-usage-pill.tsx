@@ -21,6 +21,10 @@ export function ProviderUsagePill({
     style: 'percent',
     maximumFractionDigits: 1,
   });
+  const remainingLabel = (value: number) =>
+    value > 0 && value < 0.05
+      ? `<${percent.format(0.001)}`
+      : percent.format(value / 100);
   const integer = new Intl.NumberFormat(locale);
   const compact = new Intl.NumberFormat(locale, { notation: 'compact' });
   const primary = snapshot?.windows.find(
@@ -43,7 +47,7 @@ export function ProviderUsagePill({
     (!primary && status === 'exhausted' && !balanceLabel)
       ? t(`usage.status.${status}`)
       : primary
-        ? `${primary.label} ${percent.format(primary.remaining_percent / 100)}`
+        ? `${primary.label} ${remainingLabel(primary.remaining_percent)}`
         : (balanceLabel ??
           (session
             ? t('usage.tokenCount', {
@@ -111,7 +115,7 @@ export function ProviderUsagePill({
                   <span>{window.label}</span>
                   <span>
                     {t('usage.remaining', {
-                      value: percent.format(window.remaining_percent / 100),
+                      value: remainingLabel(window.remaining_percent),
                     })}
                   </span>
                 </div>
