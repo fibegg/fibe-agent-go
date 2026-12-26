@@ -1950,6 +1950,11 @@ func (o *Orchestrator) sendApiMessage(
 	}
 
 	requestedConvID := strings.TrimSpace(conversationID)
+	payload := busyPayload{
+		text: text, images: images, attachmentFilenames: attachmentFilenames,
+		busyPolicy: busyPolicy, admission: admission, responseFormat: responseFormat,
+		fromAPI: true,
+	}
 
 	// Fast-path busy check before auth.
 	o.reserveMu.Lock()
@@ -1961,14 +1966,7 @@ func (o *Orchestrator) sendApiMessage(
 	if busyTarget != nil {
 		busyTarget.IncQueuePreparations()
 		o.reserveMu.Unlock()
-		res, err := o.acceptBusyMessageWithPrepHeld(ctx, busyTarget, busyTarget, busyPayload{
-			text:                text,
-			images:              images,
-			attachmentFilenames: attachmentFilenames,
-			busyPolicy:          busyPolicy,
-			admission:           admission,
-			responseFormat:      responseFormat,
-		})
+		res, err := o.acceptBusyMessageWithPrepHeld(ctx, busyTarget, busyTarget, payload)
 		if err != nil {
 			return APISendResult{}, err
 		}
@@ -2024,14 +2022,7 @@ func (o *Orchestrator) sendApiMessage(
 	if busyTarget != nil {
 		busyTarget.IncQueuePreparations()
 		o.reserveMu.Unlock()
-		res, err := o.acceptBusyMessageWithPrepHeld(ctx, busyTarget, busyTarget, busyPayload{
-			text:                text,
-			images:              images,
-			attachmentFilenames: attachmentFilenames,
-			busyPolicy:          busyPolicy,
-			admission:           admission,
-			responseFormat:      responseFormat,
-		})
+		res, err := o.acceptBusyMessageWithPrepHeld(ctx, busyTarget, busyTarget, payload)
 		if err != nil {
 			return APISendResult{}, err
 		}
@@ -2048,7 +2039,14 @@ func (o *Orchestrator) sendApiMessage(
 		return APISendResult{Accepted: false, Error: types.ErrorCodeAgentBusy}, nil
 	}
 
-	prepared, err := o.addUserMessageAndEmit(sess, text, images, "", "", attachmentFilenames, admission)
+	return o.startReservedAPIMessage(sess, run, payload)
+}
+
+// Both idle admission and a busy-to-idle handoff acknowledge the saved user
+// message before the response finishes. The response outlives the HTTP request.
+func (o *Orchestrator) startReservedAPIMessage(sess *SessionContext, run *activeRun, payload busyPayload) (APISendResult, error) {
+	admission := payload.admission
+	prepared, err := o.addUserMessageAndEmit(sess, payload.text, payload.images, "", "", payload.attachmentFilenames, admission)
 	if err != nil {
 		o.clearActiveRun(sess, run)
 		sess.SetProcessing(false, nil)
@@ -2106,7 +2104,7 @@ func (o *Orchestrator) sendApiMessage(
 			prepared.audioFilename,
 			prepared.attachmentFilenames,
 			reqMsgID,
-			responseFormat,
+			payload.responseFormat,
 			owner,
 			replyEligible,
 			run,
@@ -2524,6 +2522,7 @@ type busyPayload struct {
 	responseFormat      json.RawMessage
 	busyPolicy          BusyPolicy
 	admission           *apiAdmission
+	fromAPI             bool
 }
 
 func (o *Orchestrator) handleWSSendChatMessage(ctx context.Context, sess *SessionContext, msg WSClientMessage) error {
@@ -2531,49 +2530,28 @@ func (o *Orchestrator) handleWSSendChatMessage(ctx context.Context, sess *Sessio
 		sess.Send(types.WSEventError, map[string]any{"message": missingUpload})
 		return nil
 	}
+	policy := msg.BusyPolicy
+	if policy == "" {
+		policy = BusyPolicyQueue
+	}
+	payload := busyPayload{
+		text: msg.Text, images: msg.Images, audio: msg.Audio, audioFilename: msg.AudioFilename,
+		attachmentFilenames: msg.AttachmentFilenames, busyPolicy: policy, responseFormat: msg.ResponseFormat,
+	}
 	o.reserveMu.Lock()
 	processing := o.sessions.ReservedForConversation(sess.ConversationID())
 	if processing != nil {
-		policy := msg.BusyPolicy
-		if policy == "" {
-			policy = BusyPolicyQueue
-		}
 		processing.IncQueuePreparations()
 		o.reserveMu.Unlock()
-		return o.handleBusyMessageWithPrepHeld(ctx, processing, sess, busyPayload{
-			text:                msg.Text,
-			images:              msg.Images,
-			audio:               msg.Audio,
-			audioFilename:       msg.AudioFilename,
-			attachmentFilenames: msg.AttachmentFilenames,
-			busyPolicy:          policy,
-			responseFormat:      msg.ResponseFormat,
-		})
+		return o.handleBusyMessageWithPrepHeld(ctx, processing, sess, payload)
 	}
 	o.reserveMu.Unlock()
 
-	return o.handleChatMessage(
-		ctx,
-		sess,
-		msg.Text,
-		msg.Images,
-		msg.Audio,
-		msg.AudioFilename,
-		msg.AttachmentFilenames,
-		msg.ResponseFormat,
-	)
+	return o.handleChatMessage(ctx, sess, payload)
 }
 
-func (o *Orchestrator) handleChatMessage(
-	ctx context.Context,
-	sess *SessionContext,
-	text string,
-	images []string,
-	audio string,
-	audioFilenameFromClient string,
-	attachmentFilenames []string,
-	responseFormat json.RawMessage,
-) error {
+func (o *Orchestrator) handleChatMessage(ctx context.Context, sess *SessionContext, payload busyPayload) error {
+	responseFormat := payload.responseFormat
 	compiled, err := types.CompileResponseFormat(responseFormat)
 	if err != nil {
 		return err
@@ -2590,15 +2568,7 @@ func (o *Orchestrator) handleChatMessage(
 	if processing := o.sessions.ReservedForConversation(sess.ConversationID()); processing != nil {
 		processing.IncQueuePreparations()
 		o.reserveMu.Unlock()
-		return o.handleBusyMessageWithPrepHeld(ctx, processing, sess, busyPayload{
-			text:                text,
-			images:              images,
-			audio:               audio,
-			audioFilename:       audioFilenameFromClient,
-			attachmentFilenames: attachmentFilenames,
-			busyPolicy:          BusyPolicyQueue,
-			responseFormat:      responseFormat,
-		})
+		return o.handleBusyMessageWithPrepHeld(ctx, processing, sess, payload)
 	}
 	run := o.tryBeginTurnLocked(sess, responseFormat)
 	o.reserveMu.Unlock()
@@ -2607,7 +2577,7 @@ func (o *Orchestrator) handleChatMessage(
 		return nil
 	}
 
-	return o.runReservedChatMessage(ctx, sess, run, text, images, audio, audioFilenameFromClient, attachmentFilenames, responseFormat)
+	return o.runReservedChatMessage(ctx, sess, run, payload.text, payload.images, payload.audio, payload.audioFilename, payload.attachmentFilenames, responseFormat)
 }
 
 func (o *Orchestrator) runReservedChatMessage(
@@ -2847,6 +2817,21 @@ func (o *Orchestrator) acceptBusyMessageWithPrepHeld(
 		o.reserveMu.Unlock()
 		if requesterCtx != processingCtx {
 			o.sessions.RebindConversation(requesterCtx, processingCtx.ConversationID())
+		}
+		if payload.fromAPI {
+			payload.text = text
+			o.sessions.Broadcast(types.WSEventSessionsUpdated, map[string]any{
+				"count": o.sessions.Size(), "anyProcessing": true,
+			})
+			res, err := o.startReservedAPIMessage(processingCtx, run, payload)
+			if err != nil {
+				o.sessions.Broadcast(types.WSEventSessionsUpdated, map[string]any{
+					"count": o.sessions.Size(), "anyProcessing": o.IsProcessing(),
+				})
+				return APISendResult{}, err
+			}
+			res.ResolvedPolicy = res.Resolution
+			return res, nil
 		}
 		if err := o.runReservedChatMessage(
 			ctx, processingCtx, run, text, payload.images, payload.audio, payload.audioFilename, payload.attachmentFilenames, payload.responseFormat,

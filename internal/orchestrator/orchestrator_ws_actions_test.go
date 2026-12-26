@@ -567,7 +567,7 @@ func TestWSActions_NoTurnStartsBesideASessionAction(t *testing.T) {
 	sub := sess.Subscribe(128)
 	defer sub.Unsubscribe()
 	send := func(text string) {
-		require.NoError(t, h.orch.handleChatMessage(context.Background(), sess, text, nil, "", "", nil, nil))
+		require.NoError(t, h.orch.handleChatMessage(context.Background(), sess, busyPayload{text: text, busyPolicy: BusyPolicyQueue}))
 	}
 
 	// The action begins after the message passed the first check.
