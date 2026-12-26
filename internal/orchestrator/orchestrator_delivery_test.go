@@ -1352,3 +1352,65 @@ func TestStructuredOutputValidatesTheActualPublishedValue(t *testing.T) {
 		})
 	}
 }
+
+func TestModelAttributionFollowsProviderInvocationAcrossSharedSelectionChanges(t *testing.T) {
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	var once sync.Once
+	finish := func() { once.Do(func() { close(release) }) }
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, _ string, model string, emit func(string), _ *provider.StreamingCallbacks, _ string, _ *provider.RuntimeOptions) error {
+			started <- model
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+			}
+			emit("reply")
+			return nil
+		}
+	})
+	defer finish()
+	const id = conversation.InboxConversationID
+	require.NoError(t, h.orch.handleSetModel("original"))
+	sess, err := h.orch.SessionRegistry().Create(id, true)
+	require.NoError(t, err)
+	other, err := h.orch.SessionRegistry().Create(conversation.DefaultConversationID, true)
+	require.NoError(t, err)
+	sub := sess.Subscribe(64)
+	defer sub.Unsubscribe()
+	store := h.convMgr.Get(id).MessageStore
+	for n, want := range []string{"original", "next"} {
+		req := SendMessageRequest{Text: "test", ConversationID: id, RequestID: uuid.NewString(), StoreGeneration: h.orch.ResolveDeliveryScope(id, true).StoreGeneration}
+		res, err := h.orch.SendMessageFromAPI(context.Background(), req)
+		require.NoError(t, err)
+		require.True(t, res.Accepted)
+		select {
+		case model := <-started:
+			require.Equal(t, want, model)
+		case <-time.After(5 * time.Second):
+			t.Fatal("provider did not start")
+		}
+		if n == 0 {
+			require.NoError(t, h.orch.HandleClientMessage(other, WSClientMessage{Action: types.WSActionSetModel, Model: "next"}))
+			require.Equal(t, "next", h.orch.EffectiveModel())
+			finish()
+		}
+		end, events := waitForEvent(t, sub, types.WSEventStreamEnd, 5*time.Second)
+		assert.Equal(t, want, end.Data["model"])
+		receipt, ok := store.GetCommittedRequestState(req.RequestID, req.StoreGeneration)
+		require.True(t, ok)
+		require.NotNil(t, receipt.ReplyMessageID)
+		reply, ok := store.GetByID(*receipt.ReplyMessageID)
+		require.True(t, ok)
+		assert.Equal(t, want, reply.Model)
+		assert.Equal(t, reply.ActivityID, end.Data["activityId"])
+		require.NotEmpty(t, reply.ActivityID)
+		for _, ev := range events {
+			if ev.Type == types.WSEventStreamStart {
+				assert.Equal(t, want, ev.Data["model"])
+			}
+		}
+		waitForCondition(t, 5*time.Second, "turn settled", func() bool { return !h.orch.IsProcessing() })
+	}
+}

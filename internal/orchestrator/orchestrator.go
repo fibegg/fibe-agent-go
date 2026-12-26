@@ -3164,12 +3164,14 @@ func (o *Orchestrator) runAgentResponse(
 	)
 
 	var streamEnd map[string]any
+	var model string // Pin the invocation model through settlement and interruption.
 	finishDeps := func() FinishAgentStreamDeps {
 		var replyOwner *requestDelivery
 		if replyEligible {
 			replyOwner = primary
 		}
 		deps := o.finishStreamDeps(sess, bundle, replyOwner)
+		deps.Model = model
 		deps.Attachments = replyFiles.Files()
 		origSend := deps.Send
 		deps.Send = func(eventType string, data map[string]any) {
@@ -3410,7 +3412,7 @@ func (o *Orchestrator) runAgentResponse(
 			return nil
 		}
 
-		model := o.EffectiveModel()
+		model = o.EffectiveModel()
 		effort := o.EffectiveEffort()
 		allForPrev := requestStore.All()
 		var previousAssistantMessages []string
@@ -4145,7 +4147,6 @@ func (o *Orchestrator) finishStreamDeps(
 	}
 	return FinishAgentStreamDeps{
 		MessageStore:  bundle.MessageStore,
-		ModelStore:    o.modelStore(),
 		ActivityStore: bundle.ActivityStore,
 		FibeSync:      o.fibeSync,
 		Send: func(eventType string, data map[string]any) {

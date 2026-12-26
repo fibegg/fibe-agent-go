@@ -122,7 +122,9 @@ func TestCreateStreamingCallbacks(t *testing.T) {
 		currentID    = act.ID
 	)
 	cb := CreateStreamingCallbacks(StreamingCallbacksDeps{
-		Send:                 func(evType string, data map[string]any) { events = append(events, OutboundEvent{Type: evType, Data: data}) },
+		Send: func(evType string, data map[string]any) {
+			events = append(events, OutboundEvent{Type: evType, Data: data})
+		},
 		ActivityStore:        actStore,
 		GetCurrentActivityID: func() string { return currentID },
 		GetReasoningText:     func() string { return reasoningBuf },
@@ -260,7 +262,7 @@ func TestFinishAgentStream(t *testing.T) {
 	clearedReasoning := false
 	baseDeps := FinishAgentStreamDeps{
 		MessageStore:         msgStore,
-		ModelStore:           modelStore,
+		Model:                modelStore.Get(),
 		ActivityStore:        actStore,
 		Send:                 func(ev string, d map[string]any) { sent = append(sent, OutboundEvent{Type: ev, Data: d}) },
 		GetCurrentActivityID: func() string { return act.ID },

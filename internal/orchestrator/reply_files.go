@@ -236,7 +236,7 @@ func isValidReplyPathAndCaption(relPath, caption string) bool {
 // FinishAgentStreamDeps supplies stores, sync, and event callbacks for FinishAgentStream.
 type FinishAgentStreamDeps struct {
 	MessageStore         *stores.MessageStore
-	ModelStore           *stores.ModelStore
+	Model                string
 	ActivityStore        *stores.ActivityStore
 	FibeSync             *fibesync.FibeSyncService
 	Send                 func(eventType string, data map[string]any)
@@ -272,11 +272,7 @@ func FinishAgentStream(
 		}
 	}
 
-	storedModel := ""
-	if deps.ModelStore != nil {
-		storedModel = strings.TrimSpace(deps.ModelStore.Get())
-	}
-	model := storedModel
+	model := strings.TrimSpace(deps.Model)
 	if model == "" {
 		model = os.Getenv("AGENT_PROVIDER")
 	}
