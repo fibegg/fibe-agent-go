@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Loader2, RefreshCcw } from 'lucide-react';
 import { API_PATHS } from '@shared/api-paths';
 import { apiRequest } from '../api-url';
@@ -82,30 +82,44 @@ export function RawProviderActivityDrawerContent({ open }: { open: boolean }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const pending = useRef(new Set<AbortController>());
+  const issued = useRef(0);
+  const applied = useRef(0);
+
   const load = async () => {
+    const order = ++issued.current;
+    const controller = new AbortController();
+    const { signal } = controller;
+    pending.current.add(controller);
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest(API_PATHS.PROVIDER_TRAFFIC);
+      const res = await apiRequest(API_PATHS.PROVIDER_TRAFFIC, { signal });
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       const data = (await res.json()) as RawProviderRecord[];
+      // A newer failure does not invalidate the last successful reading.
+      if (signal.aborted || order < applied.current) return;
+      applied.current = order;
       setRecords(Array.isArray(data) ? data.slice().reverse() : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('settings.raw.failedLoad'));
+      if (!signal.aborted && order === issued.current) {
+        setError(err instanceof Error ? err.message : t('settings.raw.failedLoad'));
+      }
     } finally {
-      setLoading(false);
+      pending.current.delete(controller);
+      if (!signal.aborted) setLoading(pending.current.size > 0);
     }
   };
 
   useEffect(() => {
-    if (open) void load();
+    if (!open) return;
+    const active = pending.current;
+    void load();
+    return () => {
+      active.forEach((request) => request.abort());
+      active.clear();
+    };
   }, [open]);
-
-  const emptyMessage = useMemo(() => {
-    if (loading) return t('settings.raw.loading');
-    if (error) return error;
-    return t('settings.raw.empty');
-  }, [error, loading, t]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -116,15 +130,17 @@ export function RawProviderActivityDrawerContent({ open }: { open: boolean }) {
           onClick={() => void load()}
           className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/60 hover:text-foreground"
           aria-label={t('settings.raw.refresh')}
+          aria-busy={loading}
           title={t('settings.raw.refreshShort')}
         >
           {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCcw className="size-4" />}
         </button>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {records.length === 0 ? (
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {records.length === 0 && !error ? (
           <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2 text-sm text-muted-foreground">
-            {emptyMessage}
+            {loading ? t('settings.raw.loading') : t('settings.raw.empty')}
           </div>
         ) : records.map((record) => {
           const requestText = formatJson({ headers: record.request?.headers, body: record.request?.body });
