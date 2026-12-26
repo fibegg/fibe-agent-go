@@ -126,6 +126,37 @@ describe('useChatStreaming', () => {
     expect(result.current.streamingText).toBe('Partial response');
   });
 
+  it('ignores late deltas after abort and completion but resumes the confirmed draft', () => {
+    const key = 'fibe-agent:stream-draft:conversation:test';
+    const onStreamEndCallback = vi.fn();
+    const { result } = renderHook(() => useChatStreaming({
+      persistenceKey: 'conversation:test',
+      resetForNewStream: vi.fn(),
+      onStreamEndCallback,
+    }));
+    act(() => {
+      result.current.handleStreamChunk('original');
+      result.current.handleStreamAbort();
+      result.current.handleStreamChunk('stale');
+      vi.advanceTimersByTime(40);
+    });
+    expect(result.current.streamingText).toBe('');
+    expect(sessionStorage.getItem(key)).toBe('original');
+    act(() => {
+      result.current.restorePersistedStream();
+      result.current.handleStreamChunk(' continued');
+      result.current.handleStreamEnd();
+      result.current.handleStreamChunk('late');
+    });
+    expect(onStreamEndCallback.mock.calls[0][0]).toBe('original continued');
+    expect(sessionStorage.getItem(key)).toBeNull();
+    act(() => {
+      result.current.handleStreamStart();
+      result.current.handleStreamChunk('fresh');
+    });
+    expect(sessionStorage.getItem(key)).toBe('fresh');
+  });
+
   it('multiple chunks merge into one flush', () => {
     const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
       setTimeout(cb, 16);

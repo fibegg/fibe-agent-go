@@ -54,6 +54,9 @@ export function useChatStreaming({
   const [streamingText, setStreamingText] = useState(() =>
     readPersistedDraft(draftStorageKey)
   );
+  // A disconnect keeps the last draft for an explicit resume. Late chunks
+  // cannot recreate it or overwrite it while the stream is suspended.
+  const acceptingChunks = useRef(true);
   const streamBufferRef = useRef('');
   const timeoutIdRef = useRef<number | null>(null);
   const streamModelRef = useRef<string | null>(null);
@@ -82,6 +85,7 @@ export function useChatStreaming({
       timeoutIdRef.current = null;
     }
     streamBufferRef.current = '';
+    acceptingChunks.current = true;
     const restored = readPersistedDraft(draftStorageKey);
     finalTextRef.current = restored;
     setStreamingText(restored);
@@ -89,6 +93,7 @@ export function useChatStreaming({
 
   const handleStreamStart = useCallback(
     (data?: { model?: string }) => {
+      acceptingChunks.current = true;
       if (timeoutIdRef.current !== null) {
         cancelAnimationFrame(timeoutIdRef.current);
         timeoutIdRef.current = null;
@@ -105,6 +110,7 @@ export function useChatStreaming({
 
   const handleStreamChunk = useCallback(
     (chunk: string) => {
+      if (!acceptingChunks.current) return;
       streamBufferRef.current += chunk;
       finalTextRef.current += chunk;
       writePersistedDraft(draftStorageKey, finalTextRef.current);
@@ -124,12 +130,14 @@ export function useChatStreaming({
       reply?: ServerMessage,
     ) => {
       writePersistedDraft(draftStorageKey, '');
+      acceptingChunks.current = false;
       onStreamEndCallback(finalTextRef.current, usage, model, streamModelRef.current, ...(reply ? [reply] : []));
     },
     [draftStorageKey, onStreamEndCallback]
   );
 
   const handleStreamAbort = useCallback(() => {
+    acceptingChunks.current = false;
     if (timeoutIdRef.current !== null) {
       cancelAnimationFrame(timeoutIdRef.current);
       timeoutIdRef.current = null;
@@ -143,6 +151,7 @@ export function useChatStreaming({
   // The server's copy of the running reply replaces whatever this tab collected.
   const replaceStreamText = useCallback(
     (text: string) => {
+      acceptingChunks.current = true;
       if (timeoutIdRef.current !== null) {
         cancelAnimationFrame(timeoutIdRef.current);
         timeoutIdRef.current = null;
@@ -156,6 +165,7 @@ export function useChatStreaming({
   );
 
   const restorePersistedStream = useCallback(() => {
+    acceptingChunks.current = true;
     const restored = readPersistedDraft(draftStorageKey);
     if (!restored) return '';
     streamBufferRef.current = '';

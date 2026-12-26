@@ -1818,7 +1818,7 @@ export function ChatPage() {
             </div>
           }
         >
-          <LazyTerminalPanel />
+          <LazyTerminalPanel open={terminalOpen} />
         </Suspense>
       </RightDrawer>
       <RightDrawer

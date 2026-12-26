@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { TerminalPanel, buildTerminalWsUrl } from './terminal-panel';
 import * as theme from '../theme';
 
@@ -105,6 +105,23 @@ describe('buildTerminalWsUrl', () => {
 });
 
 describe('TerminalPanel', () => {
+  it('opens lazily, retains a hidden shell, and reconnects only on demand', () => {
+    const { rerender } = render(<TerminalPanel open={false} />);
+    expect(wsInstances).toHaveLength(0);
+    rerender(<TerminalPanel open />);
+    expect(wsInstances).toHaveLength(1);
+    const first = latest();
+    rerender(<TerminalPanel open={false} />);
+    rerender(<TerminalPanel open />);
+    expect(first.close).not.toHaveBeenCalled();
+    act(() => first.onclose?.());
+    expect(wsInstances).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /reconnect/i }));
+    expect(wsInstances).toHaveLength(2);
+    expect(first.onmessage).toBeNull();
+    expect(screen.queryByRole('button', { name: /reconnect/i })).toBeNull();
+  });
+
   it('changes terminal chrome without restarting the terminal session', () => {
     const effectiveTheme = vi
       .spyOn(theme, 'getEffectiveTheme')
@@ -189,7 +206,7 @@ describe('TerminalPanel', () => {
 
   it('writes session-closed message when WebSocket closes', () => {
     render(<TerminalPanel onClose={vi.fn()} />);
-    latest().onclose?.();
+    act(() => latest().onclose?.());
     expect(mockWrite).toHaveBeenCalledWith(
       expect.stringContaining('Terminal session closed'),
     );

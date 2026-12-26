@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -45,13 +45,22 @@ export function buildTerminalWsUrl(): string {
 }
 
 interface TerminalPanelProps {
+  open?: boolean;
   onClose?: () => void;
 }
 
 export function TerminalPanel({
-  onClose = () => undefined,
+  open = true,
 }: TerminalPanelProps) {
   const t = useT();
+  // RightDrawer stays mounted while hidden. Keep a running shell between
+  // visits, but never allocate one until this drawer is first opened.
+  const [started, setStarted] = useState(open);
+  const [closed, setClosed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (open) setStarted(true);
+  }, [open]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -59,7 +68,7 @@ export function TerminalPanel({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || !started) return;
 
     const browserTheme = () => {
       const dark = getEffectiveTheme() === 'dark';
@@ -103,7 +112,7 @@ export function TerminalPanel({
     termRef.current = term;
     fitAddonRef.current = fitAddon;
 
-    requestAnimationFrame(() => {
+    const fitFrame = requestAnimationFrame(() => {
       try {
         fitAddon.fit();
       } catch {
@@ -128,6 +137,7 @@ export function TerminalPanel({
     };
 
     ws.onclose = () => {
+      setClosed(true);
       term.write('\r\n\x1b[90m[Terminal session closed]\x1b[0m\r\n');
     };
 
@@ -182,13 +192,15 @@ export function TerminalPanel({
       if (!ro) window.removeEventListener('resize', doResize);
       if (vv) vv.removeEventListener('resize', doResize);
       onDataDisposable.dispose();
+      cancelAnimationFrame(fitFrame);
+      ws.onclose = ws.onmessage = ws.onerror = ws.onopen = null;
       ws.close();
       term.dispose();
       wsRef.current = null;
       termRef.current = null;
       fitAddonRef.current = null;
     };
-  }, []);
+  }, [attempt, started]);
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-background">
@@ -199,6 +211,18 @@ export function TerminalPanel({
         </span>
         <span className="text-[10px] text-muted-foreground/40">·</span>
         <span className="text-[10px] text-muted-foreground/50">fibe-agent</span>
+        {closed && (
+          <button
+            type="button"
+            className="ml-auto text-xs text-primary hover:underline"
+            onClick={() => {
+              setClosed(false);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            {t('header.reconnect')}
+          </button>
+        )}
       </div>
 
       {/* ── xterm.js mount point ──────────────────────────────── */}
