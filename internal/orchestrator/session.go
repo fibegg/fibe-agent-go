@@ -167,6 +167,7 @@ type SessionContext struct {
 	lastStreamUsage            *types.TokenUsage
 	queuedTurns                []*QueuedAgentTurn
 	queuePreparations          int
+	apiAdmissions              int
 	pendingSteerRestart        bool
 	cachedSystemPromptFromFile string
 	hasCachedSystemPrompt      bool
@@ -743,7 +744,7 @@ func (r *SessionRegistry) Create(conversationID string, clientConnected bool) (*
 	if list := r.byConversation[conversationID]; len(list) > 0 {
 		for _, s := range list {
 			s.mu.Lock()
-			canReattach := !s.isClientConnected && s.isReservedLocked()
+			canReattach := clientConnected && !s.isClientConnected && s.isReservedLocked()
 			if canReattach {
 				s.isClientConnected = true
 				s.destroyWhenIdle = false
@@ -779,6 +780,38 @@ func (r *SessionRegistry) Create(conversationID string, clientConnected bool) (*
 	r.log.Log("Session created: " + sessionID + " conversation:" + conversationID + " (total: " + itoa(total) + ")")
 	r.broadcastSessionCount()
 	return ctx, nil
+}
+
+// Keep a selected session alive through the authentication round trip and
+// reservation. This hold does not count as a busy turn or prevent a real reset.
+func (r *SessionRegistry) acquireForAPI(conversationID string) (*SessionContext, error) {
+	r.mu.RLock()
+	for _, s := range r.byConversation[conversationID] {
+		s.mu.Lock()
+		if !s.isProcessing && !s.destroyWhenIdle {
+			s.apiAdmissions++
+			s.mu.Unlock()
+			r.mu.RUnlock()
+			return s, nil
+		}
+		s.mu.Unlock()
+	}
+	r.mu.RUnlock()
+	s, err := r.Create(conversationID, false)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.apiAdmissions++
+	s.mu.Unlock()
+	return s, nil
+}
+
+func (r *SessionRegistry) releaseForAPI(s *SessionContext) {
+	s.mu.Lock()
+	s.apiAdmissions--
+	s.mu.Unlock()
+	r.DestroyIfDetachedAndIdle(s.SessionID)
 }
 
 // RebindConversation moves ctx to conversationID while keeping byConversation consistent.
@@ -1125,10 +1158,8 @@ func (r *SessionRegistry) Detach(sessionID string) {
 	}
 	ctx.mu.Lock()
 	ctx.isClientConnected = false
-	keepAlive := ctx.isReservedLocked()
-	if keepAlive {
-		ctx.destroyWhenIdle = true
-	}
+	ctx.destroyWhenIdle = true
+	keepAlive := ctx.isReservedLocked() || ctx.apiAdmissions > 0
 	ctx.mu.Unlock()
 
 	if keepAlive {
@@ -1146,7 +1177,7 @@ func (r *SessionRegistry) DestroyIfDetachedAndIdle(sessionID string) {
 		return
 	}
 	ctx.mu.RLock()
-	shouldDestroy := !ctx.isClientConnected && !ctx.isReservedLocked() && ctx.destroyWhenIdle
+	shouldDestroy := !ctx.isClientConnected && !ctx.isReservedLocked() && ctx.apiAdmissions == 0 && ctx.destroyWhenIdle
 	ctx.mu.RUnlock()
 	if !shouldDestroy {
 		return

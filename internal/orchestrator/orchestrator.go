@@ -1908,14 +1908,11 @@ func (o *Orchestrator) sendApiMessage(
 		return APISendResult{Accepted: false, Error: "Conversation not found"}, nil
 	}
 
-	sess := o.findIdleSession(targetConvID)
-	if sess == nil {
-		var err error
-		sess, err = o.sessions.Create(targetConvID, false)
-		if err != nil {
-			return APISendResult{}, err
-		}
+	sess, err := o.sessions.acquireForAPI(targetConvID)
+	if err != nil {
+		return APISendResult{}, err
 	}
+	defer o.sessions.releaseForAPI(sess)
 
 	compiled, err := types.CompileResponseFormat(responseFormat)
 	if err != nil {
@@ -4163,19 +4160,6 @@ func (o *Orchestrator) processingSessions() []*SessionContext {
 		}
 	}
 	return out
-}
-
-func (o *Orchestrator) findIdleSession(conversationID string) *SessionContext {
-	for _, s := range o.sessions.All() {
-		if conversationID != "" {
-			if s.ConversationID() == conversationID && !s.IsProcessing() {
-				return s
-			}
-		} else if !s.IsProcessing() {
-			return s
-		}
-	}
-	return nil
 }
 
 func (o *Orchestrator) resolveControlTarget(conversationID string, action AgentControlAction) (*SessionContext, AgentControlResult) {

@@ -1154,3 +1154,44 @@ func TestShutdownInterruptsOnlyActiveTurnAndLeavesQueuePending(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "pending", current.ExecutionState)
 }
+
+func TestScheduledDeliveryTabClosesDuringAuthentication(t *testing.T) {
+	for _, authenticated := range []bool{false, true} {
+		t.Run(map[bool]string{true: "accepted", false: "denied"}[authenticated], func(t *testing.T) {
+			h := newTestHarness(t)
+			scope := h.orch.ResolveDeliveryScope(conversation.InboxConversationID, true)
+			require.True(t, scope.Accepted)
+			tab, err := h.orch.sessions.Create(conversation.InboxConversationID, true)
+			require.NoError(t, err)
+			h.strat.mu.Lock()
+			h.strat.checkAuthFn = func(context.Context) (bool, error) {
+				h.orch.sessions.Detach(tab.SessionID)
+				return authenticated, nil
+			}
+			h.strat.mu.Unlock()
+			req := SendMessageRequest{
+				Text: "survives tab close", ConversationID: conversation.InboxConversationID,
+				RequestID: uuid.NewString(), StoreGeneration: scope.StoreGeneration,
+			}
+			res, err := h.orch.SendMessageFromAPI(context.Background(), req)
+			require.NoError(t, err)
+			if authenticated {
+				require.True(t, res.Accepted, res.Error)
+				bundle := h.convMgr.Get(conversation.InboxConversationID)
+				waitForCondition(t, 5*time.Second, "request completed", func() bool {
+					st, ok := bundle.MessageStore.GetCommittedRequestState(req.RequestID, scope.StoreGeneration)
+					return ok && st.ExecutionState == "completed"
+				})
+				replay, err := h.orch.SendMessageFromAPI(context.Background(), req)
+				require.NoError(t, err)
+				require.Equal(t, "completed", replay.ExecutionState)
+				require.Len(t, h.strat.getExecuteCalls(), 1)
+			} else {
+				require.False(t, res.Accepted)
+				require.Equal(t, types.ErrorCodeNeedAuth, res.Error)
+				require.Empty(t, h.strat.getExecuteCalls())
+			}
+			waitForCondition(t, 5*time.Second, "detached session released", tab.IsDestroyed)
+		})
+	}
+}
