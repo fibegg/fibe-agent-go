@@ -557,13 +557,32 @@ func ClaudeAnswers(ctx context.Context, input map[string]any, ask func(context.C
 	if len(questions) == 0 {
 		return deny()
 	}
+	// Claude keys results by prompt text, so distinct IDs alone cannot
+	// represent two questions whose normalized text matches.
+	answers := make(map[string]string, len(questions))
+	for _, q := range questions {
+		if _, duplicate := answers[q.Prompt]; duplicate {
+			return deny()
+		}
+		answers[q.Prompt] = ""
+	}
 	values, err := ask(ctx, questions)
 	if err != nil || len(values) != len(questions) {
 		return deny()
 	}
-	answers := make(map[string]string, len(questions))
 	for i, q := range questions {
-		answers[q.Prompt] = strings.Join(values[i], ", ")
+		row := values[i]
+		if q.MultiSelect {
+			// Keep the familiar comma-separated list. Quote a literal
+			// delimiter or quote so a single choice stays distinguishable.
+			row = append([]string(nil), row...)
+			for j, choice := range row {
+				if strings.Contains(choice, ", ") || strings.ContainsAny(choice, "\"\r\n") {
+					row[j] = strconv.Quote(choice)
+				}
+			}
+		}
+		answers[q.Prompt] = strings.Join(row, ", ")
 	}
 	updated := make(map[string]any, len(input)+1)
 	for k, v := range input {

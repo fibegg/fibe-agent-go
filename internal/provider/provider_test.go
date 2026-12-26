@@ -112,3 +112,54 @@ func TestUsageSnapshotAndSanitize(t *testing.T) {
 	require.NotContains(t, san, "user:pass")
 	require.NotContains(t, san, "sk-1234567890abcdef")
 }
+
+func TestClaudeQuestionsRejectDuplicateWireKeysBeforeAsking(t *testing.T) {
+	for _, second := range []string{"Target", "  Target\t", "Destination"} {
+		raw := []any{
+			map[string]any{"id": "one", "header": "First", "question": "Target"},
+			map[string]any{"id": "two", "header": "Second", "question": second},
+		}
+		calls := 0
+		ask := func(_ context.Context, questions []types.FormQuestion) ([][]string, error) {
+			calls++
+			require.Len(t, questions, 2)
+			return [][]string{{"blue"}, {"red"}}, nil
+		}
+		result := ClaudeAnswers(context.Background(), map[string]any{"questions": raw}, ask)
+		if second == "Destination" {
+			require.Equal(t, "allow", result["behavior"])
+			require.Equal(t, map[string]string{"Target": "blue", "Destination": "red"}, result["updatedInput"].(map[string]any)["answers"])
+			require.Equal(t, 1, calls)
+		} else {
+			require.Equal(t, "deny", result["behavior"])
+			require.Zero(t, calls)
+		}
+		codex := CodexAnswers(context.Background(), raw, ask)["answers"].(map[string]any)
+		require.Equal(t, map[string]any{"answers": []string{"blue"}}, codex["one"])
+		require.Equal(t, map[string]any{"answers": []string{"red"}}, codex["two"])
+	}
+}
+
+func TestClaudeMultipleAnswersDistinguishLiteralDelimiters(t *testing.T) {
+	for _, tc := range []struct {
+		values []string
+		want   string
+	}{
+		{[]string{"red", "blue"}, "red, blue"},
+		{[]string{"red, blue"}, `"red, blue"`},
+		{[]string{`"red, blue"`}, `"\"red, blue\""`},
+		{[]string{"red, blue", "white"}, `"red, blue", white`},
+	} {
+		raw := map[string]any{"questions": []any{map[string]any{"question": "Colors?", "multiSelect": true, "options": []any{
+			map[string]any{"label": "red"}, map[string]any{"label": "blue"}, map[string]any{"label": "red, blue"},
+			map[string]any{"label": "white"}, map[string]any{"label": `"red, blue"`},
+		}}}}
+		result := ClaudeAnswers(context.Background(), raw, func(_ context.Context, questions []types.FormQuestion) ([][]string, error) {
+			reply := FormReply(questions, types.PromptAnswer{Answers: [][]string{tc.values}})
+			require.NotNil(t, reply)
+			return reply.Answers, nil
+		})
+		require.Equal(t, "allow", result["behavior"])
+		require.Equal(t, tc.want, result["updatedInput"].(map[string]any)["answers"].(map[string]string)["Colors?"])
+	}
+}
