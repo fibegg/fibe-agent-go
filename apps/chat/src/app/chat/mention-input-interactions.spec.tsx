@@ -139,3 +139,36 @@ describe('MentionInput: event interactions', () => {
     expect(el?.getAttribute('aria-multiline')).toBe('true');
   });
 });
+
+it('counts prior chips by serialized path once when inserting inside a draft', () => {
+  const update = vi.fn();
+  const { container } = render(<MentionInput
+    value="@src/notes.md todo" onChange={vi.fn()} onValueAndCursor={update}
+  />);
+  const root = container.querySelector('[contenteditable="true"]') as HTMLDivElement;
+  const last = root.lastChild as Text;
+  last.data = ' @todo';
+  window.getSelection()!.collapse(last, 2);
+  fireEvent.input(root);
+  expect(update).toHaveBeenLastCalledWith('@src/notes.md @todo', '@src/notes.md @'.length);
+  window.getSelection()!.collapse(root, 1);
+  fireEvent.input(root);
+  expect(update).toHaveBeenLastCalledWith('@src/notes.md @todo', '@src/notes.md'.length);
+});
+
+it.each(['button', 'Backspace'])('removes just the targeted repeated mention with %s', (method) => {
+  const update = vi.fn();
+  const { container } = render(<MentionInput
+    value="See @src/a.ts and @src/a.ts now" onChange={update}
+  />);
+  const root = container.querySelector('[contenteditable="true"]') as HTMLDivElement;
+  const chips = root.querySelectorAll('[data-path="src/a.ts"]');
+  expect(chips).toHaveLength(2);
+  if (method === 'button') {
+    fireEvent.click(chips[1].querySelector('[aria-label="Remove"]')!);
+  } else {
+    window.getSelection()!.collapse(root, 4);
+    fireEvent.keyDown(root, { key: 'Backspace' });
+  }
+  expect(update).toHaveBeenLastCalledWith('See @src/a.ts and  now');
+});

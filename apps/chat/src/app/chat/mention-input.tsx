@@ -14,29 +14,26 @@ function parseToSegments(str: string): Segment[] {
 }
 
 function getCaretOffset(root: Node, sel: Selection): number {
-  let offset = 0;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-  let node: Node | null = walker.currentNode;
-  while (node) {
-    if (node === sel.anchorNode) return offset + sel.anchorOffset;
-    if (node.nodeType === Node.TEXT_NODE) {
-      offset += (node.textContent ?? '').length;
-    } else if (node.nodeType === Node.ELEMENT_NODE) {
-      const el = node as HTMLElement;
-      if (el.getAttribute?.('data-path')) offset += ('@' + (el.getAttribute('data-path') ?? '')).length;
-      else if (el.tagName === 'BR') offset += 1;
-    }
-    node = walker.nextNode();
-  }
-  return offset;
+  if (!sel.anchorNode) return 0;
+  // Measure the serialized draft before the caret. A mention is one token,
+  // regardless of the visible label, SVG and controls inside its DOM node.
+  const range = document.createRange();
+  range.setStart(root, 0);
+  range.setEnd(sel.anchorNode, sel.anchorOffset);
+  const before = document.createElement('div');
+  before.appendChild(range.cloneContents());
+  return segmentsToStr(readDomFromEl(before)).length;
 }
 
 function setCaretOffset(root: HTMLElement, targetOffset: number): void {
   const sel = window.getSelection();
   if (!sel) return;
   let offset = 0;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-  let node: Node | null = walker.currentNode;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (node) => node.parentElement?.closest('[data-path]')
+      ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  let node: Node | null = walker.nextNode();
   while (node) {
     let len = 0;
     if (node.nodeType === Node.TEXT_NODE) {
@@ -169,16 +166,13 @@ export function MentionInput({
             if (parts[i].length > 0) el.appendChild(document.createTextNode(parts[i]));
           }
         } else {
-          const chipPath = s.path;
-          const onRemove = () => {
+          const chip = buildChipSpan(s.path, () => {
             const root = ref.current;
-            if (!root) return;
-            const segs = readDomFromEl(root);
-            const next = segs.filter((seg) => seg.type !== 'mention' || seg.path !== chipPath);
-            const str = segmentsToStr(next);
-            onChange(str);
-          };
-          el.appendChild(buildChipSpan(chipPath, onRemove));
+            if (!root?.contains(chip)) return;
+            chip.remove();
+            onChange(segmentsToStr(readDomFromEl(root)));
+          });
+          el.appendChild(chip);
         }
       }
     }
@@ -243,18 +237,18 @@ export function MentionInput({
     [onPaste, handleInput, ref]
   );
 
-  const removeChipAtPath = useCallback(
-    (path: string) => {
+  const removeChip = useCallback(
+    (chip: HTMLElement) => {
       const root = ref.current;
-      if (!root) return;
-      const segs = readDomFromEl(root);
-      let offset = 0;
-      for (const s of segs) {
-        if (s.type === 'mention' && s.path === path) break;
-        offset += s.type === 'text' ? s.value.length : 1 + s.path.length;
-      }
-      const next = segs.filter((s) => s.type !== 'mention' || s.path !== path);
-      const newVal = segmentsToStr(next);
+      if (!root?.contains(chip)) return;
+      const range = document.createRange();
+      range.setStart(root, 0);
+      range.setEndBefore(chip);
+      const before = document.createElement('div');
+      before.appendChild(range.cloneContents());
+      const offset = segmentsToStr(readDomFromEl(before)).length;
+      chip.remove();
+      const newVal = segmentsToStr(readDomFromEl(root));
       savedCaretRef.current = offset;
       if (onValueAndCursor) {
         onValueAndCursor(newVal, offset);
@@ -281,7 +275,7 @@ export function MentionInput({
           if (node.nodeType === Node.ELEMENT_NODE) {
             const path = (node as HTMLElement).getAttribute('data-path');
             if (path) {
-              removeChipAtPath(path);
+              removeChip(node as HTMLElement);
               e.preventDefault();
               e.stopPropagation();
               return;
@@ -295,7 +289,7 @@ export function MentionInput({
             const el = prevChild as HTMLElement;
             const path = el.getAttribute('data-path');
             if (path) {
-              removeChipAtPath(path);
+              removeChip(el);
               e.preventDefault();
               e.stopPropagation();
               return;
@@ -313,7 +307,7 @@ export function MentionInput({
             const el = prev as HTMLElement;
             const path = el.getAttribute('data-path');
             if (path) {
-              removeChipAtPath(path);
+              removeChip(el);
               e.preventDefault();
               e.stopPropagation();
               return;
@@ -324,7 +318,7 @@ export function MentionInput({
       }
       onKeyDown?.(e);
     },
-    [onKeyDown, ref, removeChipAtPath]
+    [onKeyDown, ref, removeChip]
   );
 
   return (
