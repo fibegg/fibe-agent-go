@@ -136,3 +136,22 @@ func TestProviderTrafficStoreKeepsNothingForAMissingConversation(t *testing.T) {
 	require.Equal(t, []string{"default"}, synced)
 	require.NoDirExists(t, filepath.Join(dir, "gone"))
 }
+
+func TestProviderTrafficReadMissSkipsUnmanagedState(t *testing.T) {
+	dir := t.TempDir()
+	var resolved []string
+	store := NewProviderTrafficStore(StoreOptions{
+		ConversationExists: func(id string) bool { return id == "default" },
+		DataDirFor: func(id string) string {
+			resolved = append(resolved, id)
+			return filepath.Join(dir, id)
+		},
+	})
+	defer store.Close()
+	require.Equal(t, []CapturedProviderRequest{}, store.All("absent"))
+	require.Empty(t, resolved)
+	require.Empty(t, store.states)
+	require.Empty(t, store.All(""))
+	require.Equal(t, []string{"default"}, resolved)
+	require.Len(t, store.states, 1)
+}

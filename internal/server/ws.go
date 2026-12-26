@@ -126,6 +126,10 @@ func (a *App) detachWSSocket(sessionID string, client *wsClient) {
 }
 
 func (a *App) closeAllChatWebSockets() {
+	// Complete registration of any admitted client before taking the
+	// snapshot. No new handler may join the wait group after this point.
+	a.wsConnectMu.Lock()
+	a.wsClosed = true
 	a.wsMu.Lock()
 	clients := make([]*wsClient, 0, len(a.wsClients))
 	for id, c := range a.wsClients {
@@ -133,6 +137,7 @@ func (a *App) closeAllChatWebSockets() {
 		delete(a.wsClients, id)
 	}
 	a.wsMu.Unlock()
+	a.wsConnectMu.Unlock()
 
 	for _, c := range clients {
 		c.closeWithStatus(websocket.StatusGoingAway, "Server shutting down")
@@ -165,7 +170,26 @@ func (a *App) handleChatWS(w http.ResponseWriter, r *http.Request) {
 	// Serialize max-connection eviction, conversation validation, and session creation.
 	a.wsConnectMu.Lock()
 
-	// 2. Max connections oldest eviction (WEBSOCKET_MAX_CONNECTIONS, default 5).
+	if a.wsClosed {
+		a.wsConnectMu.Unlock()
+		_ = conn.Close(websocket.StatusGoingAway, "Server shutting down")
+		return
+	}
+
+	// 2. Unknown non-default conversation check.
+	convID := params.conversationID
+	if convID != conversation.DefaultConversationID && a.conversations.Get(convID) == nil {
+		a.wsConnectMu.Unlock()
+		logger.LogWs(logger.WsLogParams{
+			Event:     "disconnect",
+			CloseCode: types.WSCloseUnknownConversation,
+			Error:     "Unknown conversation_id: " + convID,
+		})
+		_ = conn.Close(websocket.StatusCode(types.WSCloseUnknownConversation), "Unknown conversation")
+		return
+	}
+
+	// 3. Max connections oldest eviction (WEBSOCKET_MAX_CONNECTIONS, default 5).
 	maxConnections := a.cfg.GetWebsocketMaxConnections()
 	connected := a.sessions.Connected()
 	if len(connected) >= maxConnections && len(connected) > 0 {
@@ -192,19 +216,6 @@ func (a *App) handleChatWS(w http.ResponseWriter, r *http.Request) {
 		a.sessions.Detach(oldest.SessionID)
 	}
 
-	// 3. Unknown non-default conversation check.
-	convID := params.conversationID
-	if convID != conversation.DefaultConversationID && a.conversations.Get(convID) == nil {
-		a.wsConnectMu.Unlock()
-		logger.LogWs(logger.WsLogParams{
-			Event:     "disconnect",
-			CloseCode: types.WSCloseUnknownConversation,
-			Error:     "Unknown conversation_id: " + convID,
-		})
-		_ = conn.Close(websocket.StatusCode(types.WSCloseUnknownConversation), "Unknown conversation")
-		return
-	}
-
 	// 4. Create or reattach SessionContext.
 	sess, err := a.sessions.Create(convID, true)
 	if err != nil {
@@ -226,9 +237,9 @@ func (a *App) handleChatWS(w http.ResponseWriter, r *http.Request) {
 		cancel:    connCancel,
 	}
 	a.registerWSClient(sess.SessionID, client)
+	a.wsWG.Add(1)
 	a.wsConnectMu.Unlock()
 
-	a.wsWG.Add(1)
 	defer a.wsWG.Done()
 
 	logger.LogWs(logger.WsLogParams{Event: "connect"})

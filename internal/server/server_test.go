@@ -792,3 +792,79 @@ func TestBrowserWebSocketOriginAndTokenAreIndependent(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderTrafficUsesOnlyLiveConversations(t *testing.T) {
+	h := newTestHarness(t, nil, nil)
+	const query = "/api/provider-traffic?conversationId=thread-a"
+	const nested = "/api/conversations/thread-a/provider-traffic"
+	status := func(url string) int {
+		res := httptest.NewRecorder()
+		h.app.Handler().ServeHTTP(res, httptest.NewRequest(http.MethodGet, url, nil))
+		return res.Code
+	}
+	for _, url := range []string{"/api/provider-traffic", "/api/provider-traffic?conversationId=", "/api/provider-traffic?conversationId=default"} {
+		require.Equal(t, http.StatusOK, status(url), url)
+	}
+	require.Equal(t, http.StatusNotFound, status(query))
+	require.Nil(t, h.app.conversations.Get("thread-a"))
+	_, err := h.app.conversations.CreateWithID("thread-a", "A")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status(query))
+	require.Equal(t, http.StatusOK, status(nested))
+	var retiring []int
+	require.True(t, h.app.conversations.Delete("thread-a", func() {
+		retiring = []int{status(query), status(nested)}
+	}))
+	require.Equal(t, []int{http.StatusNotFound, http.StatusNotFound}, retiring)
+	require.Equal(t, http.StatusNotFound, status(query))
+	require.Equal(t, http.StatusNotFound, status(nested))
+}
+
+func TestChatRejectsMissingConversationBeforeReplacingConnectedClient(t *testing.T) {
+	h := newTestHarness(t, map[string]string{"WEBSOCKET_MAX_CONNECTIONS": "1"}, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	active, _, err := websocket.Dial(ctx, h.wsBaseURL+"/ws", nil)
+	require.NoError(t, err)
+	defer active.CloseNow()
+	require.Equal(t, "default", readWSEvent(t, ctx, active)["conversationId"])
+	initial := h.app.sessions.Connected()
+	require.Len(t, initial, 1)
+	done := make(chan websocket.StatusCode, 1)
+	go func() {
+		for {
+			if _, _, err := active.Read(ctx); err != nil {
+				done <- websocket.CloseStatus(err)
+				return
+			}
+		}
+	}()
+	missing, _, err := websocket.Dial(ctx, h.wsBaseURL+"/ws?conversation_id=removed-chat", nil)
+	require.NoError(t, err)
+	defer missing.CloseNow()
+	_, _, err = missing.Read(ctx)
+	require.Equal(t, websocket.StatusCode(types.WSCloseUnknownConversation), websocket.CloseStatus(err))
+	connected := h.app.sessions.Connected()
+	require.Len(t, connected, 1)
+	require.Same(t, initial[0], connected[0])
+	h.app.closeAllChatWebSockets()
+	require.Equal(t, websocket.StatusGoingAway, <-done)
+}
+
+func TestChatCannotRegisterAfterShutdownDrain(t *testing.T) {
+	h := newTestHarness(t, nil, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	h.app.closeAllChatWebSockets()
+	// A handler may still have an upgraded connection after HTTP shutdown.
+	late, _, err := websocket.Dial(ctx, h.wsBaseURL+"/ws", nil)
+	require.NoError(t, err)
+	defer late.CloseNow()
+	_, _, err = late.Read(ctx)
+	require.Equal(t, websocket.StatusGoingAway, websocket.CloseStatus(err))
+	require.Empty(t, h.app.sessions.Connected())
+	h.app.wsMu.Lock()
+	remaining := len(h.app.wsClients)
+	h.app.wsMu.Unlock()
+	require.Zero(t, remaining)
+}

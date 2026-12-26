@@ -87,6 +87,7 @@ type App struct {
 	unsubPlayground func()
 
 	wsConnectMu sync.Mutex
+	wsClosed    bool // guarded by wsConnectMu
 	wsMu        sync.Mutex
 	wsClients   map[string]*wsClient
 	wsWG        sync.WaitGroup
@@ -180,9 +181,11 @@ func NewApp(opts Options) (*App, error) {
 	})
 
 	trafficStore := proxy.NewProviderTrafficStore(proxy.StoreOptions{
-		DefaultDataDir:     cfg.GetConversationDataDir(),
-		DataDirFor:         convMgr.DataDirFor,
-		ConversationExists: func(id string) bool { return convMgr.Get(id) != nil },
+		DefaultDataDir: cfg.GetConversationDataDir(),
+		DataDirFor:     convMgr.DataDirFor,
+		ConversationExists: func(id string) bool {
+			return convMgr.Get(id) != nil && !convMgr.IsRetiring(id)
+		},
 		EncryptionKey:      cfg.GetEncryptionKey(),
 		OnSyncRawProviders: fibeSyncSvc.SyncRawProviders,
 	})

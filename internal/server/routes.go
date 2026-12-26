@@ -1056,12 +1056,7 @@ func writeSessionActionError(w http.ResponseWriter, err error) {
 }
 
 func (a *App) handleConversationProviderTraffic(w http.ResponseWriter, r *http.Request) {
-	convID := r.PathValue("id")
-	if _, err := a.requireConversationBundle(convID); err != nil {
-		security.WriteHTTPError(w, http.StatusNotFound, "Conversation not found")
-		return
-	}
-	writeJSON(w, http.StatusOK, a.trafficStore.All(convID))
+	a.writeProviderTraffic(w, r.PathValue("id"))
 }
 
 func (a *App) handleLocalToolCall(w http.ResponseWriter, r *http.Request) {
@@ -1105,7 +1100,19 @@ func (a *App) handlePatchFibeSyncSettings(w http.ResponseWriter, r *http.Request
 }
 
 func (a *App) handleGetProviderTraffic(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, a.trafficStore.All(r.URL.Query().Get("conversationId")))
+	convID := r.URL.Query().Get("conversationId")
+	if convID == "" {
+		convID = conversation.DefaultConversationID
+	}
+	a.writeProviderTraffic(w, convID)
+}
+
+func (a *App) writeProviderTraffic(w http.ResponseWriter, convID string) {
+	if _, err := a.requireConversationBundle(convID); err != nil || a.conversations.IsRetiring(convID) {
+		security.WriteHTTPError(w, http.StatusNotFound, "Conversation not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, a.trafficStore.All(convID))
 }
 
 func (a *App) handleGetProviderUsage(w http.ResponseWriter, _ *http.Request) {

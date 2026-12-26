@@ -114,6 +114,11 @@ func (s *ProviderTrafficStore) All(conversationID string) []CapturedProviderRequ
 	id := normalizeConversationID(conversationID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A conversation may have retired since route validation. Avoid loading
+	// or caching a state that no longer has a live owner.
+	if s.opts.ConversationExists != nil && !s.opts.ConversationExists(id) {
+		return []CapturedProviderRequest{}
+	}
 	state := s.stateForLocked(id)
 	out := make([]CapturedProviderRequest, len(state.records))
 	copy(out, state.records)
