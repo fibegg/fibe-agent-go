@@ -1,5 +1,6 @@
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LOCALE_OPTIONS, isSetLocaleMessage, localeLabel, translate } from './i18n';
+import { I18nProvider, useI18n, LOCALE_OPTIONS, isSetLocaleMessage, localeLabel, translate } from './i18n';
 
 describe('i18n', () => {
   afterEach(async () => {
@@ -11,6 +12,23 @@ describe('i18n', () => {
     window.history.replaceState(null, '', '/');
     vi.resetModules();
     vi.unstubAllGlobals();
+  });
+
+  it('updates direct and contextual translations and later mounts on cross-tab changes', () => {
+    const { result, unmount } = renderHook(useI18n, { wrapper: I18nProvider });
+    act(() => result.current.setLocale('en'));
+    localStorage.setItem('chat-locale','uk');
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'chat-locale', newValue: 'uk' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'chat-locale', newValue: 'bad' }));
+    });
+    expect(result.current.t('settings.title')).toBe('Налаштування');
+    expect(document.documentElement.lang).toBe('uk');
+    expect(translate('settings.title')).toBe(result.current.t('settings.title'));
+    unmount();
+    const next = renderHook(useI18n, { wrapper: I18nProvider });
+    expect(next.result.current.locale).toBe('uk');
+    next.unmount();
   });
 
   it('translates English and Ukrainian keys', () => {

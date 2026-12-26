@@ -193,7 +193,11 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     };
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== STORAGE_KEY) return;
-      if (isLocale(event.newValue)) setLocaleState(event.newValue);
+      if (!isLocale(event.newValue)) return;
+      // Keep direct lookups and future providers in sync without writing
+      // back to the storage area that triggered this event.
+      window.__FIBE_BOOT_LOCALE__ = event.newValue;
+      setLocaleState(event.newValue);
     };
     window.addEventListener(LOCALE_CHANGED_EVENT, handleLocaleChanged);
     window.addEventListener('storage', handleStorage);
