@@ -88,6 +88,7 @@ type ConversationBundle struct {
 	MessageStore  *stores.MessageStore
 	ActivityStore *stores.ActivityStore
 
+	registrationID string // durable publication paired with the cached index row
 	storeMu        sync.Mutex
 	modelStore     *stores.ModelStore
 	effortStore    *stores.EffortStore
@@ -172,6 +173,7 @@ func (b *ConversationBundle) closeAuxiliaryStores() {
 }
 
 type persistedConversationMeta struct {
+	RegistrationID  string `json:"registrationId,omitempty"`
 	ID              string `json:"id"`
 	Title           string `json:"title"`
 	CreatedAt       string `json:"createdAt"`
@@ -181,8 +183,10 @@ type persistedConversationMeta struct {
 	HiddenWhenEmpty bool   `json:"hiddenWhenEmpty"`
 }
 
-func toPersistedMeta(m types.ConversationMeta) persistedConversationMeta {
+func (b *ConversationBundle) persistedMeta() persistedConversationMeta {
+	m := b.Meta
 	return persistedConversationMeta{
+		RegistrationID:  b.registrationID,
 		ID:              m.ID,
 		Title:           m.Title,
 		CreatedAt:       m.CreatedAt,
@@ -249,14 +253,14 @@ type ConversationManager struct {
 	agentModeStore     *stores.AgentModeStore
 	ownsAgentModeStore bool
 
-	schedMu     sync.Mutex
-	mu          sync.RWMutex
-	bundles     map[string]*ConversationBundle
-	retiring    map[string]chan struct{}
-	retryTimer  *time.Timer
-	indexSeq    uint64
-	indexFlush  uint64
-	closed      bool
+	schedMu    sync.Mutex
+	mu         sync.RWMutex
+	bundles    map[string]*ConversationBundle
+	retiring   map[string]chan struct{}
+	retryTimer *time.Timer
+	indexSeq   uint64
+	indexFlush uint64
+	closed     bool
 }
 
 // Manager is an alias for ConversationManager.
@@ -331,7 +335,7 @@ func NewConversationManager(opts Options) (*ConversationManager, error) {
 			m.mu.Lock()
 			out := make([]persistedConversationMeta, 0, len(m.bundles))
 			for _, b := range m.bundles {
-				out = append(out, toPersistedMeta(b.Meta))
+				out = append(out, b.persistedMeta())
 			}
 			m.indexFlush = m.indexSeq
 			m.mu.Unlock()
@@ -575,7 +579,10 @@ func (m *ConversationManager) CreateWithID(id string, title ...string) (types.Co
 	if existing, ok := m.bundles[normalizedID]; ok {
 		changed := false
 		if !isProtected(normalizedID) && strings.TrimSpace(rawTitle) != "" {
-			existing.Meta.Title = strings.TrimSpace(rawTitle)
+			if err := m.registerTitleLocked(existing, strings.TrimSpace(rawTitle)); err != nil {
+				m.mu.Unlock()
+				return types.ConversationMeta{}, err
+			}
 			changed = true
 		}
 		enriched := m.enrichedMetaLocked(existing)
@@ -592,7 +599,7 @@ func (m *ConversationManager) CreateWithID(id string, title ...string) (types.Co
 	if hasTitle && rawTitle != "" {
 		resolvedTitle = rawTitle
 	}
-	meta := types.ConversationMeta{
+	meta := persistedConversationMeta{
 		ID:              normalizedID,
 		Title:           resolvedTitle,
 		CreatedAt:       now,
@@ -613,7 +620,24 @@ func (m *ConversationManager) CreateWithID(id string, title ...string) (types.Co
 	return enriched, nil
 }
 
-// SetTitle updates the title of a non-protected conversation. Returns false if protected or not found.
+// registerTitleLocked publishes a new registration before acknowledging a create
+// or rename. Its ID changes even when two publications share a timestamp.
+func (m *ConversationManager) registerTitleLocked(bundle *ConversationBundle, title string) error {
+	if m.closed || m.retiring[bundle.Meta.ID] != nil {
+		return errors.New("conversation no longer writable")
+	}
+	next := bundle.persistedMeta()
+	next.RegistrationID = uuid.NewString()
+	next.Title = title
+	if err := m.writeRegistrationDurably(bundle.Dir, next); err != nil {
+		return err
+	}
+	bundle.registrationID = next.RegistrationID
+	bundle.Meta.Title = title
+	return nil
+}
+
+// SetTitle returns true only after a non-protected conversation's title is saved.
 func (m *ConversationManager) SetTitle(id, title string) bool {
 	if isProtected(id) {
 		return false
@@ -624,8 +648,12 @@ func (m *ConversationManager) SetTitle(id, title string) bool {
 		m.mu.Unlock()
 		return false
 	}
-	bundle.Meta.Title = title
+	err := m.registerTitleLocked(bundle, title)
 	m.mu.Unlock()
+	if err != nil {
+		m.log.Warn(fmt.Sprintf("Failed to save conversation title for %s: %v", id, err))
+		return false
+	}
 
 	m.scheduleIndexFlush()
 	return true
@@ -985,7 +1013,7 @@ func (m *ConversationManager) RecoverInterruptedTurns() ([]string, error) {
 
 func (m *ConversationManager) createBundle(
 	id string,
-	meta *types.ConversationMeta,
+	meta *persistedConversationMeta,
 	restoring bool,
 ) (*ConversationBundle, error) {
 	dir := m.convDir(id)
@@ -1033,8 +1061,10 @@ func (m *ConversationManager) createBundle(
 
 	now := isoNow()
 	var resolvedMeta types.ConversationMeta
+	var registrationID string
 	if meta != nil {
-		resolvedMeta = *meta
+		resolvedMeta = fromPersistedMeta(*meta)
+		registrationID = meta.RegistrationID
 	} else {
 		resolvedMeta = types.ConversationMeta{
 			ID:            id,
@@ -1045,16 +1075,9 @@ func (m *ConversationManager) createBundle(
 	}
 	applySystemFlags(&resolvedMeta)
 
-	if !restoring && !isProtected(id) {
-		if err := m.writeRegistrationDurably(dir, resolvedMeta); err != nil {
-			_ = msgStore.Close()
-			_ = actStore.Close()
-			return nil, err
-		}
-	}
-
 	bundle := &ConversationBundle{
 		Meta:           resolvedMeta,
+		registrationID: registrationID,
 		Dir:            dir,
 		MessageStore:   msgStore,
 		ActivityStore:  actStore,
@@ -1076,6 +1099,15 @@ func (m *ConversationManager) createBundle(
 		_ = actStore.Close()
 		return nil, errors.New("Conversation directory is pending removal")
 	}
+	// A losing concurrent create must not replace the winner's registration.
+	if !restoring && !isProtected(id) {
+		if err := m.registerTitleLocked(bundle, resolvedMeta.Title); err != nil {
+			m.mu.Unlock()
+			_ = msgStore.Close()
+			_ = actStore.Close()
+			return nil, err
+		}
+	}
 	m.bundles[id] = bundle
 	m.mu.Unlock()
 
@@ -1083,10 +1115,10 @@ func (m *ConversationManager) createBundle(
 	return bundle, nil
 }
 
-func (m *ConversationManager) writeRegistrationDurably(dir string, meta types.ConversationMeta) error {
+func (m *ConversationManager) writeRegistrationDurably(dir string, meta persistedConversationMeta) error {
 	regPath := filepath.Join(dir, registrationFile)
 	tmpPath := fmt.Sprintf("%s.%s.tmp", regPath, uuid.NewString())
-	payload, err := marshalCompactNoEscape(toPersistedMeta(meta))
+	payload, err := marshalCompactNoEscape(meta)
 	if err != nil {
 		return err
 	}
@@ -1140,12 +1172,35 @@ func (m *ConversationManager) loadIndex() {
 		if !ExternalConversationIDPattern.MatchString(p.ID) {
 			continue
 		}
-		if _, err := os.Stat(m.convDir(p.ID)); err != nil {
+		info, err := os.Lstat(m.convDir(p.ID))
+		if err != nil {
 			continue
 		}
-		meta := fromPersistedMeta(p)
-		m.restoreBundle(meta)
+		if !isProtected(p.ID) {
+			if !info.IsDir() {
+				continue
+			}
+			// A matching checkpoint may contain newer activity. Older installations
+			// kept renames only in the index, so preserve matching legacy rows too.
+			if reg, ok := m.readRegistration(p.ID); ok && (reg.RegistrationID != p.RegistrationID || reg.CreatedAt != p.CreatedAt) {
+				p = reg
+			}
+		}
+		m.restoreBundle(p)
 	}
+}
+
+func (m *ConversationManager) readRegistration(id string) (persistedConversationMeta, bool) {
+	var p persistedConversationMeta
+	raw, err := os.ReadFile(filepath.Join(m.convDir(id), registrationFile))
+	if err != nil {
+		return p, false
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		m.log.Warn(fmt.Sprintf("Failed to read registration for %s", id))
+		return p, false
+	}
+	return p, p.ID == id
 }
 
 func (m *ConversationManager) loadRegistrations() {
@@ -1160,23 +1215,13 @@ func (m *ConversationManager) loadRegistrations() {
 		if m.Get(entry.Name()) != nil {
 			continue
 		}
-		regPath := filepath.Join(m.convDir(entry.Name()), registrationFile)
-		raw, err := os.ReadFile(regPath)
-		if err != nil {
-			continue
-		}
-		var p persistedConversationMeta
-		if err := json.Unmarshal(raw, &p); err != nil {
-			m.log.Warn(fmt.Sprintf("Failed to read registration for %s", entry.Name()))
-			continue
-		}
-		if p.ID == entry.Name() {
-			m.restoreBundle(fromPersistedMeta(p))
+		if p, ok := m.readRegistration(entry.Name()); ok {
+			m.restoreBundle(p)
 		}
 	}
 }
 
-func (m *ConversationManager) restoreBundle(meta types.ConversationMeta) {
+func (m *ConversationManager) restoreBundle(meta persistedConversationMeta) {
 	if m.Get(meta.ID) != nil {
 		return
 	}
@@ -1207,7 +1252,7 @@ func (m *ConversationManager) ensureSystemConversation(id, title string) error {
 	m.mu.Unlock()
 
 	now := isoNow()
-	meta := types.ConversationMeta{
+	meta := persistedConversationMeta{
 		ID:            id,
 		Title:         title,
 		CreatedAt:     now,
