@@ -71,18 +71,14 @@ func ResolveAgentMode(raw string) string {
 	return ""
 }
 
-// StripAgentModeTriggers removes inline [MODE:...] triggers and invokes onMode for each match.
+// StripAgentModeTriggers removes inline mode announcements outside Markdown code.
 func StripAgentModeTriggers(text string, onMode func(string)) string {
-	return modeTriggerInlineRe.ReplaceAllStringFunc(text, func(match string) string {
-		if resolved := ResolveAgentMode(match); resolved != "" && onMode != nil {
-			onMode(resolved)
-		}
-		return ""
-	})
+	return NewModeTriggerStream(onMode).consume(text)
 }
 
 // ModeTriggerStream buffers partial trailing MODE:* prefixes across streaming chunks.
 type ModeTriggerStream struct {
+	code         modeCode
 	pending      string
 	previousWord bool
 	onMode       func(string)
@@ -130,17 +126,37 @@ func (s *ModeTriggerStream) consume(text string) string {
 	}
 	previousWord := s.previousWord
 	s.previousWord = syntax.IsWordChar(rune(text[len(text)-1]))
-	if previousWord && (text[0] == 'M' || text[0] == 'm') {
-		// Preserve the regular expression's left word boundary across calls.
-		return StripAgentModeTriggers("x"+text, s.onMode)[1:]
+	var out strings.Builder
+	scanned, written := 0, 0
+	for _, span := range modeTriggerInlineRe.FindAllStringIndex(text, -1) {
+		start, end := span[0], span[1]
+		// The first character settles any pending Markdown delimiter.
+		s.code.advance(text[scanned : start+1])
+		scanned = start + 1
+		if s.code.literal() || (previousWord && start == 0 && text[0] != '[') {
+			continue
+		}
+		out.WriteString(text[written:start])
+		written = end
+		if s.onMode != nil {
+			if mode := ResolveAgentMode(text[start:end]); mode != "" {
+				s.onMode(mode)
+			}
+		}
 	}
-	return StripAgentModeTriggers(text, s.onMode)
+	s.code.advance(text[scanned:])
+	if written == 0 {
+		return text
+	}
+	out.WriteString(text[written:])
+	return out.String()
 }
 
 func (s *ModeTriggerStream) Flush() string {
 	rest := s.consume(s.pending)
 	s.pending = ""
 	s.previousWord = false
+	s.code = modeCode{}
 	return rest
 }
 
@@ -150,6 +166,12 @@ func StripLeadingModeMarkers(text string) string {
 	for {
 		loc := leadingMarkerRe.FindStringIndex(cur)
 		if loc == nil || loc[0] != 0 || loc[1] == 0 {
+			return cur
+		}
+		// A marker in an indented code sample is part of the reply.
+		var code modeCode
+		code.advance(cur[:strings.IndexByte(cur, '[')+1])
+		if code.literal() {
 			return cur
 		}
 		cur = cur[loc[1]:]

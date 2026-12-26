@@ -828,6 +828,41 @@ func TestModeTriggerStreaming_InlineAndLeadingStrip(t *testing.T) {
 	assert.Equal(t, "Plan ready.  Starting work.", last.Body)
 }
 
+func TestModeExamplesRemainInStreamAndHistoryWithoutSwitchingAgent(t *testing.T) {
+	const reply = "Use `[MODE:BUILD]` outside code.\n~~~~\n[MODE:CASTING]\n~~~~"
+	h := newTestHarness(t, func(s *fakeStrategy) {
+		s.executeFn = func(ctx context.Context, prompt, model string, onChunk func(string), cb *provider.StreamingCallbacks, systemPrompt string, opts *provider.RuntimeOptions) error {
+			for i := range len(reply) {
+				onChunk(reply[i : i+1])
+			}
+			return nil
+		}
+	})
+	startMode := h.orch.GetAgentMode()
+	sess, err := h.orch.SessionRegistry().Create(conversation.InboxConversationID, true)
+	require.NoError(t, err)
+	sub := sess.Subscribe(128)
+	defer sub.Unsubscribe()
+	_, err = h.orch.SendMessageFromAPI(context.Background(), SendMessageRequest{
+		Text:           "show a mode example",
+		ConversationID: conversation.InboxConversationID,
+	})
+	require.NoError(t, err)
+	_, events := waitForEvent(t, sub, types.WSEventStreamEnd, 5*time.Second)
+	var streamed string
+	for _, ev := range events {
+		require.NotEqual(t, types.WSEventAgentModeUpdated, ev.Type)
+		if ev.Type == types.WSEventStreamChunk {
+			streamed += ev.Data["text"].(string)
+		}
+	}
+	require.Equal(t, startMode, h.orch.GetAgentMode())
+	require.Equal(t, reply, streamed)
+	msgs := h.convMgr.Get(conversation.InboxConversationID).MessageStore.All()
+	require.GreaterOrEqual(t, len(msgs), 2)
+	require.Equal(t, reply, msgs[len(msgs)-1].Body)
+}
+
 func TestStructuredOutput_ValidInvalidUnsupportedAndInterrupted(t *testing.T) {
 	schema := mustRawJSON(t, map[string]any{
 		"type": "json_schema",

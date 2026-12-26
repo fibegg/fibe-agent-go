@@ -149,3 +149,36 @@ func TestProviderFailureRequiresWholeHTTPStatusAndRecognizesQuotaSummary(t *test
 		require.Equal(t, kind, got.Kind, raw)
 	}
 }
+
+func TestModeTriggersInCodeAreLiteralAtEveryChunkBoundary(t *testing.T) {
+	for _, sample := range []string{
+		"Use `[MODE:BUILD]` here.",
+		"Use ``prefix ` MODE:EXPLORING ` suffix`` here.",
+		"```go\n[MODE:BUILD]\n```",
+		"  ~~~\r\nMODE:OVERSEEING\r\n~~~~\r",
+		"````md\n```\n[MODE:BUILD]\n```\n````",
+		"    [MODE:BUILD]",
+		"\t[MODE:BUILD]",
+	} {
+		raw := sample + "\n[MODE:CASTING]now"
+		want := sample + "\nnow"
+		var seen []string
+		note := func(mode string) { seen = append(seen, mode) }
+		require.Equal(t, want, StripAgentModeTriggers(raw, note))
+		require.Equal(t, []string{"Casting..."}, seen)
+		require.Equal(t, raw, StripLeadingModeMarkers(raw))
+		for width := 1; width <= len(raw); width++ {
+			for start := 0; start < width; start++ {
+				seen = nil
+				stream := NewModeTriggerStream(note)
+				got := stream.Push(raw[:start])
+				for i := start; i < len(raw); i += width {
+					got += stream.Push(raw[i:min(len(raw), i+width)])
+				}
+				got += stream.Flush()
+				require.Equalf(t, want, got, "text %q width %d offset %d", raw, width, start)
+				require.Equalf(t, []string{"Casting..."}, seen, "mode %q width %d offset %d", raw, width, start)
+			}
+		}
+	}
+}
