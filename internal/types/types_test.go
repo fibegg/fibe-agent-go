@@ -132,3 +132,20 @@ func TestModeMarkersAreInvariantAcrossEveryPairOfChunkBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderFailureRequiresWholeHTTPStatusAndRecognizesQuotaSummary(t *testing.T) {
+	for _, raw := range []string{"HTTP 429.5", `{"status":429.5}`, `{"statusCode":"403.3"}`, "status: 401.1"} {
+		require.Nil(t, DetectProviderFailure(raw), raw)
+	}
+	for raw, kind := range map[string]string{
+		"HTTP 429. Try later":         "rate_limit",
+		"HTTP 429.5 then status: 401": "auth",
+		`{"status":429.0}`:            "rate_limit",
+		"quota exhausted":             "quota",
+		"rate limit reached":          "rate_limit",
+	} {
+		got := DetectProviderFailure(raw)
+		require.NotNil(t, got, raw)
+		require.Equal(t, kind, got.Kind, raw)
+	}
+}

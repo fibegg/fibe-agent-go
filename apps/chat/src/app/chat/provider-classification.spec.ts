@@ -1,5 +1,6 @@
+import { isRetryableError } from './chat-state';
 import { describe, expect, it } from 'vitest';
-import { detectProviderAuthFailure } from '@shared/provider-auth-errors';
+import { detectProviderAuthFailure, detectProviderFailure } from '@shared/provider-auth-errors';
 import { resolveAgentMode } from '@shared/agent-mode.constants';
 
 describe('provider output classification', () => {
@@ -23,4 +24,22 @@ describe('provider output classification', () => {
     expect(resolveAgentMode('__proto__')).toBeNull();
     expect(resolveAgentMode('build')).toBe('Building...');
   });
+});
+
+it.each(['HTTP 429.5', '{"status":429.5}', '{"statusCode":"403.3"}', 'status: 401.1'])(
+  'does not block retry for a fractional diagnostic %s', (raw) => {
+    expect(detectProviderFailure(raw)).toBeNull();
+    expect(isRetryableError(raw)).toBe(true);
+  },
+);
+
+it.each([
+  ['HTTP 429. Try later', 'rate_limit'],
+  ['HTTP 429.5 then status: 401', 'auth'],
+  ['{"status":429.0}', 'rate_limit'],
+  ['quota exhausted', 'quota'],
+  ['rate limit reached', 'rate_limit'],
+])('classifies a provider status or summary before retrying %s', (raw, kind) => {
+  expect(detectProviderFailure(raw)?.kind).toBe(kind);
+  expect(isRetryableError(raw)).toBe(false);
 });

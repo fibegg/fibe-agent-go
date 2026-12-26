@@ -83,7 +83,7 @@ const QUOTA_PATTERNS = [
   /\b(?:RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|TerminalQuotaError)\b/i,
   /\b(?:insufficient_quota|exceeded your current quota)\b/i,
   /\b(?:credit_balance_exhausted|no credits remaining|out of credits|insufficient credits)\b/i,
-  /\bquota (?:exceeded|will reset)\b/i,
+  /\bquota (?:exceeded|exhausted|will reset)\b/i,
   /\bexhausted your (?:daily quota|capacity)\b/i,
   /\bquota\/rate limit exhausted\b/i,
   /\bgenerate_content_free_tier_requests\b/i,

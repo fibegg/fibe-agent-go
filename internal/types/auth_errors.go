@@ -38,7 +38,7 @@ func IsProviderAuthFailureMessage(msg string) bool {
 var (
 	ansiStripRe      = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*(?:\x1b\\)|[()#][0-9A-Za-z]|[=>78])`)
 	multiSpaceRe     = regexp.MustCompile(`[ \t\r\f]+`)
-	httpStatusCodeRe = regexp.MustCompile(`(?i)(?:^|[\s{,])(?:"?(?:statusCode|status|code)"?\s*[:=]\s*"?|status(?:Code)?\s+|HTTP(?:/\d(?:\.\d)?)?(?:\s+|:\s*))([45]\d{2})\b`)
+	httpStatusCodeRe = regexp.MustCompile(`(?i)(?:^|[\s{,])(?:"?(?:statusCode|status|code)"?\s*[:=]\s*"?|status(?:Code)?\s+|HTTP(?:/\d(?:\.\d)?)?(?:\s+|:\s*))([45]\d{2})\b(?:$|[^.]|\.(?:$|\D))`)
 	providerStatusRe = regexp.MustCompile(`(?i)\b(?:status|code)"?\s*[:=]\s*"?([A-Z_]{3,})"?`)
 	threeDigitRe     = regexp.MustCompile(`^\d{3}$`)
 	http4xx5xxRe     = regexp.MustCompile(`^[45]\d{2}$`)
@@ -47,7 +47,7 @@ var (
 		regexp.MustCompile(`(?i)\b(?:RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|TerminalQuotaError)\b`),
 		regexp.MustCompile(`(?i)\b(?:insufficient_quota|exceeded your current quota)\b`),
 		regexp.MustCompile(`(?i)\b(?:credit_balance_exhausted|no credits remaining|out of credits|insufficient credits)\b`),
-		regexp.MustCompile(`(?i)\bquota (?:exceeded|will reset)\b`),
+		regexp.MustCompile(`(?i)\bquota (?:exceeded|exhausted|will reset)\b`),
 		regexp.MustCompile(`(?i)\bexhausted your (?:daily quota|capacity)\b`),
 		regexp.MustCompile(`(?i)\bquota/rate limit exhausted\b`),
 		regexp.MustCompile(`(?i)\bgenerate_content_free_tier_requests\b`),
@@ -208,7 +208,7 @@ func DetectProviderFailure(output string) *ProviderFailure {
 	if rawSC := findFirstField(structured, "statusCode", "status"); rawSC != nil {
 		switch sc := rawSC.(type) {
 		case float64:
-			if sc >= 400 && sc < 600 {
+			if sc >= 400 && sc < 600 && float64(int(sc)) == sc {
 				statusCode = int(sc)
 			}
 		case string:
