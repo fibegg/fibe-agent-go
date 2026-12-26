@@ -131,9 +131,10 @@ func (r *RawFileResponse) Close() error {
 
 // ChangedFile models one line of `git status --short`.
 type ChangedFile struct {
-	Path     string `json:"path"`
-	Index    string `json:"index"`
-	Worktree string `json:"worktree"`
+	renamedFrom string
+	Path        string `json:"path"`
+	Index       string `json:"index"`
+	Worktree    string `json:"worktree"`
 }
 
 // DiffCounts summarizes staged, unstaged, and untracked file counts.
@@ -873,7 +874,7 @@ func (s *PlaygroundsService) StageGitFiles(ctx context.Context, files []string, 
 			}
 			safeFiles = append(safeFiles, sf)
 		}
-		args := append([]string{"add", "--"}, safeFiles...)
+		args := append([]string{"--literal-pathspecs", "add", "--"}, safeFiles...)
 		res, err := s.cmd.Run(mctx, "git", args, CommandOptions{Dir: repoDir})
 		if err != nil {
 			return err
@@ -945,6 +946,12 @@ func (s *PlaygroundsService) GitUnstage(ctx context.Context, files []string, con
 
 // CommitGit commits staged files with the given message.
 func (s *PlaygroundsService) CommitGit(ctx context.Context, message string, confirm bool, repo string) (GitOperationResult, error) {
+	return s.commitGit(ctx, message, confirm, repo, nil)
+}
+
+// Without files the API commits the index. The interactive Diff panel names
+// its exact selection, leaving other staged changes in the index.
+func (s *PlaygroundsService) commitGit(ctx context.Context, message string, confirm bool, repo string, files []string) (GitOperationResult, error) {
 	var out GitOperationResult
 	err := s.mutate(ctx, func(mctx context.Context) error {
 		if !confirm {
@@ -962,16 +969,32 @@ func (s *PlaygroundsService) CommitGit(ctx context.Context, message string, conf
 		if err != nil {
 			return err
 		}
-		stagedCount := 0
+		staged := make(map[string]ChangedFile)
 		for _, f := range parseGitStatus(statusRes.Stdout) {
 			if f.Index != "" && f.Index != " " && f.Index != "?" {
-				stagedCount++
+				staged[f.Path] = f
+			}
+		}
+		stagedCount := len(staged)
+		args := []string{"commit", "-m", trimmed}
+		if files != nil {
+			selected, err := selectedGitPaths(staged, files)
+			if err != nil {
+				return err
+			}
+			stagedCount = len(selected)
+			args = []string{"--literal-pathspecs", "commit", "-m", trimmed, "--only", "--"}
+			for _, f := range selected {
+				args = append(args, f.Path)
+				if f.renamedFrom != "" {
+					args = append(args, f.renamedFrom)
+				}
 			}
 		}
 		if stagedCount == 0 {
 			return errors.New("commit requires staged files")
 		}
-		res, err := s.cmd.Run(mctx, "git", []string{"commit", "-m", trimmed}, CommandOptions{
+		res, err := s.cmd.Run(mctx, "git", args, CommandOptions{
 			Dir:       repoDir,
 			MaxBuffer: 1024 * 1024,
 		})
@@ -987,6 +1010,40 @@ func (s *PlaygroundsService) CommitGit(ctx context.Context, message string, conf
 		return nil
 	})
 	return out, err
+}
+
+func selectedGitPaths(staged map[string]ChangedFile, paths []string) ([]ChangedFile, error) {
+	selected := make([]ChangedFile, 0, len(paths))
+	for _, file := range paths {
+		safe, err := requireSafeGitPath(file)
+		if err != nil {
+			return nil, err
+		}
+		if safe != file {
+			return nil, errors.New("invalid git selection")
+		}
+		start := len(selected)
+		if f, ok := staged[file]; ok {
+			selected = append(selected, f)
+		} else if strings.HasSuffix(file, "/") {
+			// Status groups untracked directories until their files are staged.
+			for name, f := range staged {
+				if strings.HasPrefix(name, file) {
+					selected = append(selected, f)
+				}
+			}
+		}
+		if len(selected) == start {
+			return nil, errors.New("selected file is no longer staged")
+		}
+		// --only uses working-tree contents. Reject changes made since stage.
+		for _, f := range selected[start:] {
+			if f.Worktree != " " {
+				return nil, errors.New("selected file changed after staging")
+			}
+		}
+	}
+	return selected, nil
 }
 
 // GitCommit is an alias for CommitGit.
@@ -1318,6 +1375,9 @@ func parseGitStatus(stdout string) []ChangedFile {
 		})
 		if strings.ContainsAny(entry[:2], "RC") {
 			i++
+			if entry[0] == 'R' && i < len(entries) {
+				files[len(files)-1].renamedFrom = entries[i]
+			}
 		}
 	}
 	return files

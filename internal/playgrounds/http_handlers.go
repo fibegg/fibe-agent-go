@@ -150,14 +150,15 @@ func (h *PlaygroundsHandler) HandleGitUnstage(w http.ResponseWriter, r *http.Req
 
 func (h *PlaygroundsHandler) HandleGitCommit(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Message string `json:"message"`
-		Confirm bool   `json:"confirm"`
-		Repo    string `json:"repo"`
+		Files   []string `json:"files"`
+		Message string   `json:"message"`
+		Confirm bool     `json:"confirm"`
+		Repo    string   `json:"repo"`
 	}
 	if !decodeOptionalJSON(w, r, &body, maxActionBytes) {
 		return
 	}
-	res, err := h.service.CommitGit(r.Context(), body.Message, body.Confirm, body.Repo)
+	res, err := h.service.commitGit(r.Context(), body.Message, body.Confirm, body.Repo, body.Files)
 	if err != nil {
 		WriteErrorJSON(w, NewBadRequestError(err.Error()))
 		return

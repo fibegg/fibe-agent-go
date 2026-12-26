@@ -164,3 +164,35 @@ describe('DiffPanel', () => {
     expect(screen.queryByText('+b')).toBeNull();
   });
 });
+
+it('keeps an empty selection on refresh and commits only explicitly checked files', async () => {
+  mockApiRequest.mockReset();
+  const snapshot = {
+    files: ['one.txt', 'two.txt'].map((path) => ({ path, index: 'M', worktree: ' ' })),
+    isGitRepo: true,
+    hasDiff: true,
+    diff: '',
+  };
+  mockApiRequest
+    .mockResolvedValueOnce(Response.json({ repos: [{ service: 'api' }] }))
+    .mockResolvedValueOnce(Response.json(snapshot))
+    .mockResolvedValueOnce(Response.json(snapshot))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json(snapshot));
+  render(<DiffPanel />);
+  fireEvent.click(await screen.findByText('one.txt'));
+  fireEvent.click(screen.getByText('two.txt'));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh diff' }));
+  await waitFor(() => expect(mockApiRequest).toHaveBeenCalledTimes(3));
+  fireEvent.change(screen.getByPlaceholderText('Commit message'), { target: { value: 'Select one' } });
+  const button = screen.getByRole('button', { name: 'Commit selected files' }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  fireEvent.click(screen.getByText('one.txt'));
+  fireEvent.click(button);
+  await waitFor(() => expect(mockApiRequest).toHaveBeenCalledTimes(6));
+  for (const [url, options] of mockApiRequest.mock.calls.slice(3, 5)) {
+    expect(url).toMatch(/git-(stage|commit)$/);
+    expect(JSON.parse(options.body).files).toEqual(['one.txt']);
+  }
+});

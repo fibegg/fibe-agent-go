@@ -628,3 +628,46 @@ func TestGitWritesOutliveTheirRequest(t *testing.T) {
 	}))
 	require.ErrorIs(t, svc.mutate(ctx, func(context.Context) error { return nil }), context.Canceled)
 }
+
+func TestCommitOnlyCheckedLiteralPathsAndRename(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, output)
+		return string(output)
+	}
+	svc := NewPlaygroundsService(StaticConfig{PlaygroundsDir: root}, nil, nil, nil)
+	svc.getReposOverride = func(context.Context, time.Duration) ([]LocalPlaygroundRepo, error) {
+		return []LocalPlaygroundRepo{makeRepoEntry(root, "web")}, nil
+	}
+	write := func(file, content string) {
+		require.NoError(t, os.WriteFile(filepath.Join(root, file), []byte(content), 0600))
+	}
+	write("old", "old")
+	git("add", "old")
+	git("commit", "-m", "base")
+	git("mv", "old", "new file")
+	write("keep.txt", "unrelated")
+	git("add", "keep.txt")
+	write("*.txt", "selected")
+	write("other.txt", "untracked")
+	selected := []string{"*.txt", "new file"}
+	_, err := svc.StageGitFiles(t.Context(), selected, true, "")
+	require.NoError(t, err)
+	require.NotContains(t, git("diff", "--cached", "--name-only"), "other.txt")
+	_, err = svc.commitGit(t.Context(), "empty", true, "", []string{})
+	require.ErrorContains(t, err, "requires staged")
+	write("*.txt", "changed after staging")
+	_, err = svc.commitGit(t.Context(), "stale", true, "", selected)
+	require.ErrorContains(t, err, "changed after staging")
+	write("*.txt", "selected")
+	res, err := svc.commitGit(t.Context(), "selected", true, "", selected)
+	require.NoError(t, err)
+	require.Equal(t, "Committed 2 file(s)", res.Message)
+	require.Equal(t, "*.txt\nnew file\n", git("ls-tree", "--name-only", "HEAD"))
+	require.Equal(t, "keep.txt\n", git("diff", "--cached", "--name-only"))
+}

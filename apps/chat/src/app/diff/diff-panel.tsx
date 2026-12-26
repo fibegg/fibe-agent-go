@@ -183,6 +183,7 @@ export function DiffPanel({
   const [activeTab, setActiveTab] = useState<'changes' | 'checkpoints'>(
     'changes',
   );
+  const selectionRepo = useRef<string | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(
     () => new Set(),
   );
@@ -245,10 +246,12 @@ export function DiffPanel({
       const data = (await res.json()) as DiffResult;
       if (ac.signal.aborted) return;
       setResult(data);
+      const initialSelection = selectionRepo.current !== repoSelector;
+      selectionRepo.current = data.files.length ? repoSelector : null;
       setSelectedFiles((current) => {
         const known = new Set(data.files.map((file) => file.path));
         const kept = new Set([...current].filter((file) => known.has(file)));
-        return kept.size > 0 ? kept : known;
+        return initialSelection ? known : kept;
       });
     } catch (e) {
       if ((e as Error).name === 'AbortError') return;
@@ -346,6 +349,7 @@ export function DiffPanel({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message: commitMessage,
+            files: selected,
             confirm: true,
             repo: repoSelector,
           }),

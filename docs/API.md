@@ -97,7 +97,7 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | POST | `/api/playgrounds/checkpoints` | Bearer | List, save, preview or restore [file checkpoints](#file-checkpoints) for one conversation and linked Repository. |
 | POST | `/api/playgrounds/git-stage` | Bearer | Body `{ files, confirm, repo? }`. Stage git files in the selected repo; `repo` is required when multiple repos are linked. |
 | POST | `/api/playgrounds/git-unstage` | Bearer | Body `{ files, confirm, repo? }`. Unstage git files in the selected repo; `repo` is required when multiple repos are linked. |
-| POST | `/api/playgrounds/git-commit` | Bearer | Body `{ message, confirm, repo? }`. Commit staged playground changes in the selected repo. |
+| POST | `/api/playgrounds/git-commit` | Bearer | Body `{ message, confirm, repo?, files? }`. Omit `files` to commit all staged changes. A nonempty selection commits only those staged paths and leaves other staged changes intact. |
 | POST | `/api/playgrounds/git-branch` | Bearer | Body `{ create, repo? }`. Create or inspect branch state in the selected repo. |
 | POST | `/api/playgrounds/git-push` | Bearer | Body `{ remote?, branch?, confirm, repo? }`. Push playground git changes from the selected repo. |
 | POST | `/api/playgrounds/git-pr` | Bearer | Body `{ title?, body?, confirm, repo? }`. Create a draft PR with `gh` from the selected repo. |
