@@ -3,6 +3,7 @@ package playgrounds
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/fibegg/fibe-agent-go/internal/logger"
 	"github.com/fibegg/fibe-agent-go/internal/trustedfs"
+	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -328,13 +331,43 @@ func (s *PlaygroundsService) mutate(ctx context.Context, fn func(context.Context
 	return fn(ctx)
 }
 
+// A shared read may outlive its first caller. Scope it to the directory and
+// current link so a later caller cannot inherit the previous Repository list.
+// Directory changes cover relinking the top-level mounts without a marker.
+// The marker may also change in place without changing the directory.
+func (s *PlaygroundsService) readKey(ctx context.Context, kind string) string {
+	dir := s.config.GetPlaygroundsDir()
+	if strings.TrimSpace(dir) == "" {
+		return kind
+	}
+	var root unix.Stat_t
+	if err := unix.Stat(dir, &root); err != nil {
+		return kind + ":" + uuid.NewString()
+	}
+	key := fmt.Sprintf("%s:%s:%d:%d:%v", kind, dir, root.Dev, root.Ino, root.Ctim)
+	file, err := trustedfs.OpenTrustedFile(ctx, trustedfs.Scope{Root: dir}, ".current_playground.json")
+	if trustedfs.IsNotFound(err) {
+		return key
+	}
+	if err == nil {
+		defer file.Close()
+		const limit = 64 << 10
+		data, err := io.ReadAll(io.LimitReader(file.File, limit+1))
+		if err == nil && len(data) <= limit {
+			return fmt.Sprintf("%s:%x", key, sha256.Sum256(data))
+		}
+	}
+	// A missing identity only disables sharing. It must not reject a read.
+	return kind + ":" + uuid.NewString()
+}
+
 // GetTree returns the full directory tree of playgroundsDir with git statuses.
 // Concurrent identical calls share one in-flight execution.
 func (s *PlaygroundsService) GetTree(ctx context.Context) ([]PlaygroundEntry, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return coalesceDo(ctx, s.inflight, "tree", func(runCtx context.Context) ([]PlaygroundEntry, error) {
+	return coalesceDo(ctx, s.inflight, s.readKey(ctx, "tree"), func(runCtx context.Context) ([]PlaygroundEntry, error) {
 		return s.buildTree(runCtx, TreeOptions{})
 	})
 }
@@ -374,7 +407,7 @@ func (s *PlaygroundsService) GetStats(ctx context.Context) (PlaygroundStats, err
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return coalesceDo(ctx, s.inflight, "stats", func(runCtx context.Context) (PlaygroundStats, error) {
+	return coalesceDo(ctx, s.inflight, s.readKey(ctx, "stats"), func(runCtx context.Context) (PlaygroundStats, error) {
 		return s.buildStats(runCtx), nil
 	})
 }
