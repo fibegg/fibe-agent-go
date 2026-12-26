@@ -113,6 +113,8 @@ var (
 		"audio/webm":                   "webm",
 		"audio/ogg":                    "ogg",
 		"audio/mp4":                    "m4a",
+		"audio/mpeg":                   "mp3",
+		"audio/wav":                    "wav",
 		"model/gltf-binary":            "glb",
 		"application/pdf":              "pdf",
 		"application/zip":              "zip",
@@ -120,6 +122,8 @@ var (
 		"application/json":             "json",
 		"text/plain":                   "txt",
 		"text/csv":                     "csv",
+		"text/tab-separated-values":    "tsv",
+		"text/rtf":                     "rtf",
 		"text/markdown":                "md",
 		"text/html":                    "html",
 		"application/rtf":              "rtf",
@@ -135,15 +139,24 @@ var (
 		"jpeg": "image/jpeg",
 		"gif":  "image/gif",
 		"webp": "image/webp",
+		"avif": "image/avif",
+		"bmp":  "image/bmp",
+		"heic": "image/heic",
+		"heif": "image/heif",
+		"tif":  "image/tiff",
+		"tiff": "image/tiff",
 		"webm": "audio/webm",
 		"ogg":  "audio/ogg",
 		"m4a":  "audio/mp4",
+		"mp3":  "audio/mpeg",
+		"wav":  "audio/wav",
 		"glb":  "model/gltf-binary",
 		"pdf":  "application/pdf",
 		"zip":  "application/zip",
 		"json": "application/json",
 		"txt":  "text/plain",
 		"csv":  "text/csv",
+		"tsv":  "text/tab-separated-values",
 		"md":   "text/markdown",
 		"html": "text/html",
 		"rtf":  "application/rtf",
@@ -291,7 +304,10 @@ func ExtFromMimetype(mimetype string) string {
 }
 
 func audioExtFromMime(mime string) string {
-	lower := strings.ToLower(mime)
+	lower := normalizeMimetype(mime)
+	if ext, ok := mimeToExt[lower]; ok && strings.HasPrefix(lower, "audio/") {
+		return ext
+	}
 	if strings.Contains(lower, "webm") {
 		return "webm"
 	}

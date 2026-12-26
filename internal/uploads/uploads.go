@@ -223,11 +223,11 @@ func (s *UploadsService) SaveAudio(dataURL, conversationID string) (string, erro
 	}
 	mimeStr := "audio/webm"
 	rawB64 := dataURL
-	if m := genericDataURLRe.FindStringSubmatch(dataURL); m != nil {
-		mimeStr = m[1]
-		rawB64 = m[2]
-	} else if idx := strings.Index(dataURL, ";base64,"); idx >= 0 {
-		rawB64 = dataURL[idx+len(";base64,"):]
+	if header, encoded, ok := strings.Cut(dataURL, ";base64,"); ok {
+		if media, explicit := strings.CutPrefix(header, "data:"); explicit {
+			mimeStr = media
+		}
+		rawB64 = encoded
 	}
 	buf, err := decodeBase64Flexible(rawB64)
 	if err != nil {

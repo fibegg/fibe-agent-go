@@ -440,6 +440,103 @@ func TestRealImageMagickAndTesseractWhenInstalled(t *testing.T) {
 	require.FileExists(t, svc.GetPath(webpName, "default")+".meta.json")
 }
 
+func postMultipartUpload(t *testing.T, svc *UploadsService, filename, mimeType string, content []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="file"; filename="`+filename+`"`)
+	h.Set("Content-Type", mimeType)
+	part, err := mw.CreatePart(h)
+	require.NoError(t, err)
+	_, err = part.Write(content)
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/api/uploads", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rr := httptest.NewRecorder()
+	svc.HandleUploadHTTP(rr, req)
+	return rr
+}
+
+func TestSharedFilesKeepTheirEncodingThroughUploadAndFork(t *testing.T) {
+	for _, file := range []struct{ media, suffix, download string }{
+		{"image/heic", ".heic", "image/heic"},
+		{"image/heif", ".heif", "image/heif"},
+		{"image/avif", ".avif", "image/avif"},
+		{"image/bmp", ".bmp", "image/bmp"},
+		{"image/tiff", ".tiff", "image/tiff"},
+		{"image/tif", ".tif", "image/tiff"},
+		{"image/jpeg", ".jpg", "image/jpeg"},
+		{"text/tab-separated-values", ".tsv", "text/tab-separated-values"},
+		{"text/rtf", ".rtf", "application/rtf"},
+		{"application/rtf", ".rtf", "application/rtf"},
+		{"audio/mpeg", ".mp3", "audio/mpeg"},
+		{"audio/wav", ".wav", "audio/wav"},
+		{"audio/webm", ".webm", "audio/webm"},
+	} {
+		t.Run(file.media, func(t *testing.T) {
+			dir := t.TempDir()
+			source := filepath.Join(dir, "default")
+			svc := NewUploadsService(Options{
+				DefaultConversationDataDir: func() string { return source },
+				DataDir:                    func() string { return dir },
+			})
+			// A staged file can arrive with no suffix. Its media type survives the fork.
+			payload := []byte("shared file " + file.media)
+			response := postMultipartUpload(t, svc, "part-0", file.media+";name=part-0", payload)
+			require.Equal(t, http.StatusCreated, response.Code)
+			var upload UploadResult
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &upload))
+			require.Equal(t, file.media, upload.MediaType)
+			require.Equal(t, file.suffix, filepath.Ext(upload.Filename))
+
+			messages := []types.StoredMessage{{ID: "message", Role: "user", AttachmentFilenames: []string{upload.Filename}}}
+			require.NoError(t, ForkUploads(source, filepath.Join(dir, "conversations", "branch"), messages))
+			for _, id := range []string{"default", "branch"} {
+				meta := svc.GetAttachmentMetadata(upload.Filename, id, "document")
+				require.Equal(t, file.media, meta.MediaType)
+				require.Equal(t, "part-0", meta.OriginalFilename)
+				require.Equal(t, upload.Kind, meta.Kind)
+				download := httptest.NewRecorder()
+				request := httptest.NewRequest(http.MethodGet, "/api/uploads/"+upload.Filename+"?conversationId="+id, nil)
+				svc.HandleDownloadHTTP(download, request, upload.Filename)
+				require.Equal(t, http.StatusOK, download.Code)
+				require.Equal(t, payload, download.Body.Bytes())
+				require.Equal(t, file.download, download.Header().Get("Content-Type"))
+				data, kind, err := svc.ReadUpload(upload.Filename, id)
+				require.NoError(t, err)
+				require.Equal(t, payload, data)
+				require.Equal(t, file.download, kind)
+			}
+		})
+	}
+}
+
+func TestVoiceFilesKeepTheirRecordingFormat(t *testing.T) {
+	for mime, suffix := range map[string]string{"audio/wav": ".wav", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/ogg": ".ogg", "audio/webm": ".webm"} {
+		t.Run(mime, func(t *testing.T) {
+			dir := t.TempDir()
+			svc := NewUploadsService(Options{DefaultConversationDataDir: func() string { return dir }})
+			voice := []byte("voice")
+			saved, err := svc.SaveAudioFromBuffer(voice, mime+";codecs=example", "default")
+			require.NoError(t, err)
+			pasted, err := svc.SaveAudio("data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(voice), "default")
+			require.NoError(t, err)
+			parameterized, err := svc.SaveAudio("data:"+strings.ToUpper(mime)+";codecs=example;base64,"+base64.StdEncoding.EncodeToString(voice), "default")
+			require.NoError(t, err)
+			for _, name := range []string{saved, pasted, parameterized} {
+				require.Equal(t, suffix, filepath.Ext(name))
+				data, kind, err := svc.ReadUpload(name, "default")
+				require.NoError(t, err)
+				require.Equal(t, mime, kind)
+				require.Equal(t, voice, data)
+			}
+		})
+	}
+}
+
 func TestHTTPUploadDownloadLimitsAndGLB(t *testing.T) {
 	dir := t.TempDir()
 	svc := NewUploadsService(Options{
@@ -447,22 +544,8 @@ func TestHTTPUploadDownloadLimitsAndGLB(t *testing.T) {
 	})
 
 	postMultipart := func(filename, mimeType string, content []byte) *httptest.ResponseRecorder {
-		var body bytes.Buffer
-		mw := multipart.NewWriter(&body)
-		h := make(textproto.MIMEHeader)
-		h.Set("Content-Disposition", `form-data; name="file"; filename="`+filename+`"`)
-		h.Set("Content-Type", mimeType)
-		part, err := mw.CreatePart(h)
-		require.NoError(t, err)
-		_, err = part.Write(content)
-		require.NoError(t, err)
-		require.NoError(t, mw.Close())
-
-		req := httptest.NewRequest(http.MethodPost, "/api/uploads", &body)
-		req.Header.Set("Content-Type", mw.FormDataContentType())
-		rr := httptest.NewRecorder()
-		svc.HandleUploadHTTP(rr, req)
-		return rr
+		t.Helper()
+		return postMultipartUpload(t, svc, filename, mimeType, content)
 	}
 
 	// Non-multipart request -> 400 No file uploaded.
