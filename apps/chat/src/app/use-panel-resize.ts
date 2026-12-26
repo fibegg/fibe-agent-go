@@ -83,6 +83,9 @@ export function usePanelResize({
   // Tracks current width without causing re-renders
   const widthRef = useRef(width);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const cancelDrag = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cancelDrag.current?.(), []);
 
   useEffect(() => {
     widthRef.current = width;
@@ -91,6 +94,7 @@ export function usePanelResize({
   const startResize = useCallback(
     (e: PanelResizeStartEvent) => {
       e.preventDefault();
+      if (cancelDrag.current) return;
 
       const startX = clientXFromEvent(e);
       if (startX === null) return;
@@ -99,6 +103,11 @@ export function usePanelResize({
       const el = panelRef.current;
       const eventType = resizeEventType(e);
 
+      const pointerId = 'pointerId' in e ? e.pointerId : undefined;
+      const touchId = 'touches' in e ? e.touches[0]?.identifier : undefined;
+      const transition = el?.style.transition ?? '';
+      const willChange = el?.style.willChange ?? '';
+
       if (el) {
         el.style.transition = 'none';
         el.style.willChange = 'width';
@@ -106,67 +115,78 @@ export function usePanelResize({
 
       setIsDragging(true);
 
-      const onMove = (event: Event) => {
-        const clientX = clientXFromEvent(
-          event as MouseEvent | PointerEvent | TouchEvent,
-        );
-        if (clientX === null) return;
-        event.preventDefault();
+      const owns = (event: Event) => {
+        if (pointerId !== undefined) return (event as PointerEvent).pointerId === pointerId;
+        if (touchId !== undefined) {
+          return Array.from((event as TouchEvent).changedTouches).some(touch => touch.identifier === touchId);
+        }
+        return true;
+      };
+      const updateWidth = (event: Event) => {
+        const clientX = touchId === undefined
+          ? clientXFromEvent(event as MouseEvent | PointerEvent | TouchEvent)
+          : Array.from((event as TouchEvent).changedTouches).find(touch => touch.identifier === touchId)?.clientX;
+        if (clientX == null) return;
         const delta = clientX - startX;
-        const next = clamp(
+        widthRef.current = clamp(
           startWidth + (side === 'left' ? delta : -delta),
           minWidth,
           maxWidth,
         );
-        widthRef.current = next;
+        if (el) el.style.width = `${widthRef.current}px`;
+      };
 
-        if (el) {
-          el.style.width = `${next}px`;
-        }
+      const onMove = (event: Event) => {
+        if (!owns(event)) return;
+        event.preventDefault();
+        updateWidth(event);
       };
 
       const onUp = (event: Event) => {
-        const clientX =
-          clientXFromEvent(event as MouseEvent | PointerEvent | TouchEvent) ??
-          startX;
-        const delta = clientX - startX;
-        const finalWidth = clamp(
-          startWidth + (side === 'left' ? delta : -delta),
-          minWidth,
-          maxWidth,
-        );
-        widthRef.current = finalWidth;
-
-        if (el) {
-          el.style.transition = '';
-          el.style.willChange = '';
-        }
-
-        // Sync React state once at the end: only 1 re-render for the whole drag
-        setWidth(finalWidth);
-        persistWidth(storageKey, finalWidth);
-        setIsDragging(false);
-
+        if (!owns(event)) return;
+        updateWidth(event);
         removeDocumentListeners();
+        setWidth(widthRef.current);
+        persistWidth(storageKey, widthRef.current);
+        setIsDragging(false);
+      };
+
+      const onCancel = (event: Event) => {
+        if (!owns(event)) return;
+        cancelDrag.current?.();
+        setIsDragging(false);
       };
 
       const removeDocumentListeners = () => {
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
+        document.removeEventListener('pointercancel', onCancel);
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
         document.removeEventListener('touchmove', onMove);
         document.removeEventListener('touchend', onUp);
-        document.removeEventListener('touchcancel', onUp);
+        document.removeEventListener('touchcancel', onCancel);
+        if (el) {
+          el.style.transition = transition;
+          el.style.willChange = willChange;
+        }
+        cancelDrag.current = null;
+      };
+
+      cancelDrag.current = () => {
+        widthRef.current = startWidth;
+        if (el) el.style.width = `${startWidth}px`;
+        removeDocumentListeners();
       };
 
       if (eventType === 'pointer') {
         document.addEventListener('pointermove', onMove);
         document.addEventListener('pointerup', onUp);
+        document.addEventListener('pointercancel', onCancel);
       } else if (eventType === 'touch') {
         document.addEventListener('touchmove', onMove, { passive: false });
         document.addEventListener('touchend', onUp);
-        document.addEventListener('touchcancel', onUp);
+        document.addEventListener('touchcancel', onCancel);
       } else {
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);

@@ -42,6 +42,41 @@ describe('usePanelResize', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['cancel', 'unmount', 'release'])('owns one pointer and cleans up on %s', outcome => {
+    const { result, unmount } = renderHook(() => usePanelResize({ ...OPTIONS, side: 'right' }));
+    const el = document.createElement('div');
+    result.current.panelRef.current = el;
+    const dispatch = (name: string, id: number, x: number) => {
+      const event = makePointerEvent(name, x);
+      Object.defineProperty(event, 'pointerId', { value: id });
+      act(() => { document.dispatchEvent(event); });
+    };
+    act(() => {
+      result.current.startResize({ preventDefault: vi.fn(), clientX: 30, pointerId: 7 } as unknown as React.PointerEvent);
+    });
+    dispatch('pointermove', 7, 80);
+    expect(el.style.width).toBe('230px');
+    dispatch('pointermove', 11, 150);
+    dispatch('pointerup', 11, 150);
+    dispatch('pointercancel', 11, 150);
+    expect(result.current.isDragging).toBe(true);
+    expect(el.style.width).toBe('230px');
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+    if (outcome === 'unmount') unmount();
+    else {
+      dispatch(outcome === 'cancel' ? 'pointercancel' : 'pointerup', 7, 100);
+      expect(result.current.isDragging).toBe(false);
+    }
+    dispatch('pointerup', 7, 240);
+    if (outcome === 'release') {
+      expect(result.current.width).toBe(210);
+      expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith(OPTIONS.storageKey, '210');
+    } else {
+      expect(el.style.width).toBe('280px');
+      expect(localStorage.setItem).not.toHaveBeenCalled();
+    }
+  });
+
   it('initialises with initialWidth when nothing is stored', () => {
     const { result } = renderHook(() => usePanelResize(OPTIONS));
     expect(result.current.width).toBe(280);
