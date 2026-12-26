@@ -204,12 +204,12 @@ func TestTrafficRecorderUsageExtractionAndBodyRedaction(t *testing.T) {
 
 func TestSanitizeHeadersPreservesCasing(t *testing.T) {
 	in := map[string]string{
-		"Authorization": "Bearer secret",
-		"x-api-key":     "k1",
-		"api-key":       "k2",
+		"Authorization":  "Bearer secret",
+		"x-api-key":      "k1",
+		"api-key":        "k2",
 		"x-goog-api-key": "k3",
-		"Cookie":        "a=b",
-		"X-Request-Id":  "req-1",
+		"Cookie":         "a=b",
+		"X-Request-Id":   "req-1",
 	}
 	out := SanitizeHeaders(in)
 	require.Equal(t, "[REDACTED]", out["Authorization"])
@@ -273,4 +273,65 @@ func TestTrafficRecorderRedactsEveryRequestOfAReusedConnection(t *testing.T) {
 	rec.End("")
 	require.Len(t, records, 1)
 	require.Equal(t, "frame one frame two", *records[0].Request.Body)
+}
+
+func TestRecorderEveryChunkedSplit(t *testing.T) {
+	const jsonBody = `{"usage":{"prompt_tokens":13,"completion_tokens":9}}`
+	for _, body := range []string{jsonBody, "data: " + jsonBody + "\n\ndata: [DONE]\n\n"} {
+		frame := fmt.Sprintf("Transfer-Encoding: chunked\r\n\r\n3;ext=1\r\n%s\r\n%x\r\n%s\r\n0\r\nX-Test: done\r\n\r\n", body[:3], len(body)-3, body[3:])
+		for _, limit := range []int{len(body), len(body) - 1} {
+			record := func(split int) CapturedProviderRequest {
+				var result CapturedProviderRequest
+				rec := NewTrafficRecorder("api.openai.com", 443, func(r CapturedProviderRequest) { result = r }, RecorderOptions{Provider: ProviderOpenAI, MaxBodySize: limit})
+				rec.FeedRequest([]byte("POST /usage HTTP/1.1\r\n" + frame[:split]))
+				rec.FeedRequest([]byte(frame[split:]))
+				rec.FeedResponse([]byte("HTTP/1.1 200 OK\r\n" + frame[:split]))
+				rec.FeedResponse([]byte(frame[split:]))
+				rec.End("")
+				return result
+			}
+			want := record(len(frame))
+			require.Equal(t, body[:limit], *want.Request.Body)
+			require.Equal(t, body[:limit], *want.Response.Body)
+			require.Equal(t, limit < len(body), want.Request.BodyTruncated)
+			require.Equal(t, limit < len(body), want.Response.BodyTruncated)
+			if limit == len(body) {
+				require.Equal(t, 13, *want.Usage.InputTokens)
+				require.Equal(t, 9, *want.Usage.OutputTokens)
+			}
+			for split := range len(frame) {
+				got := record(split)
+				require.Equal(t, want.BytesSent, got.BytesSent, "split %d", split)
+				require.Equal(t, want.BytesReceived, got.BytesReceived, "split %d", split)
+				require.Equal(t, want.Request, got.Request, "split %d", split)
+				require.Equal(t, want.Response, got.Response, "split %d", split)
+				require.Equal(t, want.Usage, got.Usage, "split %d", split)
+			}
+		}
+	}
+}
+
+func TestRecorderStreamingUsageAcrossFormats(t *testing.T) {
+	for _, tc := range []struct {
+		provider ProviderName
+		body     string
+	}{
+		{ProviderOpenAI, "data:{\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":9}}\r\n\r\ndata: {\"usage\":{}}\n\n"},
+		{ProviderGoogle, "data: {\"usageMetadata\":{\"promptTokenCount\":13,\"candidatesTokenCount\":9}}\n\ndata:[DONE]\n\n"},
+		{ProviderAnthropic, "data:{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":13}}}\n\ndata:{\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n"},
+	} {
+		for _, hidden := range []bool{false, true} {
+			var result CapturedProviderRequest
+			rec := NewTrafficRecorder("example.invalid", 443, func(r CapturedProviderRequest) { result = r }, RecorderOptions{Provider: tc.provider, RedactBodies: hidden})
+			rec.FeedRequest([]byte("GET / HTTP/1.1\r\n\r\n"))
+			rec.FeedResponse([]byte("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Encoding: gzip\r\n\r\n"))
+			rec.FeedResponse(compressGzip(t, tc.body))
+			rec.End("")
+			require.NotNil(t, result.Usage, "%s", tc.provider)
+			require.NotNil(t, result.Usage.InputTokens)
+			require.NotNil(t, result.Usage.OutputTokens)
+			require.Equal(t, 13, *result.Usage.InputTokens)
+			require.Equal(t, 9, *result.Usage.OutputTokens)
+		}
+	}
 }

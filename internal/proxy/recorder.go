@@ -37,12 +37,14 @@ const (
 	chunkPhaseDataCR
 	chunkPhaseDataLF
 	chunkPhaseTrailer
+	chunkPhaseDone
 )
 
 type chunkParseState struct {
-	phase     chunkPhase
-	sizeBuf   []byte
-	remaining int
+	phase       chunkPhase
+	sizeBuf     []byte
+	remaining   int
+	trailerData bool
 }
 
 // TrafficRecorder assembles the decrypted HTTP/1.1 request-response exchanges of
@@ -187,7 +189,7 @@ func (r *TrafficRecorder) feedRequestLocked(data []byte) {
 
 func (r *TrafficRecorder) requestComplete() bool {
 	if r.reqChunked {
-		return r.reqChunkState.phase == chunkPhaseTrailer
+		return r.reqChunkState.phase == chunkPhaseDone
 	}
 	return r.reqRawBytes >= r.reqLength
 }
@@ -513,12 +515,12 @@ func extractAnthropicUsage(body string) *CapturedUsage {
 
 	var usage *CapturedUsage
 	for _, rawLine := range strings.Split(body, "\n") {
-		line := strings.TrimRight(rawLine, "\r")
-		if !strings.HasPrefix(line, "data: ") {
+		line, ok := strings.CutPrefix(rawLine, "data:")
+		if !ok {
 			continue
 		}
 		var parsed ssePayload
-		if err := json.Unmarshal([]byte(line[6:]), &parsed); err != nil {
+		if err := json.Unmarshal([]byte(line), &parsed); err != nil {
 			continue
 		}
 		if parsed.Type == "message_start" && parsed.Message != nil && parsed.Message.Usage != nil {
@@ -559,52 +561,49 @@ func extractAnthropicUsage(body string) *CapturedUsage {
 }
 
 func extractOpenAIUsage(body string) *CapturedUsage {
-	type payload struct {
-		Usage *struct {
-			PromptTokens     *int `json:"prompt_tokens"`
-			CompletionTokens *int `json:"completion_tokens"`
-		} `json:"usage"`
-	}
-
-	lines := strings.Split(body, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimRight(lines[i], "\r")
-		if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
-			continue
+	return latestUsage(body, func(data []byte) *CapturedUsage {
+		var parsed struct {
+			Usage *struct {
+				PromptTokens     *int `json:"prompt_tokens"`
+				CompletionTokens *int `json:"completion_tokens"`
+			} `json:"usage"`
 		}
-		var parsed payload
-		if err := json.Unmarshal([]byte(line[6:]), &parsed); err != nil {
-			continue
+		if err := json.Unmarshal(data, &parsed); err != nil || parsed.Usage == nil {
+			return nil
 		}
-		if parsed.Usage != nil {
-			return &CapturedUsage{
-				InputTokens:  parsed.Usage.PromptTokens,
-				OutputTokens: parsed.Usage.CompletionTokens,
-			}
-		}
-	}
-
-	var nonSSE payload
-	if err := json.Unmarshal([]byte(body), &nonSSE); err == nil && nonSSE.Usage != nil {
-		return &CapturedUsage{
-			InputTokens:  nonSSE.Usage.PromptTokens,
-			OutputTokens: nonSSE.Usage.CompletionTokens,
-		}
-	}
-	return nil
+		return &CapturedUsage{InputTokens: parsed.Usage.PromptTokens, OutputTokens: parsed.Usage.CompletionTokens}
+	})
 }
 
 func extractGoogleUsage(body string) *CapturedUsage {
-	var parsed struct {
-		UsageMetadata *struct {
-			PromptTokenCount     *int `json:"promptTokenCount"`
-			CandidatesTokenCount *int `json:"candidatesTokenCount"`
-		} `json:"usageMetadata"`
+	return latestUsage(body, func(data []byte) *CapturedUsage {
+		var parsed struct {
+			UsageMetadata *struct {
+				PromptTokenCount     *int `json:"promptTokenCount"`
+				CandidatesTokenCount *int `json:"candidatesTokenCount"`
+			} `json:"usageMetadata"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil || parsed.UsageMetadata == nil {
+			return nil
+		}
+		return &CapturedUsage{InputTokens: parsed.UsageMetadata.PromptTokenCount, OutputTokens: parsed.UsageMetadata.CandidatesTokenCount}
+	})
+}
+
+// Usage may arrive in ordinary JSON or the last nonempty counters of an
+// event stream. A space after the SSE data field is optional.
+func latestUsage(body string, decode func([]byte) *CapturedUsage) *CapturedUsage {
+	if strings.HasPrefix(strings.TrimSpace(body), "{") {
+		return decode([]byte(body))
 	}
-	if err := json.Unmarshal([]byte(body), &parsed); err == nil && parsed.UsageMetadata != nil {
-		return &CapturedUsage{
-			InputTokens:  parsed.UsageMetadata.PromptTokenCount,
-			OutputTokens: parsed.UsageMetadata.CandidatesTokenCount,
+	lines := strings.Split(body, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		data, ok := strings.CutPrefix(lines[i], "data:")
+		if !ok {
+			continue
+		}
+		if u := decode([]byte(data)); u != nil && (u.InputTokens != nil || u.OutputTokens != nil) {
+			return u
 		}
 	}
 	return nil
@@ -634,25 +633,38 @@ func dechunkBytes(data []byte, state *chunkParseState) []byte {
 	for pos < len(data) {
 		switch state.phase {
 		case chunkPhaseSize:
-			nl := bytes.Index(data[pos:], []byte("\r\n"))
-			if nl < 0 {
-				// Keep size line buffered; guard against pathological input without \r\n.
-				if len(state.sizeBuf) < 1024 {
-					state.sizeBuf = append(state.sizeBuf, data[pos:]...)
-				}
+			nl := bytes.IndexByte(data[pos:], '\n')
+			count := nl
+			if count < 0 {
+				count = len(data) - pos
+			}
+			if count > 1024-len(state.sizeBuf) {
+				state.phase = chunkPhaseDone
 				return out.Bytes()
 			}
-			state.sizeBuf = append(state.sizeBuf, data[pos:pos+nl]...)
-			pos += nl + 2
-			rawSize := strings.TrimSpace(string(state.sizeBuf))
+			state.sizeBuf = append(state.sizeBuf, data[pos:pos+count]...)
+			if nl < 0 {
+				return out.Bytes()
+			}
+			pos += nl + 1
+			rawSize, valid := strings.CutSuffix(string(state.sizeBuf), "\r")
+			if !valid {
+				state.phase = chunkPhaseDone
+				return out.Bytes()
+			}
+			rawSize = strings.TrimSpace(rawSize)
 			if semi := strings.IndexByte(rawSize, ';'); semi >= 0 {
 				rawSize = strings.TrimSpace(rawSize[:semi])
 			}
 			state.sizeBuf = state.sizeBuf[:0]
-			size, err := strconv.ParseInt(rawSize, 16, 64)
-			if err != nil || size <= 0 {
-				state.phase = chunkPhaseTrailer
+			size, err := strconv.ParseInt(rawSize, 16, strconv.IntSize)
+			if err != nil || size < 0 {
+				state.phase = chunkPhaseDone
 				return out.Bytes()
+			}
+			if size == 0 {
+				state.phase = chunkPhaseTrailer
+				continue
 			}
 			state.remaining = int(size)
 			state.phase = chunkPhaseData
@@ -688,6 +700,20 @@ func dechunkBytes(data []byte, state *chunkParseState) []byte {
 			state.phase = chunkPhaseSize
 
 		case chunkPhaseTrailer:
+			// The zero size is followed by optional trailer fields and an empty
+			// line. Do not treat split trailers as another request on this tunnel.
+			switch data[pos] {
+			case '\n':
+				if !state.trailerData {
+					state.phase = chunkPhaseDone
+				}
+				state.trailerData = false
+			case '\r':
+			default:
+				state.trailerData = true
+			}
+			pos++
+		case chunkPhaseDone:
 			return out.Bytes()
 		}
 	}
