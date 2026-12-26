@@ -70,6 +70,7 @@ type HTTPAppServerProcess struct {
 	cmd            *exec.Cmd
 	pid            int
 	port           int
+	starting       bool
 	stopping       bool
 	exited         bool
 	closedCh       chan struct{}
@@ -131,6 +132,10 @@ func (p *HTTPAppServerProcess) IsRunning() bool {
 // Start allocates a free loopback port, spawns the server process, and waits for its health endpoint.
 func (p *HTTPAppServerProcess) Start(ctx context.Context) error {
 	p.mu.Lock()
+	if p.starting {
+		p.mu.Unlock()
+		return errors.New("HTTP app-server is starting")
+	}
 	if p.cmd != nil {
 		p.mu.Unlock()
 		return nil
@@ -139,7 +144,13 @@ func (p *HTTPAppServerProcess) Start(ctx context.Context) error {
 		p.mu.Unlock()
 		return errors.New("HTTP app-server was stopped")
 	}
+	p.starting = true
 	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.starting = false
+		p.mu.Unlock()
+	}()
 
 	port, err := findFreePort(p.opts.Host)
 	if err != nil {
@@ -173,15 +184,30 @@ func (p *HTTPAppServerProcess) Start(ctx context.Context) error {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
 
+	// Close must either cancel the launch or observe the published process
+	// and its completion channel. Never spawn between these two states.
+	p.mu.Lock()
+	if p.stopping || ctx.Err() != nil {
+		p.mu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("HTTP app-server was stopped")
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		p.mu.Unlock()
 		return err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		p.mu.Unlock()
+		_ = stdout.Close()
+		_ = cmd.Stdout.(io.Closer).Close()
 		return err
 	}
 	if err := cmd.Start(); err != nil {
+		p.mu.Unlock()
 		if p.opts.Logger != nil {
 			p.opts.Logger.Warn("HTTP app-server process error: " + err.Error())
 		}
@@ -190,8 +216,6 @@ func (p *HTTPAppServerProcess) Start(ctx context.Context) error {
 
 	closedCh := make(chan struct{})
 	pid := cmd.Process.Pid
-
-	p.mu.Lock()
 	p.cmd = cmd
 	p.pid = pid
 	p.closedCh = closedCh

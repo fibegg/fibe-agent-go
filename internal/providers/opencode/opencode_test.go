@@ -1515,3 +1515,32 @@ func TestOpencodeHTTPAppServerProcessAndEdgeCases(t *testing.T) {
 	require.ErrorContains(t, err, "No conversation found with session ID: ses_staleOpenCodeSession")
 	require.False(t, pathExists(filepath.Join(staleConv, ".opencode_session")))
 }
+
+func TestCloseWhilePreparingServerCancelsTheLaunch(t *testing.T) {
+	preparing, resume := make(chan struct{}), make(chan struct{})
+	p := NewHTTPAppServerProcess(filepath.Join(t.TempDir(), "must-not-run"), func(int) []string {
+		close(preparing)
+		<-resume
+		return nil
+	}, HTTPAppServerOptions{TerminateProcessGroup: true})
+	done := make(chan error, 1)
+	go func() { done <- p.Start(context.Background()) }()
+	select {
+	case <-preparing:
+	case err := <-done:
+		t.Fatalf("startup never reached argument preparation: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("startup stalled")
+	}
+	require.ErrorContains(t, p.Start(context.Background()), "starting")
+	p.Close()
+	close(resume)
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "was stopped")
+	case <-time.After(time.Second):
+		t.Fatal("stopped startup did not return")
+	}
+	require.False(t, p.IsRunning())
+	require.ErrorContains(t, p.Start(context.Background()), "was stopped")
+}
