@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api-url';
 import { API_PATHS } from '@shared/api-paths';
@@ -131,10 +132,10 @@ export function useChatAttachments({ isAuthenticated, conversationId = 'default'
               addAttachment(filename, file.name);
             }
           } else {
-            setAttachmentUploadError(`Could not upload ${file.name}`);
+            setAttachmentUploadError(translate('chat.uploadFailed', { file: file.name }));
           }
         } catch {
-          if (mountedRef.current && generation === generationRef.current) setAttachmentUploadError(`Could not upload ${file.name}`);
+          if (mountedRef.current && generation === generationRef.current) setAttachmentUploadError(translate('chat.uploadFailed', { file: file.name }));
         } finally {
           if (generation === generationRef.current) {
             reserved[kind] -= 1;

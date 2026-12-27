@@ -1,3 +1,4 @@
+import { translate } from './i18n';
 import {
   Brain,
   FileCode,
@@ -62,20 +63,20 @@ export function getActivityIcon(type: string): LucideIcon {
 export function getActivityLabel(type: string): string {
   switch (type) {
     case 'stream_start':
-      return 'Started';
+      return translate('activity.started');
     case 'reasoning_start':
     case 'reasoning_end':
       return '';
     case 'step':
-      return 'Step';
+      return translate('activity.step');
     case 'file_created':
-      return 'File';
+      return translate('activity.file');
     case 'tool_call':
-      return 'Command';
+      return translate('activity.command');
     case 'info':
-      return 'Info';
+      return translate('activity.info');
     default:
-      return 'Activity';
+      return translate('activity.activity');
   }
 }
 
@@ -90,14 +91,14 @@ export function getBlockVariant(entry: StoryEntry): keyof typeof ACTIVITY_BLOCK_
 }
 
 export function formatSessionDurationMs(ms: number): string {
-  if (ms < 1000) return '0s';
+  if (ms < 1000) return translate('activity.seconds', { count: 0 });
   const sec = Math.floor(ms / 1000) % 60;
   const min = Math.floor(ms / 60_000) % 60;
   const h = Math.floor(ms / 3_600_000);
   const parts: string[] = [];
-  if (h > 0) parts.push(`${h}h`);
-  if (min > 0) parts.push(`${min}m`);
-  parts.push(`${sec}s`);
+  if (h > 0) parts.push(translate('activity.hours', { count: h }));
+  if (min > 0) parts.push(translate('activity.minutes', { count: min }));
+  parts.push(translate('activity.seconds', { count: sec }));
   return parts.join(' ');
 }
 

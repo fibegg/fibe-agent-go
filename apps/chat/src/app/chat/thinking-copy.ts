@@ -1,7 +1,7 @@
-import type { TranslationKey } from '../i18n';
+import { translate, type TranslationKey } from '../i18n';
 
 export function getThinkingLines(_lastUserMessage?: string | null): string[] {
-  return ['Thinking...'];
+  return [translate('chat.state.thinking')];
 }
 
 export function getThinkingLineKeys(

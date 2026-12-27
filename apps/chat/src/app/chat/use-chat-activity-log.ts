@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type {
   ThinkingStep,
@@ -43,7 +44,7 @@ export function useChatActivityLog(refetchPlaygrounds: () => void) {
           {
             id,
             type: 'reasoning_start',
-            message: 'Thinking',
+            message: translate('activity.thinkingStarted'),
             timestamp: new Date(),
             details: '',
           },
@@ -69,7 +70,7 @@ export function useChatActivityLog(refetchPlaygrounds: () => void) {
           const idx = prev.findIndex((e) => e.id === entryId);
           if (idx < 0) return prev;
           const next = [...prev];
-          next[idx] = { ...next[idx], message: 'Thinking completed' };
+          next[idx] = { ...next[idx], message: translate('activity.thinkingCompleted') };
           return next;
         });
       },
@@ -148,7 +149,7 @@ export function useChatActivityLog(refetchPlaygrounds: () => void) {
         {
           id: nextActivityId(),
           type: 'stream_start',
-          message: 'Response started',
+          message: translate('activity.responseStarted'),
           timestamp: new Date(),
           details: data?.model ? `Model: ${data.model}` : undefined,
         },

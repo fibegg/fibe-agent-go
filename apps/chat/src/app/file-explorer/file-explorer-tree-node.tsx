@@ -165,9 +165,9 @@ export const TreeNode = memo(function TreeNode({
                         ? 'bg-blue-400'
                         : 'bg-muted-foreground'
               }`}
-              title={t('fileEditor.gitStatus', { status: entry.gitStatus })}
+              title={t('fileEditor.gitStatus', { status: t(`diff.status.${entry.gitStatus}`) })}
               aria-label={t('fileEditor.gitStatus', {
-                status: entry.gitStatus,
+                status: t(`diff.status.${entry.gitStatus}`),
               })}
             />
           )}

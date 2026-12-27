@@ -1,3 +1,4 @@
+import { en } from './i18n/locales/en';
 export type ThinkingSegment = { text: string; suspicious: boolean };
 
 export type ThinkingSegmentKind =
@@ -184,10 +185,10 @@ export function parseThinkingSegmentsWithAgreement(
   return segments;
 }
 
-export const SUSPICIOUS_TOOLTIP = 'Possible failure: check token or access';
+export const SUSPICIOUS_TOOLTIP = en['activity.suspicious'];
 
-export const AGREEMENT_TOOLTIP = 'Agent agrees with you';
+export const AGREEMENT_TOOLTIP = en['activity.agreement'];
 
-export const UNCERTAINTY_TOOLTIP = 'Agent is uncertain: consider clarifying';
+export const UNCERTAINTY_TOOLTIP = en['activity.uncertainty'];
 
-export const QUESTION_TOOLTIP = 'Agent is asking for your input';
+export const QUESTION_TOOLTIP = en['activity.question'];

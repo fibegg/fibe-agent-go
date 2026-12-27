@@ -1,3 +1,4 @@
+import { en, type TranslationKey } from '../i18n/locales/en';
 import { useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import type { ProviderUsageSnapshot } from '@shared/types';
@@ -8,6 +9,15 @@ import {
   providerIssue,
   truncateError,
 } from './chat-state';
+
+// Keep the original error in state for retry and provider classification.
+const clientErrors = new Map<string, TranslationKey>([
+  [en['chat.sessionActive'], 'chat.sessionActive'],
+  [en['chat.takenOver'], 'chat.takenOver'],
+  [en['chat.timedOut'], 'chat.timedOut'],
+  [en['chat.unexpectedError'], 'chat.unexpectedError'],
+  [en['chat.controlRejected'], 'chat.controlRejected'],
+]);
 
 export interface ChatErrorBannerProps {
   errorMessage: string | null;
@@ -70,6 +80,7 @@ export function ChatErrorBanner({
       dismissed === notice)
   )
     return null;
+  const errorKey = error && clientErrors.get(error);
   const message = auth
     ? t('usage.signInNeeded')
     : limited
@@ -77,7 +88,7 @@ export function ChatErrorBanner({
           t('usage.status.exhausted'),
           reset ? t('usage.resets', { time: reset }) : t('usage.checkLimits'),
         ].join(' · ')
-      : error;
+      : errorKey ? t(errorKey) : error;
   if (!message) return null;
 
   return (

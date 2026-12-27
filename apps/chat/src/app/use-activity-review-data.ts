@@ -1,3 +1,4 @@
+import { translate } from './i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiRequest } from './api-url';
@@ -322,7 +323,7 @@ export function useActivityReviewData(params: UseActivityReviewDataParams) {
         if (!res.ok) {
           const text = await res.text();
           if (cancelled) return;
-          setError(text || 'Failed to load activities');
+          setError(text || translate('activity.loadFailed'));
           setActivities([]);
           return;
         }
@@ -330,7 +331,7 @@ export function useActivityReviewData(params: UseActivityReviewDataParams) {
         if (!cancelled) setActivities(Array.isArray(data) ? data : []);
       })
       .catch(() => {
-        if (!cancelled) setError('Failed to load activities');
+        if (!cancelled) setError(translate('activity.loadFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

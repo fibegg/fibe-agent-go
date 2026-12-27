@@ -1,3 +1,4 @@
+import { useT } from './i18n';
 import type { PanelResizeStartEvent } from './use-panel-resize';
 
 interface PanelResizeHandleProps {
@@ -22,9 +23,10 @@ export function PanelResizeHandle({
   onPointerDown,
   ariaLabel,
 }: PanelResizeHandleProps) {
+  const t = useT();
   const label =
     ariaLabel ??
-    (side === 'left' ? 'Resize left panel' : 'Resize right panel');
+    t(side === 'left' ? 'common.resizeLeft' : 'common.resizeRight');
   const handleLegacyResizeStart = (event: PanelResizeStartEvent) => {
     if (supportsPointerEvents()) return;
     onPointerDown(event);

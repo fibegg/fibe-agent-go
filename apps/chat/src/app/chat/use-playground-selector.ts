@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { apiRequest } from '../api-url';
 import { API_PATHS } from '@shared/api-paths';
@@ -38,7 +39,7 @@ export function usePlaygroundSelector() {
         ? `${API_PATHS.PLAYGROUNDS_BROWSE}?path=${encodeURIComponent(path)}`
         : API_PATHS.PLAYGROUNDS_BROWSE;
       const res = await apiRequest(url);
-      if (!res.ok) throw new Error(res.status === 404 ? 'Path not found' : 'Failed to browse');
+      if (!res.ok) throw new Error(res.status === 404 ? translate('playground.pathNotFound') : translate('playground.browseFailed'));
       const data = (await res.json()) as BrowseEntry[];
       if (request !== browseRequest.current) return;
       setEntries(Array.isArray(data) ? data : []);
@@ -46,7 +47,7 @@ export function usePlaygroundSelector() {
     } catch (e) {
       if (request !== browseRequest.current) return;
       setEntries([]);
-      setError(e instanceof Error ? e.message : 'Failed to load');
+      setError(e instanceof Error ? e.message : translate('fileEditor.failedLoad'));
     } finally {
       if (request === browseRequest.current) setLoading(false);
     }
@@ -102,14 +103,14 @@ export function usePlaygroundSelector() {
         body: JSON.stringify({ path }),
       });
       if (!res.ok) {
-        setError(res.status === 404 ? 'Target not found' : 'Failed to link playground');
+        setError(res.status === 404 ? translate('playground.targetNotFound') : translate('playground.linkError'));
         return false;
       }
       manualUnlinkedRef.current = false;
       setCurrentLink(path);
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Link failed');
+      setError(e instanceof Error ? e.message : translate('playground.linkFailed'));
       return false;
     } finally {
       changingLink.current = false;
@@ -128,11 +129,11 @@ export function usePlaygroundSelector() {
 
       if (!targetPath) {
         const res = await apiRequest(API_PATHS.PLAYGROUNDS_BROWSE);
-        if (!res.ok) throw new Error('Failed to fetch playgrounds for smart mount');
+        if (!res.ok) throw new Error(translate('playground.mountLoadFailed'));
         const rootEntries = (await res.json()) as BrowseEntry[];
         const firstDir = rootEntries.find(e => e.type === 'directory' || e.type === 'symlink');
         if (!firstDir) {
-          setError('No available playgrounds found');
+          setError(translate('playground.noneAvailable'));
           return false;
         }
         targetPath = firstDir.path;
@@ -146,7 +147,7 @@ export function usePlaygroundSelector() {
       });
 
       if (!linkRes.ok) {
-        throw new Error('Failed to smart mount target');
+        throw new Error(translate('playground.mountTargetFailed'));
       }
 
       manualUnlinkedRef.current = false;
@@ -154,7 +155,7 @@ export function usePlaygroundSelector() {
       void fetchEntries(browsePath);
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Smart mount failed');
+      setError(e instanceof Error ? e.message : translate('playground.mountFailed'));
       return false;
     } finally {
       changingLink.current = false;
@@ -175,7 +176,7 @@ export function usePlaygroundSelector() {
         body: JSON.stringify({ confirm: true }),
       });
       if (!res.ok) {
-        setError('Failed to unlink playground');
+        setError(translate('playground.unlinkFailed'));
         return false;
       }
       manualUnlinkedRef.current = true;
@@ -183,7 +184,7 @@ export function usePlaygroundSelector() {
       void fetchEntries(browsePath);
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to unlink playground');
+      setError(e instanceof Error ? e.message : translate('playground.unlinkFailed'));
       return false;
     } finally {
       changingLink.current = false;

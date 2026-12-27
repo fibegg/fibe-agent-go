@@ -1,3 +1,4 @@
+import { translate } from './i18n';
 import { API_PATHS } from '@shared/api-paths';
 
 export function getApiUrl(): string {
@@ -102,6 +103,6 @@ export async function loginWithPassword(
     }
     return { success: false, error: data.error };
   } catch {
-    return { success: false, error: 'Connection error. Please try again.' };
+    return { success: false, error: translate('auth.connectionError') };
   }
 }

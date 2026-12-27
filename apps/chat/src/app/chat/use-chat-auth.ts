@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useCallback, useRef, useState } from 'react';
 import type { ChatState } from './chat-state';
 import { CHAT_STATES } from './chat-state';
@@ -28,14 +29,14 @@ export function useChatAuth(
   }, [send, setState]);
 
   const reauthenticate = useCallback(() => {
-    if (!window.confirm('This will clear your current authentication. Are you sure?')) return;
+    if (!window.confirm(translate('auth.clearConfirm'))) return;
     authIntent.current = 'active';
     send({ action: 'reauthenticate' });
     setState(CHAT_STATES.AUTH_PENDING);
   }, [send, setState]);
 
   const logout = useCallback(() => {
-    if (!window.confirm('This will log you out completely. Are you sure?')) return;
+    if (!window.confirm(translate('auth.logoutConfirm'))) return;
     authIntent.current = 'dismissed';
     send({ action: 'logout' });
     setState(CHAT_STATES.LOGGING_OUT);

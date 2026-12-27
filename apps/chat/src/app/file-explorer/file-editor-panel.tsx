@@ -710,10 +710,10 @@ function OpenedFile({
                                   : 'bg-muted-foreground'
                         }`}
                         title={t('fileEditor.gitStatus', {
-                          status: entry.gitStatus,
+                          status: t(`diff.status.${entry.gitStatus}`),
                         })}
                         aria-label={t('fileEditor.gitStatus', {
-                          status: entry.gitStatus,
+                          status: t(`diff.status.${entry.gitStatus}`),
                         })}
                       />
                     ) : null}
