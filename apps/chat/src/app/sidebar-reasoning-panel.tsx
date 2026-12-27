@@ -1,4 +1,3 @@
-import { useT } from './i18n';
 import { memo } from 'react';
 import { ThinkingTextWithHighlights } from './agent-thinking-blocks';
 import {
@@ -24,7 +23,6 @@ export const SidebarReasoningPanel = memo(function SidebarReasoningPanel({
   latestActivityId,
   onActivityClick,
 }: SidebarReasoningPanelProps) {
-  const t = useT();
   if (!displayThinkingText && !isStreaming) return null;
 
   const content = (
@@ -33,7 +31,7 @@ export const SidebarReasoningPanel = memo(function SidebarReasoningPanel({
       style={reasoningMaxHeightPx != null ? { maxHeight: reasoningMaxHeightPx } : undefined}
     >
       <p className="text-[10px] font-semibold text-primary uppercase tracking-wide shrink-0">
-        {t('settings.raw.response')}
+        Response
       </p>
       <div className={`${ACTIVITY_MONO} flex-1 min-h-0 overflow-y-auto`}>
         <ThinkingTextWithHighlights

@@ -53,7 +53,7 @@ import {
 } from './markdown-bare-pre';
 import { renderMarkdown } from './markdown-cache';
 import {
-  AGENT_WORK_MODE_KEYS,
+  AGENT_WORK_MODE_TITLES,
   parseAgentModeText,
   type AgentWorkMode,
 } from './agent-mode-markers';
@@ -71,6 +71,7 @@ import { copyTextToClipboard } from '../browser-compat';
 const schedulePrismHighlightForRoot = createLazyHighlighter(() => import('../file-explorer/prism-loader'));
 
 const PRISM_LANG_LABEL: Record<string, string> = {
+  none: 'Plain text',
   typescript: 'TypeScript',
   ts: 'TypeScript',
   javascript: 'JavaScript',
@@ -91,7 +92,7 @@ const PRISM_LANG_LABEL: Record<string, string> = {
   sql: 'SQL',
 };
 
-function annotateChatCodeBlockLabels(root: HTMLElement, plainText: string): void {
+function annotateChatCodeBlockLabels(root: HTMLElement): void {
   root.querySelectorAll('pre > code[class*="language-"]').forEach((el) => {
     const code = el as HTMLElement;
     const pre = code.parentElement;
@@ -101,7 +102,7 @@ function annotateChatCodeBlockLabels(root: HTMLElement, plainText: string): void
     if (!id) return;
     pre.setAttribute(
       'data-code-lang',
-      id === 'none' ? plainText : PRISM_LANG_LABEL[id] ??
+      PRISM_LANG_LABEL[id] ??
         id.charAt(0).toUpperCase() + id.slice(1).replace(/[-_]/g, ' '),
     );
   });
@@ -201,7 +202,6 @@ const MarkdownWithPrism = memo(
     codeLangBadge?: boolean;
   }) {
     const ref = useRef<HTMLDivElement>(null);
-    const { t } = useI18n();
     const htmlForDom = useMemo(
       () => wrapBarePreElementsInHtmlString(html),
       [html],
@@ -212,12 +212,12 @@ const MarkdownWithPrism = memo(
       let cancelled = false;
       const shouldAbort = () => cancelled;
       normalizeBarePreElementsInContainer(root);
-      if (codeLangBadge) annotateChatCodeBlockLabels(root, t('common.plainText'));
+      if (codeLangBadge) annotateChatCodeBlockLabels(root);
       void schedulePrismHighlightForRoot(root, shouldAbort);
       return () => {
         cancelled = true;
       };
-    }, [htmlForDom, codeLangBadge, t]);
+    }, [htmlForDom, codeLangBadge]);
     return (
       <div
         ref={ref}
@@ -265,7 +265,7 @@ function AssistantMarkdown({
     />
   );
   if (!modes.length) return markdown;
-  const names = modes.map((mode) => t(AGENT_WORK_MODE_KEYS[mode]));
+  const names = modes.map((mode) => AGENT_WORK_MODE_TITLES[mode]);
   const label = t('message.mode', { modes: names.join(' → ') });
   return (
     <div className="flow-root">

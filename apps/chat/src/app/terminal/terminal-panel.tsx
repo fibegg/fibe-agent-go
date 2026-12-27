@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 
 import { getWsUrl, getAuthTokenForRequest } from '../api-url';
-import { useT, translate } from '../i18n';
+import { useT } from '../i18n';
 import { getEffectiveTheme, onThemeChanged } from '../theme';
 
 import '@xterm/xterm/css/xterm.css';
@@ -148,13 +148,13 @@ export function TerminalPanel({
     ws.onclose = () => {
       if (disposed) return;
       setClosed(true);
-      term.write(`\r\n\x1b[90m[${translate('terminal.closed')}]\x1b[0m\r\n`);
+      term.write('\r\n\x1b[90m[Terminal session closed]\x1b[0m\r\n');
     };
 
     ws.onerror = () => {
       if (disposed) return;
       term.write(
-        `\r\n\x1b[31m[${translate('terminal.wsError')}]\x1b[0m\r\n`,
+        '\r\n\x1b[31m[WebSocket error: could not connect to terminal]\x1b[0m\r\n',
       );
     };
 

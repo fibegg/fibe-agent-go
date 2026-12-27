@@ -1,4 +1,3 @@
-import { AGENT_WORK_MODE_KEYS, agentWorkMode } from './agent-mode-markers';
 import type { ProviderUsageSnapshot } from '@shared/types';
 import { ProviderUsagePill } from './provider-usage-pill';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -205,19 +204,15 @@ export function ChatHeader(props: ChatHeaderProps) {
     }
   };
 
-  const displayName = agentName || agentProviderLabel?.trim() || t('fileExplorer.title');
+  const displayName = agentName || agentProviderLabel?.trim() || 'Agent';
   const modelLabel = currentModel?.trim() ?? '';
   const isWorking = state === CHAT_STATES.AWAITING_RESPONSE;
   const isIdleAuthenticated = state === CHAT_STATES.AUTHENTICATED;
   const showProviderModel = isIdleAuthenticated || isWorking;
 
-  const mode = agentMode && agentWorkMode(agentMode);
-  const modeLabel = mode
-    ? t(AGENT_WORK_MODE_KEYS[mode]) + (agentMode?.match(/(?:\.\.\.|…)$/)?.[0] ?? '')
-    : agentMode;
   const statusContent =
-    isWorking && modeLabel ? (
-      <TypewriterText text={modeLabel} speed={40} />
+    isWorking && agentMode ? (
+      <TypewriterText text={agentMode} speed={40} />
     ) : state === CHAT_STATES.AGENT_OFFLINE && errorMessage ? (
       truncateError(errorMessage)
     ) : isKnownChatState(state) ? (

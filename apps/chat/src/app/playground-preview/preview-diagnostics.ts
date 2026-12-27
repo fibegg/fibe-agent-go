@@ -1,4 +1,3 @@
-import { translate } from '../i18n';
 import { API_PATHS } from '@shared/api-paths';
 import { apiRequest } from '../api-url';
 
@@ -26,6 +25,6 @@ export interface PreviewDiagnosticsResult {
 export async function fetchPreviewDiagnostics(url: string, signal?: AbortSignal): Promise<PreviewDiagnosticsResult> {
   const params = new URLSearchParams({ url });
   const res = await apiRequest(`${API_PATHS.PLAYGROUNDS_PREVIEW_DIAGNOSTICS}?${params}`, { signal });
-  if (!res.ok) throw new Error(translate('preview.diagnosticsFailed'));
+  if (!res.ok) throw new Error('Failed to load preview diagnostics');
   return res.json() as Promise<PreviewDiagnosticsResult>;
 }

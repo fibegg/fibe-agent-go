@@ -1,4 +1,3 @@
-import { translate } from '../i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../api-url';
 import { API_PATHS } from '@shared/api-paths';
@@ -72,14 +71,14 @@ export function useAgentFiles(conversationId = 'default'): {
         setTree([]);
         return;
       }
-      if (!res.ok) throw new Error(translate('fileEditor.agentFilesFailed'));
+      if (!res.ok) throw new Error('Failed to load agent files');
       const data = (await res.json()) as AgentFileEntry[];
       if (request.signal.aborted) return;
       setTree(Array.isArray(data) ? data : []);
     } catch (e) {
       if (request.signal.aborted) return;
       // Don't clear tree on random network errors so the sidebar doesn't collapse
-      setError(e instanceof Error ? e.message : translate('fileEditor.failedLoad'));
+      setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
       if (!request.signal.aborted) setLoading(false);
     }

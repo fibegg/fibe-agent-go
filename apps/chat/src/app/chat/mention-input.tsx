@@ -1,4 +1,3 @@
-import { translate, useT } from '../i18n';
 import { useCallback, useEffect, useRef } from 'react';
 import { getFileIconInfo, type FileIconId } from '../file-extension-icons';
 import { parseMessageBodyParts, pathDisplayName } from './mention-utils';
@@ -107,7 +106,7 @@ function buildChipSpan(path: string, onRemove: () => void): HTMLSpanElement {
   removeBtn.type = 'button';
   removeBtn.className =
     'absolute top-1/2 -translate-y-1/2 right-[5px] opacity-0 group-hover:opacity-100 size-4 rounded-full flex items-center justify-center hover:bg-muted transition-opacity';
-  removeBtn.setAttribute('aria-label', translate('common.remove'));
+  removeBtn.setAttribute('aria-label', 'Remove');
   removeBtn.innerHTML =
     '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
   removeBtn.onclick = (e) => {
@@ -148,13 +147,6 @@ export function MentionInput({
 }) {
   const divRef = useRef<HTMLDivElement>(null);
   const ref = inputRef ?? divRef;
-  const t = useT();
-  // Updating the button labels in place preserves the selection in the editor.
-  useEffect(() => {
-    ref.current?.querySelectorAll('span[data-path] button').forEach(button => {
-      button.setAttribute('aria-label', t('common.remove'));
-    });
-  }, [ref, t]);
   const lastSyncedValueRef = useRef<string | null>(null);
   const savedCaretRef = useRef<number | null>(null);
 

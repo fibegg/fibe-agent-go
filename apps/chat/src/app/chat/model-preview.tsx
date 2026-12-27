@@ -1,5 +1,3 @@
-import { useI18n } from '../i18n';
-import { modelPage } from './model-page';
 import { useEffect, useRef, useState } from 'react';
 import { API_PATH_UPLOADS_BY_FILENAME } from '@shared/api-paths';
 import type { AttachmentMetadata } from '@shared/types';
@@ -46,7 +44,6 @@ async function readModel(response: Response): Promise<ArrayBuffer> {
 }
 
 export function ModelPreview({file, conversationId = 'default'}: {file: AttachmentMetadata; conversationId?: string}) {
-  const { t, locale } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState('');
   const [failed, setFailed] = useState(false);
@@ -72,10 +69,10 @@ export function ModelPreview({file, conversationId = 'default'}: {file: Attachme
     ]).then(([html, data]) => {
       if (signal.aborted) return;
       bytes.current = data;
-      setPage(modelPage(html.default, locale));
+      setPage(html.default.replace('__FIBE_MODEL__', ''));
     }).catch(() => { if (!signal.aborted) setFailed(true); });
     return () => { controller.abort(); bytes.current = null; setPage(''); };
-  }, [visible, file.storedFilename, conversationId, retry, locale]);
+  }, [visible, file.storedFilename, conversationId, retry]);
 
   return <div ref={box} className="relative overflow-hidden rounded-xl bg-muted" style={{height: expanded ? 'min(72vh,720px)' : 300}}>
     {page && <iframe title={file.caption || file.originalFilename} className="size-full border-0"
@@ -89,7 +86,7 @@ export function ModelPreview({file, conversationId = 'default'}: {file: Attachme
           bytes.current = null;
         }
       }} />}
-    {failed && <button className="absolute inset-0 underline" onClick={() => setRetry(n => n+1)}>{t('preview.retryModel')}</button>}
-    {page && <button aria-label={t(expanded ? 'preview.collapseModel' : 'preview.expandModel')} className="absolute right-2 top-2 size-9 rounded-lg bg-background text-lg" onClick={()=>setExpanded(!expanded)}>{expanded ? '↙' : '↗'}</button>}
+    {failed && <button className="absolute inset-0 underline" onClick={() => setRetry(n => n+1)}>Retry preview</button>}
+    {page && <button aria-label={expanded ? 'Collapse model' : 'Expand model'} className="absolute right-2 top-2 size-9 rounded-lg bg-background text-lg" onClick={()=>setExpanded(!expanded)}>{expanded ? '↙' : '↗'}</button>}
   </div>;
 }

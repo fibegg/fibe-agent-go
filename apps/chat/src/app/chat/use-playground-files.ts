@@ -1,4 +1,3 @@
-import { translate } from '../i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../api-url';
 import { API_PATHS } from '@shared/api-paths';
@@ -90,7 +89,7 @@ export function usePlaygroundFiles(): {
     try {
       const res = await apiRequest(API_PATHS.PLAYGROUNDS, { signal });
       if (signal.aborted) return;
-      if (!res.ok && res.status !== 401) throw new Error(translate('playground.loadFailed'));
+      if (!res.ok && res.status !== 401) throw new Error('Failed to load playgrounds');
       const data = res.status === 401 ? [] : await res.json();
       if (signal.aborted) return;
       const next = Array.isArray(data) ? data : [];
@@ -105,7 +104,7 @@ export function usePlaygroundFiles(): {
       }
     } catch (e) {
       // Keep the last tree on transient network failures.
-      if (!signal.aborted) setError(e instanceof Error ? e.message : translate('fileEditor.failedLoad'));
+      if (!signal.aborted) setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
       if (!signal.aborted) setLoading(false);
     }

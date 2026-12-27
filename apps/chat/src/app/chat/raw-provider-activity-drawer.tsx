@@ -158,7 +158,7 @@ export function RawProviderActivityDrawerContent({ open }: { open: boolean }) {
                   <span className="shrink-0 text-xs text-muted-foreground">{record.response.statusCode}</span>
                 )}
                 {typeof record.durationMs === 'number' && (
-                  <span className="shrink-0 text-xs text-muted-foreground">{t('progress.duration', { ms: record.durationMs })}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{record.durationMs}ms</span>
                 )}
               </div>
             </summary>

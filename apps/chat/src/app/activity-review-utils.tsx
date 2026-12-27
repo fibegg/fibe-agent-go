@@ -1,7 +1,10 @@
-import { getInitialLocale, translate } from './i18n';
 import type React from 'react';
 import {
   parseThinkingSegmentsWithAgreement,
+  SUSPICIOUS_TOOLTIP,
+  AGREEMENT_TOOLTIP,
+  UNCERTAINTY_TOOLTIP,
+  QUESTION_TOOLTIP,
 } from './thinking-failure-patterns';
 import { getActivityLabel } from './agent-thinking-utils';
 import type { StoryEntry } from './agent-thinking-utils';
@@ -18,8 +21,8 @@ export const ACTIVITY_TYPE_FILTERS = [
 ] as const;
 
 export function getTypeFilterLabel(key: string | null): string {
-  if (key === 'reasoning') return translate('activity.reasoning');
-  if (key === 'task_complete') return translate('activity.complete');
+  if (key === 'reasoning') return 'Reasoning';
+  if (key === 'task_complete') return 'Complete';
   return (getActivityLabel(key ?? '') || key) ?? '';
 }
 
@@ -50,7 +53,7 @@ export function commandLabel(entry: StoryEntry): string {
 
 export function getCopyableStoryText(story: StoryEntry): string {
   const label = getActivityLabel(story.type) ?? story.type;
-  const time = story.timestamp ? new Date(story.timestamp).toLocaleString(getInitialLocale()) : '';
+  const time = story.timestamp ? new Date(story.timestamp).toLocaleString() : '';
   const parts = [`${label}${time ? ` · ${time}` : ''}`];
   if (story.message?.trim()) parts.push(story.message.trim());
   if (story.details?.trim() && String(story.details).trim() !== '{}') parts.push(story.details.trim());
@@ -110,25 +113,25 @@ export function reasoningBodyWithHighlights(
         const inner = highlightText(seg.text, query);
         if (seg.kind === 'suspicious')
           return (
-            <mark key={i} className={SUSPICIOUS_SEGMENT_CLASS} title={translate('activity.suspicious')}>
+            <mark key={i} className={SUSPICIOUS_SEGMENT_CLASS} title={SUSPICIOUS_TOOLTIP}>
               {inner}
             </mark>
           );
         if (seg.kind === 'agreement')
           return (
-            <mark key={i} className={AGREEMENT_SEGMENT_CLASS} title={translate('activity.agreement')}>
+            <mark key={i} className={AGREEMENT_SEGMENT_CLASS} title={AGREEMENT_TOOLTIP}>
               {inner}
             </mark>
           );
         if (seg.kind === 'uncertainty')
           return (
-            <mark key={i} className={UNCERTAINTY_SEGMENT_CLASS} title={translate('activity.uncertainty')}>
+            <mark key={i} className={UNCERTAINTY_SEGMENT_CLASS} title={UNCERTAINTY_TOOLTIP}>
               {inner}
             </mark>
           );
         if (seg.kind === 'question')
           return (
-            <mark key={i} className={QUESTION_SEGMENT_CLASS} title={translate('activity.question')}>
+            <mark key={i} className={QUESTION_SEGMENT_CLASS} title={QUESTION_TOOLTIP}>
               {inner}
             </mark>
           );

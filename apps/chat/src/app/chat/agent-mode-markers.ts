@@ -1,4 +1,3 @@
-import { type TranslationKey } from '../i18n';
 import { MarkdownCode } from './markdown-code';
 
 /**
@@ -16,15 +15,15 @@ export type AgentWorkMode =
   | 'casting'
   | 'building';
 
-export const AGENT_WORK_MODE_KEYS: Record<AgentWorkMode, TranslationKey> = {
-  dialog: 'mode.dialog',
-  sideEffects: 'mode.sideEffects',
-  greenfield: 'mode.greenfield',
-  brownfield: 'mode.brownfield',
-  overseer: 'mode.overseer',
-  exploring: 'mode.exploring',
-  casting: 'mode.casting',
-  building: 'mode.building',
+export const AGENT_WORK_MODE_TITLES: Record<AgentWorkMode, string> = {
+  dialog: 'Dialog',
+  sideEffects: 'Side effects',
+  greenfield: 'Greenfield',
+  brownfield: 'Brownfield',
+  overseer: 'Overseer',
+  exploring: 'Exploring',
+  casting: 'Casting',
+  building: 'Building',
 };
 
 const MODE_TOKENS: Record<string, AgentWorkMode> = {

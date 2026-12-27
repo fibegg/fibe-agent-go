@@ -556,7 +556,7 @@ export function ChatSettingsModal({
                                   ? {
                                       ...current,
                                       error:
-                                        t('settings.retryFailed'),
+                                        'Failed to retry setup. Please try again.',
                                     }
                                   : current,
                               );

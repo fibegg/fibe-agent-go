@@ -11,6 +11,10 @@ import { TypingText } from './chat/typing-text';
 import { formatRelativeTime } from './format-relative-time';
 import {
   parseThinkingSegmentsWithAgreement,
+  SUSPICIOUS_TOOLTIP,
+  AGREEMENT_TOOLTIP,
+  UNCERTAINTY_TOOLTIP,
+  QUESTION_TOOLTIP,
 } from './thinking-failure-patterns';
 import {
   ACTIVITY_BLOCK_BASE,
@@ -120,7 +124,6 @@ export const ThinkingTextWithHighlights = memo(function ThinkingTextWithHighligh
   text: string;
   className?: string;
 }) {
-  const t = useT();
   const segments = useMemo(() => parseThinkingSegmentsWithAgreement(text), [text]);
   if (segments.length === 0) return null;
   return (
@@ -128,25 +131,25 @@ export const ThinkingTextWithHighlights = memo(function ThinkingTextWithHighligh
       {segments.map((seg, i) => {
         if (seg.kind === 'suspicious')
           return (
-            <mark key={i} className={SUSPICIOUS_SEGMENT_CLASS} title={t('activity.suspicious')}>
+            <mark key={i} className={SUSPICIOUS_SEGMENT_CLASS} title={SUSPICIOUS_TOOLTIP}>
               {seg.text}
             </mark>
           );
         if (seg.kind === 'agreement')
           return (
-            <mark key={i} className={AGREEMENT_SEGMENT_CLASS} title={t('activity.agreement')}>
+            <mark key={i} className={AGREEMENT_SEGMENT_CLASS} title={AGREEMENT_TOOLTIP}>
               {seg.text}
             </mark>
           );
         if (seg.kind === 'uncertainty')
           return (
-            <mark key={i} className={UNCERTAINTY_SEGMENT_CLASS} title={t('activity.uncertainty')}>
+            <mark key={i} className={UNCERTAINTY_SEGMENT_CLASS} title={UNCERTAINTY_TOOLTIP}>
               {seg.text}
             </mark>
           );
         if (seg.kind === 'question')
           return (
-            <mark key={i} className={QUESTION_SEGMENT_CLASS} title={t('activity.question')}>
+            <mark key={i} className={QUESTION_SEGMENT_CLASS} title={QUESTION_TOOLTIP}>
               {seg.text}
             </mark>
           );

@@ -1,4 +1,3 @@
-import { displayConversation } from '../chat/display-conversation';
 import { isParentMessage, parentMessageTarget } from '../parent-message';
 import {
   ChevronDown,
@@ -186,10 +185,6 @@ export function ChatPage() {
     () => (Array.isArray(rawConversations) ? rawConversations : []),
     [rawConversations],
   );
-  const displayConversations = useMemo(
-    () => conversations.map(conversation => displayConversation(conversation, t)),
-    [conversations, t],
-  );
   const [sessionControls, setSessionControls] = useState(false);
   const [sessionRevision, setSessionRevision] = useState(0);
   const [operation, setOperation] = useState<{id: string; action: 'fork' | 'compact'}>();
@@ -291,7 +286,7 @@ export function ChatPage() {
   const [standaloneMode, setStandaloneMode] = useState(() =>
     isStandaloneMode(),
   );
-  const [agentProviderLabel, setAgentProviderLabel] = useState('');
+  const [agentProviderLabel, setAgentProviderLabel] = useState('Agent');
   const [runtimeModelLock, setRuntimeModelLock] = useState<boolean | undefined>();
   const supportsImmediateSteer = useMemo(() => {
     const provider =
@@ -475,14 +470,14 @@ export function ChatPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((config: RuntimeConfigResponse | null) => {
         if (cancelled) return;
-        setAgentProviderLabel(config?.agentProviderLabel?.trim() || '');
+        setAgentProviderLabel(config?.agentProviderLabel?.trim() || 'Agent');
         setSessionControls(config?.sessionActions === true);
         const modelLock = config?.lockChatModel;
         setRuntimeModelLock(typeof modelLock === 'boolean' ? modelLock : undefined);
       })
       .catch(() => {
         if (cancelled) return;
-        setAgentProviderLabel('');
+        setAgentProviderLabel('Agent');
         setRuntimeModelLock(undefined);
       });
 
@@ -1453,7 +1448,7 @@ export function ChatPage() {
                 }
               >
                 <ConversationSidebar
-                  conversations={displayConversations}
+                  conversations={conversations}
                   activeId={activeConversationId}
                   loading={conversationsLoading}
                   onSelect={(id) => {
@@ -1530,7 +1525,7 @@ export function ChatPage() {
             playgroundSelector={playgroundSelector}
             playgroundServices={previewServices}
             onServicePreview={openServicePreview}
-            conversations={displayConversations}
+            conversations={conversations}
             conversationsLoading={conversationsLoading}
             activeConversationId={activeConversationId}
             onConversationSelect={handleConversationSelect}

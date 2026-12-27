@@ -538,10 +538,10 @@ describe('ChatSettingsModal', () => {
     {
       locale: 'uk',
       syncTab: 'Синхронізація та дані',
-      exportLabel: 'Експортувати дані розмови «Основна»',
-      deleteLabel: 'Видалити дані розмови «Основна»',
+      exportLabel: 'Експортувати дані розмови Default',
+      deleteLabel: 'Видалити дані розмови Default',
       confirmation:
-        'Назавжди видалити локальні дані розмови «Основна»? Ця дія незворотна.',
+        'Назавжди видалити локальні дані розмови Default? Ця дія незворотна.',
     },
   ])(
     'states the Default privacy scope and respects cancellation in $locale',

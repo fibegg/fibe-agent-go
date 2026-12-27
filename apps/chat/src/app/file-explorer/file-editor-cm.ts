@@ -1,4 +1,3 @@
-import { translate } from '../i18n';
 /**
  * Lazy-loaded CodeMirror 6 editor factory.
  * Import this module dynamically to keep the editor out of the initial bundle.
@@ -167,7 +166,7 @@ export function getLanguageLabel(filename: string): string {
   const ext = base.includes('.')
     ? base.slice(base.lastIndexOf('.') + 1).toLowerCase()
     : '';
-  return LABEL_MAP[ext] ?? (ext ? ext.toUpperCase() : translate('common.plainText'));
+  return LABEL_MAP[ext] ?? (ext ? ext.toUpperCase() : 'Plain text');
 }
 
 const FONT_FAMILY =

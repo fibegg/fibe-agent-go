@@ -46,7 +46,7 @@ import {
 } from './file-explorer-tabs';
 import { useWorkspaceDrop } from './use-workspace-drop';
 import { DragDropOverlay } from '../chat/drag-drop-overlay';
-import { useT, translate } from '../i18n';
+import { useT } from '../i18n';
 import { FileIcon } from '../file-icon';
 import {
   normalizePlaygroundServices,
@@ -55,6 +55,7 @@ import {
 
 export type { PlaygroundEntry } from './file-explorer-types';
 
+const SIDEBAR_TITLE = 'Agent';
 
 const isControlledTree = (
   t: PlaygroundEntry[] | null | undefined,
@@ -142,7 +143,7 @@ export function FileExplorer({
 
   const controlled = isControlledTree(treeProp);
   const controlledAgent = isControlledTree(agentTreeProp);
-  const titleLabel = agentProviderLabel?.trim() || t('fileExplorer.title');
+  const titleLabel = agentProviderLabel?.trim() || SIDEBAR_TITLE;
   const showSearchBar = searchOpen || searchQuery.length > 0;
   const toggleSearch = useCallback(() => {
     if (searchOpen || searchQuery.length > 0) {
@@ -264,7 +265,7 @@ export function FileExplorer({
         setInternalTree([]);
         return;
       }
-      if (!res.ok) throw new Error(translate('playground.loadFailed'));
+      if (!res.ok) throw new Error('Failed to load playgrounds');
       const data = (await res.json()) as PlaygroundEntry[];
       const list = Array.isArray(data) ? data : [];
       setInternalTree(list);
@@ -275,7 +276,7 @@ export function FileExplorer({
     } catch (e) {
       if ((e as Error).name === 'AbortError') return;
       setInternalTree([]);
-      setError(e instanceof Error ? e.message : translate('fileEditor.failedLoad'));
+      setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
       setLoading(false);
     }
@@ -904,10 +905,10 @@ export function FileExplorer({
                         <span
                           className={`size-1.5 shrink-0 rounded-full ${statusClass}`}
                           title={t('fileEditor.gitStatus', {
-                            status: t(`diff.status.${entry.gitStatus}`),
+                            status: entry.gitStatus,
                           })}
                           aria-label={t('fileEditor.gitStatus', {
-                            status: t(`diff.status.${entry.gitStatus}`),
+                            status: entry.gitStatus,
                           })}
                         />
                       )}

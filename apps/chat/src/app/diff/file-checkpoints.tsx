@@ -7,7 +7,7 @@ import type {
   FileCheckpoint,
 } from '@shared/file-checkpoints';
 import { apiRequest } from '../api-url';
-import { useI18n } from '../i18n';
+import { useT } from '../i18n';
 
 interface Props {
   conversationId: string;
@@ -22,7 +22,7 @@ export function FileCheckpoints({
   onRestore,
   mode = 'inline',
 }: Props) {
-  const { t, locale } = useI18n();
+  const t = useT();
   const isTab = mode === 'tab';
   const [open, setOpen] = useState(isTab);
   const [entries, setEntries] = useState<FileCheckpoint[]>([]);
@@ -112,7 +112,7 @@ export function FileCheckpoints({
                 className="ml-auto text-muted-foreground"
                 dateTime={entry.createdAt}
               >
-                {new Date(entry.createdAt).toLocaleString(locale)}
+                {new Date(entry.createdAt).toLocaleString()}
               </time>
               <ChevronRight className="size-3 shrink-0" aria-hidden />
             </button>
@@ -124,7 +124,7 @@ export function FileCheckpoints({
             <p className="font-medium">
               {t(`checkpoint.${reviewing.kind}`)} ·{' '}
               <time dateTime={reviewing.createdAt}>
-                {new Date(reviewing.createdAt).toLocaleString(locale)}
+                {new Date(reviewing.createdAt).toLocaleString()}
               </time>
             </p>
           )}
