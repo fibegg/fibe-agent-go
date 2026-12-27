@@ -158,6 +158,8 @@ when the turn includes text. An unavailable file rejects the entire turn before
 it can enter history or the queue. Restoring a file after a permanent rejection
 requires a new request ID. Replaying a completed turn still returns its receipt.
 
+Deleting a conversation clears its pending delivery retries. If a connection drops during delivery, check history before starting another turn. A lost acknowledgement alone does not establish that the provider never received the request.
+
 ## File checkpoints
 
 Runtime config and Git diff advertise `fileCheckpoints: true` on supporting Agents. In Chat,
