@@ -386,7 +386,7 @@ func TestPiStrategyEndToEnd(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		errB = b.ExecutePromptStreaming(context.Background(), "b", model, func(string) {}, nil, "", nil)
+		errB = b.ExecutePromptStreaming(context.Background(), "b", model, func(string) {}, nil, "", &provider.RuntimeOptions{Effort: "auto"})
 	}()
 	wg.Wait()
 	require.NoError(t, errA)
@@ -413,6 +413,8 @@ func TestPiStrategyEndToEnd(t *testing.T) {
 		}
 		if row["conversation"] == "b" {
 			pidB, _ = row["pid"].(float64)
+			require.NotEqual(t, "get_available_thinking_levels", row["type"])
+			require.NotEqual(t, "set_thinking_level", row["type"])
 		}
 		if row["type"] == "set_thinking_level" {
 			foundThinkingLevel, _ = row["level"].(string)

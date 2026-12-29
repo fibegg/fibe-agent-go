@@ -1,10 +1,11 @@
-export const EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const EFFORT_OPTIONS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 export type EffortValue = (typeof EFFORT_OPTIONS)[number];
 
-export const DEFAULT_EFFORT: EffortValue = 'max';
+export const DEFAULT_EFFORT: EffortValue = 'auto';
 
 export const EFFORT_LABELS: Record<EffortValue, string> = {
+  auto: 'Auto',
   low: 'Low',
   medium: 'Medium',
   high: 'High',

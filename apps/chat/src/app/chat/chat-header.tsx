@@ -151,7 +151,7 @@ export function ChatHeader(props: ChatHeaderProps) {
     onToggleCli,
     cliOpen = false,
     onToggleTonyStarkMode,
-    currentEffort = 'max',
+    currentEffort,
     onEffortSelect,
     showModelSelector = false,
     modelOptions = [],

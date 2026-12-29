@@ -98,6 +98,18 @@ func TestModelStore(t *testing.T) {
 }
 
 func TestEffortStore(t *testing.T) {
+	t.Run("explicit auto overrides a fixed default after restart", func(t *testing.T) {
+		opts := EffortStoreOptions{DataDir: t.TempDir(), DefaultEffort: "max"}
+		s := NewEffortStore(opts)
+		require.Equal(t, "max", s.Get())
+		require.Equal(t, "auto", s.Set(" AUTO "))
+		require.NoError(t, s.Close())
+
+		reopened := NewEffortStore(opts)
+		defer reopened.Close()
+		require.Equal(t, "auto", reopened.Get())
+	})
+
 	t.Run("default, normalization, invalid fallback, flush and close", func(t *testing.T) {
 		dir := t.TempDir()
 		s := NewEffortStore(EffortStoreOptions{DataDir: dir, DefaultEffort: "high"})

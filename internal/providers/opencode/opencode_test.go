@@ -893,7 +893,7 @@ func TestOpencodeAppServerInteractiveForkCompactAndStructuredOutput(t *testing.T
 				require.Equal(t, "Choose", qs[0].Prompt)
 				return [][]string{{"A"}}, nil
 			},
-		}, "", nil)
+		}, "", &provider.RuntimeOptions{Effort: "auto"})
 	require.NoError(t, err)
 
 	require.Equal(t, "fake app-server response", strings.Join(chunks, ""))
@@ -916,6 +916,7 @@ func TestOpencodeAppServerInteractiveForkCompactAndStructuredOutput(t *testing.T
 
 	rawReqs, _ := os.ReadFile(reqPath)
 	require.Contains(t, string(rawReqs), `"answers":[["A"]]`)
+	require.NotContains(t, string(rawReqs), `"variant"`)
 
 	// Native Fork & Compact
 	forked, err := s.ForkSession(ctx, "openai/gpt-5.4")
@@ -932,10 +933,13 @@ func TestOpencodeAppServerInteractiveForkCompactAndStructuredOutput(t *testing.T
 		var structured any
 		err := s.ExecutePromptStreaming(ctx, "extract", "openai/gpt-5.4", func(string) {}, &provider.StreamingCallbacks{
 			OnStructuredOutput: func(v any) { structured = v },
-		}, "", &provider.RuntimeOptions{ResponseFormat: rf})
+		}, "", &provider.RuntimeOptions{ResponseFormat: rf, Effort: "high"})
 		require.NoError(t, err)
 		require.Equal(t, map[string]any{"answer": "ok"}, structured)
 	}
+	rawReqs, err = os.ReadFile(reqPath)
+	require.NoError(t, err)
+	require.Contains(t, string(rawReqs), `"variant":"high"`)
 }
 
 func TestOpencodeAppServerLifecycleReuseRestartInterruptAndFiltering(t *testing.T) {

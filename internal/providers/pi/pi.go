@@ -595,7 +595,7 @@ func (s *Strategy) selectModelAndEffort(ctx context.Context, rpc *PiRPCProcess, 
 			return err
 		}
 	}
-	if effort != "" {
+	if eff := types.EffortOverride(effort); eff != "" {
 		res, err := rpc.Request(ctx, "get_available_thinking_levels", nil, 30*time.Second)
 		if err != nil {
 			return err
@@ -611,7 +611,6 @@ func (s *Strategy) selectModelAndEffort(ctx context.Context, rpc *PiRPCProcess, 
 					}
 				}
 			}
-			eff := effort
 			if eff == "ultra" {
 				eff = "max"
 			}

@@ -68,6 +68,7 @@ func newTestHarness(t *testing.T, env map[string]string, chatFiles map[string]st
 		"AGENT_BASE_PATH":           "",
 		"WEBSOCKET_MAX_CONNECTIONS": "5",
 		"DEFAULT_MODEL":             "",
+		"CLAUDE_EFFORT":             "",
 		"MODEL_OPTIONS":             "",
 		"LOCK_CHAT_MODEL":           "",
 		"SIMPLICATE":                "",
@@ -629,6 +630,9 @@ func TestWebSocketChatAuthEvictionLifecycleAndRateLimit(t *testing.T) {
 		ev := readWSEvent(t, ctx, c1)
 		typ, _ := ev["type"].(string)
 		require.NotEqual(t, types.WSEventActivitySnapshot, typ, "activity=none must omit activity_snapshot")
+		if typ == types.WSEventEffortUpdated {
+			require.Equal(t, "auto", ev["effort"])
+		}
 		seenTypes[typ] = true
 		if seenTypes[types.WSEventAuthStatus] &&
 			seenTypes[types.WSEventAgentModeUpdated] &&
@@ -637,6 +641,8 @@ func TestWebSocketChatAuthEvictionLifecycleAndRateLimit(t *testing.T) {
 			break
 		}
 	}
+
+	require.True(t, seenTypes[types.WSEventEffortUpdated])
 
 	// 5. Run check_auth_status, then dispatch set_agent_mode + send_chat_message over WS.
 	require.NoError(t, c1.Write(ctx, websocket.MessageText, []byte(`{"action":"check_auth_status"}`)))

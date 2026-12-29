@@ -4,10 +4,11 @@ import { WS_ACTION } from '@shared/ws-constants';
 import { useChatEffort } from './use-chat-effort';
 
 describe('useChatEffort', () => {
-  it('returns max initially', () => {
+  it('starts on Auto without sending a preference', () => {
     const sendRef = { current: vi.fn() };
     const { result } = renderHook(() => useChatEffort(sendRef));
-    expect(result.current.currentEffort).toBe('max');
+    expect(result.current.currentEffort).toBe('auto');
+    expect(sendRef.current).not.toHaveBeenCalled();
   });
 
   it('handleEffortSelect updates currentEffort and calls send with set_effort', () => {
@@ -22,7 +23,20 @@ describe('useChatEffort', () => {
     expect(sendRef.current).toHaveBeenCalledWith({ action: WS_ACTION.SET_EFFORT, effort: 'high' });
   });
 
-  it('normalizes invalid values to max', () => {
+  it('can return to Auto after receiving an explicit Max from the server', () => {
+    const sendRef = { current: vi.fn() };
+    const { result } = renderHook(() => useChatEffort(sendRef));
+
+    act(() => result.current.setCurrentEffort('max'));
+    expect(result.current.currentEffort).toBe('max');
+    expect(sendRef.current).not.toHaveBeenCalled();
+
+    act(() => result.current.handleEffortSelect(' AUTO '));
+    expect(result.current.currentEffort).toBe('auto');
+    expect(sendRef.current).toHaveBeenCalledWith({ action: WS_ACTION.SET_EFFORT, effort: 'auto' });
+  });
+
+  it('normalizes invalid values to auto', () => {
     const sendRef = { current: vi.fn() };
     const { result } = renderHook(() => useChatEffort(sendRef));
 
@@ -30,7 +44,7 @@ describe('useChatEffort', () => {
       result.current.handleEffortSelect('invalid');
     });
 
-    expect(result.current.currentEffort).toBe('max');
-    expect(sendRef.current).toHaveBeenCalledWith({ action: WS_ACTION.SET_EFFORT, effort: 'max' });
+    expect(result.current.currentEffort).toBe('auto');
+    expect(sendRef.current).toHaveBeenCalledWith({ action: WS_ACTION.SET_EFFORT, effort: 'auto' });
   });
 });

@@ -45,6 +45,26 @@ Optional: `ensureSettings()` (write provider config before the first run),
 its message), `steerAgent(message)` (steer or queue while busy; see `MULTI.md`)
 and `hasNativeSessionSupport()`.
 
+## Model and effort defaults
+
+The Agent uses the saved conversation model, then `defaultModel`, then the first
+configured `modelOptions` entry. When all three are absent, it leaves model
+selection to the provider. The Fibe installation may supply a default model
+from its provider catalog.
+
+All conversations start with `auto` effort unless the Agent sets `claudeEffort`
+or `CLAUDE_EFFORT`. Saved conversation choices take precedence. Auto leaves
+the provider's own configuration and session behavior in effect. A provider
+may use a fixed level or vary its reasoning by task.
+
+| Provider | How Fibe applies Auto |
+| --- | --- |
+| Claude Code, Antigravity | Omit the turn's `--effort` flag. |
+| Codex | Pass `null` for the optional `turn/start` effort override. |
+| OpenCode | Omit the app-server message's `variant`. |
+| Pi | Skip thinking-level selection, including on warm sessions. |
+| Gemini CLI, Cursor, mock | These adapters have no separate effort control. |
+
 ## Authentication modes
 
 - `oauth` (default): the client sends `initiate_auth`; the server emits

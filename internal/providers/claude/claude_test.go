@@ -834,12 +834,14 @@ func TestClaudeStrategyFullStreamingAndAPIKeyTurnCostDelta(t *testing.T) {
 	})
 
 	var apiSnaps []types.ProviderUsageSnapshot
+	t.Setenv("CLAUDE_EFFORT", "")
 	require.NoError(t, apiStrat.ExecutePromptStreaming(context.Background(), "t1", "opus", func(string) {}, &provider.StreamingCallbacks{
 		OnProviderUsage: func(s types.ProviderUsageSnapshot) { apiSnaps = append(apiSnaps, s) },
 	}, "", nil))
+	t.Setenv("CLAUDE_EFFORT", "max")
 	require.NoError(t, apiStrat.ExecutePromptStreaming(context.Background(), "t2", "opus", func(string) {}, &provider.StreamingCallbacks{
 		OnProviderUsage: func(s types.ProviderUsageSnapshot) { apiSnaps = append(apiSnaps, s) },
-	}, "", nil))
+	}, "", &provider.RuntimeOptions{Effort: "auto"}))
 
 	require.Len(t, apiSnaps, 2)
 	require.Equal(t, "api_key_usage", apiSnaps[0].Kind)
@@ -853,6 +855,9 @@ func TestClaudeStrategyFullStreamingAndAPIKeyTurnCostDelta(t *testing.T) {
 	require.Equal(t, "sk-ant-api-test", logs[1].Env["ANTHROPIC_API_KEY"])
 	require.Equal(t, "", logs[1].Env["CLAUDE_CODE_OAUTH_TOKEN"])
 	require.Contains(t, logs[2].Args, "--resume=sess-stream-1")
+	for _, call := range logs[1:] {
+		require.NotContains(t, strings.Join(call.Args, " "), "--effort")
+	}
 }
 
 func TestClaudeStrategyAwaitInitializeFallback(t *testing.T) {

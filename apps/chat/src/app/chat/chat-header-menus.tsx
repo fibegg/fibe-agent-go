@@ -17,7 +17,7 @@ import {
   TerminalSquare,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { EFFORT_OPTIONS, resolveEffort } from '@shared/effort.constants';
+import { DEFAULT_EFFORT, EFFORT_OPTIONS, resolveEffort } from '@shared/effort.constants';
 import { CHAT_STATES } from './chat-state';
 import { ModelSelector } from './model-selector';
 import { LocaleSelector } from '../locale-selector';
@@ -121,7 +121,7 @@ export function EffortRange({
           {t('header.effort')}
         </span>
         <span className="text-xs font-medium text-foreground">
-          {selectedLabel}
+          {selectedEffort === 'auto' ? t('effort.providerDefault') : selectedLabel}
         </span>
       </div>
       <input
@@ -135,7 +135,7 @@ export function EffortRange({
         aria-label={t('header.effort')}
         aria-valuetext={selectedLabel}
       />
-      <div className="grid grid-cols-5 gap-1 text-[10px] text-muted-foreground">
+      <div className="grid auto-cols-fr grid-flow-col gap-1 text-[10px] text-muted-foreground">
         {EFFORT_OPTIONS.map((effort) => (
           <span
             key={effort}
@@ -179,7 +179,7 @@ export function ProviderModelMenu({
   modelLocked = false,
   onRefreshModels,
   refreshingModels = false,
-  currentEffort = 'max',
+  currentEffort = DEFAULT_EFFORT,
   onEffortSelect,
 }: ProviderModelMenuProps) {
   const t = useT();

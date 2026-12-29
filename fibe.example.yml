@@ -31,12 +31,13 @@
 #   - pro
 
 # Default model selected on startup.
-# When unset, the first entry from modelOptions is used.
+# When unset, use the first entry from modelOptions or let the provider choose
+# if the list is empty.
 # defaultModel: flash
 
-# Default Claude Code effort: low, medium, high, xhigh or max (CLAUDE_EFFORT).
-# Default: max
-# claudeEffort: high
+# Shared reasoning effort for all providers (CLAUDE_EFFORT).
+# Auto leaves effort to the provider. Fixed choices are low, medium, high, xhigh and max.
+# claudeEffort: auto
 
 # System prompt for every conversation. Overrides dist/assets/SYSTEM_PROMPT.md.
 # systemPrompt: |

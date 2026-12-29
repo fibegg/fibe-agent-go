@@ -133,7 +133,7 @@ func hasAntigravityKeyringState(geminiDir string) bool {
 // BuildAntigravityArgs builds CLI arguments for `agy`, preserving flag precedence and dash-safe `--prompt=`.
 func BuildAntigravityArgs(prompt, sessionID, model, effort string) []string {
 	normalizedModel := strings.TrimSpace(model)
-	normalizedEffort := strings.ToLower(strings.TrimSpace(effort))
+	normalizedEffort := strings.ToLower(types.EffortOverride(effort))
 
 	blocked := make([]provider.ArgEntry, 0, len(antigravityBaseBlockedArgs)+3)
 	blocked = append(blocked, antigravityBaseBlockedArgs...)

@@ -2,16 +2,29 @@ package types
 
 import "strings"
 
-const DefaultEffort = "max"
+const (
+	EffortAuto    = "auto"
+	DefaultEffort = EffortAuto
+)
 
-var EffortOptions = []string{"low", "medium", "high", "xhigh", "max"}
+var EffortOptions = []string{EffortAuto, "low", "medium", "high", "xhigh", "max"}
 
 var EffortLabels = map[string]string{
-	"low":    "Low",
-	"medium": "Medium",
-	"high":   "High",
-	"xhigh":  "X High",
-	"max":    "Max",
+	EffortAuto: "Auto",
+	"low":      "Low",
+	"medium":   "Medium",
+	"high":     "High",
+	"xhigh":    "X High",
+	"max":      "Max",
+}
+
+// EffortOverride leaves Auto to the provider and preserves provider-specific levels.
+func EffortOverride(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.EqualFold(value, EffortAuto) {
+		return ""
+	}
+	return value
 }
 
 // NormalizeEffort returns the canonical lowercase effort value or "" if invalid.

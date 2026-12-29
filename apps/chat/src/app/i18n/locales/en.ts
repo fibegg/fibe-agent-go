@@ -231,6 +231,8 @@ export const en = {
   'conversation.hoursAgo': '{count}h ago',
   'conversation.daysAgo': '{count}d ago',
 
+  'effort.auto': 'Auto',
+  'effort.providerDefault': 'Auto (provider default)',
   'effort.low': 'Low',
   'effort.medium': 'Medium',
   'effort.high': 'High',

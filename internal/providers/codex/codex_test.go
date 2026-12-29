@@ -1156,7 +1156,7 @@ func TestCodexAppServerStructuredOutputWriterRetryAndSteer(t *testing.T) {
 	t.Setenv("CODEX_FAKE_MODE", "writer-busy")
 	t.Setenv("CODEX_FAKE_MESSAGE", "resumed ok")
 	sw := NewOpenaiCodexStrategy(false, provider.StaticDataDirProvider{DataDir: writerDir})
-	require.NoError(t, sw.ExecutePromptStreaming(ctx, "continue", "gpt-5.4", func(string) {}, nil, "", nil))
+	require.NoError(t, sw.ExecutePromptStreaming(ctx, "continue", "gpt-5.4", func(string) {}, nil, "", &provider.RuntimeOptions{Effort: "auto"}))
 	wReqs := readJSONL(t, writerReqs)
 	resumeCount, startCount, turnStartCount := 0, 0, 0
 	for _, r := range wReqs {
@@ -1167,6 +1167,7 @@ func TestCodexAppServerStructuredOutputWriterRetryAndSteer(t *testing.T) {
 			startCount++
 		case "turn/start":
 			turnStartCount++
+			require.Nil(t, r["params"].(map[string]any)["effort"])
 		}
 	}
 	require.Equal(t, 2, resumeCount)

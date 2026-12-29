@@ -28,7 +28,8 @@ Several values that look like env vars are Fibe settings first:
 | `agentPassword` | `AGENT_PASSWORD` | Enables API and WebSocket bearer-token auth. Configure this in `fibe.yml` or `FIBE_SETTINGS_JSON`. |
 | `modelOptions` | `MODEL_OPTIONS` | Comma-separated string or YAML/JSON list returned by `GET /api/model-options`. |
 | `subagentModels` | `SUBAGENT_MODELS` | Optional map of native sub-agent role names to model IDs. The environment value is JSON. See [role models](#role-models). |
-| `defaultModel` | `DEFAULT_MODEL` | Initial model; falls back to the first `modelOptions` entry. |
+| `defaultModel` | `DEFAULT_MODEL` | Initial model. Falls back to the first `modelOptions` entry, then to the provider's own selection. |
+| `claudeEffort` | `CLAUDE_EFFORT` | Shared default effort across providers. Defaults to `auto`, which leaves reasoning effort to the provider. Saved conversation choices take precedence. |
 | `piVersion` | `PI_VERSION` | Exact Pi package version. Unset uses `pi` from PATH. `PI_API_PROVIDER` selects the manual key upstream. `PI_TURN_TIMEOUT_MS` defaults to 1800000. |
 | `dataDir` | `DATA_DIR` | Base persistence dir, default `<cwd>/data`. |
 | `systemPrompt` | `SYSTEM_PROMPT` | Inline prompt content from `fibe.yml` or `FIBE_SETTINGS_JSON`; settings promotion exposes it to child processes. A bare process env value is not a direct API input. If absent, the API uses the embedded `assets/SYSTEM_PROMPT.md` (`internal/config/system_prompt.go`). |
@@ -425,7 +426,7 @@ Both `/ws` and `/ws-terminal` check browser origins at upgrade. A browser on ano
 | `steer_message` | `{ text, responseFormat? }` | Try to steer the active run when the provider supports it. |
 | `submit_story` | `{ story, activityId? }` | Submit activity story after stream end. `activityId` is the one `stream_end` named; a story for an earlier turn is ignored once the next turn runs. |
 | `get_model` / `set_model` | `{ model }` for set | Read or update current model. |
-| `get_effort` / `set_effort` | `{ effort }` for set | Read or update Claude effort (`low`, `medium`, `high`, `xhigh`, `max`). |
+| `get_effort` / `set_effort` | `{ effort }` for set | Read or update conversation effort (`auto`, `low`, `medium`, `high`, `xhigh`, `max`). |
 | `interrupt_agent` | - | Stop the current provider run. |
 | `set_agent_mode` | `{ mode }` | Set agent mode. |
 | `answer_user_question` | `{ promptId, answer }` (legacy `questionId` alias) | Reply to `ask_user_prompt`. |
@@ -594,7 +595,11 @@ Uploads preserve original filename, media type and byte size in `<storedFilename
 
 Public `GET /api/runtime-config` adds `lockChatModel: boolean`, computed with the existing `truthy(process.env.LOCK_CHAT_MODEL)` helper (`1`, `true`, `yes`, ignoring surrounding whitespace/case; absent/other values are false). Native clients disable model selection when true and accept an absent field from older runtimes. Existing response fields remain unchanged.
 
-Model options remain the existing authenticated `GET /api/model-options` string list. Current model and selection use unchanged WebSocket `get_model`, `set_model` `{ model }`, and `model_updated`. Effort choices are the fixed shared `EFFORT_OPTIONS`: `low`, `medium`, `high`, `xhigh`, `max`; use the existing `get_effort`, `set_effort` `{ effort }`, and `effort_updated`, as web chat does. No new effort/model option schema is introduced. The existing request-conflict error remains `REQUEST_ID_CONFLICT` (Contract mapping for logical `request_conflict`). Live processing/finalization fields also retain existing semantics; only sequencing fields are additive.
+Model options remain the existing authenticated `GET /api/model-options` string list. Current model and selection use unchanged WebSocket `get_model`, `set_model` `{ model }`, and `model_updated`.
+
+Use the shared `EFFORT_OPTIONS` list (`auto`, `low`, `medium`, `high`, `xhigh`, `max`) and the existing `get_effort`, `set_effort` `{ effort }`, and `effort_updated` messages. Selecting `auto` saves that choice even if the Agent has a fixed default. See [provider behavior](providers/runtime-contracts.md#model-and-effort-defaults).
+
+The existing request-conflict error remains `REQUEST_ID_CONFLICT` (Contract mapping for logical `request_conflict`). Live processing/finalization fields also retain existing semantics. Only sequencing fields are additive.
 
 ### Mobile notifications
 

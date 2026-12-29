@@ -2537,7 +2537,7 @@ func (s *OpencodeStrategy) postAppServerMessage(
 		body["system"] = systemPrompt
 	}
 	if runtimeOpts != nil {
-		if variant := strings.TrimSpace(runtimeOpts.Effort); variant != "" {
+		if variant := types.EffortOverride(runtimeOpts.Effort); variant != "" {
 			body["variant"] = variant
 		}
 	}

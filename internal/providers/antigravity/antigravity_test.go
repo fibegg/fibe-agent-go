@@ -118,6 +118,9 @@ func TestBuildAntigravityArgs(t *testing.T) {
 	require.Contains(t, args, "--dangerously-skip-permissions")
 	require.Contains(t, args, "--sandbox")
 
+	t.Setenv("PROVIDER_ARGS", "")
+	require.NotContains(t, BuildAntigravityArgs("hello", "", "", "auto"), "--effort")
+
 	// Keeps PROVIDER_ARGS model/effort when turn has no override
 	t.Setenv("PROVIDER_ARGS", `{"model":"configured-model","effort":"medium"}`)
 	args = BuildAntigravityArgs("hello", "", "", "")
@@ -125,6 +128,7 @@ func TestBuildAntigravityArgs(t *testing.T) {
 	require.Contains(t, args, "configured-model")
 	require.Contains(t, args, "--effort")
 	require.Contains(t, args, "medium")
+	require.Equal(t, args, BuildAntigravityArgs("hello", "", "", "auto"))
 }
 
 func TestAntigravityStreamingSessionsErrorsAndModels(t *testing.T) {

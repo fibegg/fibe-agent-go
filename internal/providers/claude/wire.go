@@ -20,6 +20,7 @@ import (
 
 	"github.com/fibegg/fibe-agent-go/internal/logger"
 	"github.com/fibegg/fibe-agent-go/internal/provider"
+	"github.com/fibegg/fibe-agent-go/internal/types"
 )
 
 const (
@@ -116,8 +117,8 @@ func BuildCLIArgs(opts WireOptions) ([]string, error) {
 		"--input-format", "stream-json",
 	}
 
-	if opts.Effort != "" {
-		args = append(args, mtFlag("--effort", opts.Effort))
+	if effort := types.EffortOverride(opts.Effort); effort != "" {
+		args = append(args, mtFlag("--effort", effort))
 	}
 	if model := strings.TrimSpace(opts.Model); model != "" {
 		args = append(args, mtFlag("--model", model))

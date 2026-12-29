@@ -357,7 +357,7 @@ describe('ChatHeader', () => {
     expect(screen.queryByText('Claude')).toBeNull();
   });
 
-  it('opens one flat Model + Effort popover with inline ModelSelector and 5-stop effort slider', () => {
+  it('opens one flat Model + Effort popover with inline ModelSelector and Auto through Max', () => {
     const onEffortSelect = vi.fn();
     render(
       <ChatHeader
@@ -386,13 +386,15 @@ describe('ChatHeader', () => {
     const range = screen.getByRole('slider', {
       name: /effort/i,
     }) as HTMLInputElement;
-    expect(range.value).toBe('2');
-    expect(range.max).toBe('4');
+    expect(range.value).toBe('3');
+    expect(range.max).toBe('5');
+    expect(range.getAttribute('aria-valuetext')).toBe('High');
     for (const [value, effort] of [
-      ['0', 'low'],
-      ['1', 'medium'],
-      ['3', 'xhigh'],
-      ['4', 'max'],
+      ['0', 'auto'],
+      ['1', 'low'],
+      ['2', 'medium'],
+      ['4', 'xhigh'],
+      ['5', 'max'],
     ]) {
       fireEvent.change(range, { target: { value } });
       expect(onEffortSelect).toHaveBeenLastCalledWith(effort);

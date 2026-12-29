@@ -233,6 +233,8 @@ export const uk: Record<TranslationKey, string> = {
   'conversation.hoursAgo': '{count} год тому',
   'conversation.daysAgo': '{count} дн тому',
 
+  'effort.auto': 'Авто',
+  'effort.providerDefault': 'Авто (вибір провайдера)',
   'effort.low': 'Низькі',
   'effort.medium': 'Середні',
   'effort.high': 'Високі',

@@ -44,7 +44,7 @@ func TestConfigService(t *testing.T) {
 		require.Equal(t, "", emptyCfg.GetAgentPassword())
 		require.Equal(t, []string{}, emptyCfg.GetModelOptions())
 		require.Equal(t, "", emptyCfg.GetDefaultModel())
-		require.Equal(t, "max", emptyCfg.GetDefaultEffort())
+		require.Equal(t, "auto", emptyCfg.GetDefaultEffort())
 		require.Equal(t, 3000, emptyCfg.GetPort())
 		require.Equal(t, "claude-code", emptyCfg.GetAgentProvider())
 
@@ -65,11 +65,16 @@ func TestConfigService(t *testing.T) {
 		require.Equal(t, "high", cfg.GetDefaultEffort())
 
 		cfg = newConfigWithJSON(t, map[string]any{"claudeEffort": "turbo"})
-		require.Equal(t, "max", cfg.GetDefaultEffort())
+		require.Equal(t, "auto", cfg.GetDefaultEffort())
 
 		t.Setenv("CLAUDE_EFFORT", "medium")
 		cfg = newConfigWithJSON(t, map[string]any{})
 		require.Equal(t, "medium", cfg.GetDefaultEffort())
+
+		cfg = newConfigWithJSON(t, map[string]any{"claudeEffort": " AUTO "})
+		require.Equal(t, "auto", cfg.GetDefaultEffort())
+		cfg = newConfigWithJSON(t, map[string]any{"claudeEffort": "max"})
+		require.Equal(t, "max", cfg.GetDefaultEffort())
 
 		t.Setenv("PORT", "4123")
 		require.Equal(t, 4123, cfg.GetPort())

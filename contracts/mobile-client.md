@@ -334,6 +334,8 @@ The same response exposes `structuredOutput: boolean`, derived from the selected
 
 `requestReplyLink: boolean` is a top-level sibling of `structuredOutput` and `lockChatModel`. It is `true` when the runtime implements the saved-message field and the request-state read defined above. The capability is independent of provider, model, and steer support. Supporting runtimes always emit a Boolean. Older runtimes can omit it.
 
-Model choices remain the existing string array from authenticated `GET /api/model-options`; no new model-options shape. Existing WebSocket `get_model` / `set_model` `{ model: string }` and `model_updated` are unchanged. Effort uses the fixed shared `EFFORT_OPTIONS` list: `low`, `medium`, `high`, `xhigh`, `max`, exactly as web chat. Use existing WebSocket `get_effort` / `set_effort` `{ effort: string }` and `effort_updated`; there is no new effort-capability endpoint.
+Model choices remain the existing string array from authenticated `GET /api/model-options`. Existing WebSocket `get_model` / `set_model` `{ model: string }` and `model_updated` are unchanged.
+
+Effort uses the same `EFFORT_OPTIONS` list as web chat (`auto`, `low`, `medium`, `high`, `xhigh`, `max`). The default `auto` leaves effort to the provider. Use the existing WebSocket `get_effort` / `set_effort` `{ effort: string }` and `effort_updated` messages. There is no separate effort-capability endpoint.
 
 Sequencing fields are additive. Existing live fields (`isProcessing`, `currentActivityId`, `finishedAt`) retain their existing meaning and finalization timing, including the short persistence-settlement interval after stream_end. Existing download URLs and Content-Disposition headers are unchanged; clients select display/export names from attachment metadata.

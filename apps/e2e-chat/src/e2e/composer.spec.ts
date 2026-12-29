@@ -67,6 +67,13 @@ test('a failed upload and model menu preserve the draft and other files on a sma
   await expect(
     page.getByRole('dialog', { name: 'Change model and effort' }),
   ).toBeInViewport();
+  const effort = page.getByRole('slider', { name: 'Effort' });
+  await expect(effort).toHaveAttribute('aria-valuetext', 'Auto');
+  await expect(page.getByText('Auto (provider default)')).toBeVisible();
+  await effort.press('End');
+  await expect(effort).toHaveAttribute('aria-valuetext', 'Max');
+  await effort.press('Home');
+  await expect(effort).toHaveAttribute('aria-valuetext', 'Auto');
   await page.keyboard.press('Escape');
   await expect(page.getByText('notes.txt')).toBeVisible();
   await remove.click();
