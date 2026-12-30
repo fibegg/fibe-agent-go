@@ -282,12 +282,10 @@ func TestFibeOwnerContext(t *testing.T) {
 		}
 	})
 
-	t.Run("matches shared cross-repository credential metadata fixture when present", func(t *testing.T) {
-		fixturePath := filepath.Join("..", "..", "..", "fibe-agent", "apps", "api", "src", "app", "config", "fixtures", "owner-context-metadata-v1.json")
-		raw, err := os.ReadFile(fixturePath)
-		if err != nil {
-			t.Skip("sibling fibe-agent fixture not present")
-		}
+	t.Run("matches shared cross-repository credential metadata fixture", func(t *testing.T) {
+		// Keep this fixture and its digest in sync with fibe-sdk/fibe/testdata.
+		raw, err := os.ReadFile(filepath.Join("testdata", "owner_context_metadata_v1.json"))
+		require.NoError(t, err)
 		sum := sha256.Sum256(raw)
 		require.Equal(t, "4aecc6625d01c2566752c3e33819ed91aa286988411d09d5b59433ab9b5a772b", hex.EncodeToString(sum[:]))
 
