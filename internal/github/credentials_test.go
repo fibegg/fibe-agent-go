@@ -20,7 +20,7 @@ func TestGithubOrganizationAndAccount(t *testing.T) {
 	require.Equal(t, "", GithubOrganization("ghe.example.com/org/repo"))
 	require.Equal(t, "", GithubOrganization(""))
 
-	require.Equal(t, "VibrezUniverse", GithubAccount("VibrezUniverse"))
+	require.Equal(t, "NimvueUniverse", GithubAccount("NimvueUniverse"))
 	require.Equal(t, "", GithubAccount("-bad"))
 	require.Equal(t, "", GithubAccount("bad/org"))
 	require.Equal(t, "", GithubAccount(""))

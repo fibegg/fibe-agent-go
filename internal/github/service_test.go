@@ -203,11 +203,11 @@ func TestMultiInstallationModePrimaryPromotionAndPlaygroundMCPSelection(t *testi
 	replies := map[string]func(http.ResponseWriter){
 		"7": func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_seven", "expires_in": 900, "account": "VibrezUniverse"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_seven", "expires_in": 900, "account": "NimvueUniverse"})
 		},
 		"9": func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_nine", "expires_in": 3000, "account": "Project-VU"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_nine", "expires_in": 3000, "account": "Project-NU"})
 		},
 		"-3": func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -251,8 +251,8 @@ func TestMultiInstallationModePrimaryPromotionAndPlaygroundMCPSelection(t *testi
 	require.NotEmpty(t, os.Getenv(GHWrapperDirEnv))
 	require.True(t, strings.HasPrefix(os.Getenv("PATH"), os.Getenv(GHWrapperDirEnv)))
 
-	// Linking a Playground repo owned by Project-VU switches MCP token to ghs_nine and restarts MCP once!
-	repos.set([]PlaygroundRepo{{Repository: "project-vu/app"}}, nil)
+	// Linking a Playground repo owned by Project-NU switches MCP token to ghs_nine and restarts MCP once!
+	repos.set([]PlaygroundRepo{{Repository: "project-nu/app"}}, nil)
 	require.Equal(t, "ghs_seven", svc.RefreshToken(context.Background()))
 	require.Equal(t, "ghs_nine", readMcpGithubToken(t))
 	require.Equal(t, "ghs_seven", os.Getenv("GH_TOKEN"))
