@@ -311,6 +311,7 @@ func TestPlaygroundsURLsAndRepos(t *testing.T) {
 	})
 
 	t.Run("getRepos returns empty on unavailable and propagates other errors", func(t *testing.T) {
+		dir := t.TempDir()
 		mock := &mockCommandRunner{
 			handler: func(_ context.Context, _ string, _ []string, _ CommandOptions) (CommandResult, error) {
 				return CommandResult{}, &CommandError{
@@ -323,6 +324,13 @@ func TestPlaygroundsURLsAndRepos(t *testing.T) {
 		cfg := StaticConfig{PlaygroundsDir: dir}
 		svc := NewPlaygroundsService(cfg, nil, NewLocalPlaygroundsRunner(cfg, mock), nil)
 		repos, err := svc.GetRepos(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []LocalPlaygroundRepo{}, repos)
+		require.Empty(t, mock.calls)
+
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".current_playground.json"), []byte("{}"), 0o600))
+		repos, err = svc.GetRepos(ctx)
+		require.Len(t, mock.calls, 1)
 		require.NoError(t, err)
 		require.Empty(t, repos)
 

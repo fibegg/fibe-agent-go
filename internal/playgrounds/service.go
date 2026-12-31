@@ -461,12 +461,18 @@ func (s *PlaygroundsService) GetRepos(ctx context.Context, timeout ...time.Durat
 	if s.getReposOverride != nil {
 		return s.getReposOverride(ctx, t)
 	}
+	// The CLI reads the current link for --view repos. A new Agent has no link
+	// until the user chooses a Playground. Leave invalid or unreadable links to the CLI.
+	linkDir := s.config.GetPlaygroundsDir()
+	if _, err := os.Lstat(filepath.Join(linkDir, ".current_playground.json")); errors.Is(err, os.ErrNotExist) {
+		return []LocalPlaygroundRepo{}, nil
+	}
 	stdout, err := s.cli.Run(ctx, []string{
 		"info",
 		"--view",
 		"repos",
 		"--link-dir",
-		s.config.GetPlaygroundsDir(),
+		linkDir,
 	}, t)
 	if err != nil {
 		if IsLocalPlaygroundsUnavailableError(err) {
