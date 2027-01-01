@@ -12,7 +12,7 @@ if (!hasInstallerTools) {
 }
 
 console.log('--> Checking release integrity and retained CI failure diagnostics');
-await run('node', ['--test', 'scripts/ci/notify.test.mjs', 'scripts/ci/install-provider.test.mjs', 'scripts/ci/install-fibe.test.mjs', 'scripts/ci/cli-build.test.mjs', 'scripts/ci/chrome-sandbox-wrapper.test.mjs', 'scripts/ci/provider-pins-report.test.mjs', 'scripts/ci/check-agents-md-size.test.mjs', 'scripts/ci/check-dockerignore.test.mjs', 'scripts/ci/release-image-smoke.test.mjs']);
+await run('node', ['--test', '--test-concurrency=2', 'scripts/ci/notify.test.mjs', 'scripts/ci/install-provider.test.mjs', 'scripts/ci/install-fibe.test.mjs', 'scripts/ci/cli-build.test.mjs', 'scripts/ci/chrome-sandbox-wrapper.test.mjs', 'scripts/ci/provider-pins-report.test.mjs', 'scripts/ci/check-agents-md-size.test.mjs', 'scripts/ci/check-dockerignore.test.mjs', 'scripts/ci/release-image-smoke.test.mjs']);
 
 console.log('--> Running unit tests');
 await run('bun', ['run', 'test']);

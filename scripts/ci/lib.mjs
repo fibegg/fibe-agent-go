@@ -246,7 +246,8 @@ export async function ensureSharedBuilder(context, config, { recreateOnMissingPl
 
   if (!builderExists) {
     console.log(`--> Creating shared buildx builder ${context.builderName}`);
-    await installBinfmt();
+    // Probe the new builder first. Registering another emulator can override
+    // the Host's existing handler even when both platforms already work.
     await createSharedBuilder(context, config);
   }
 

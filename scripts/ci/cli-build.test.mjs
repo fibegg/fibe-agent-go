@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { resolveCliBuild, stageCandidateCli, cliBuildArgs, cliImageLabels, providerImageTags } from './cli-build.mjs';
 
 function fixture(arch = 'amd64') {
@@ -18,6 +19,27 @@ function fixture(arch = 'amd64') {
 }
 
 const githubAuth = { GH_TOKEN: 'fixture-token' };
+
+test('a fresh multi-platform builder preserves existing Host emulation', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fibe-builder-'));
+  try {
+    writeFileSync(path.join(dir, 'docker'), `#!/bin/sh
+case "$*" in
+  'buildx inspect test') exit 1 ;;
+  'buildx create --name test '*) exit 0 ;;
+  'buildx inspect test --bootstrap') echo 'Platforms: linux/amd64, linux/arm64' ;;
+  *) echo "Unexpected command: $*" >&2; exit 2 ;;
+esac
+`, { mode: 0o755 });
+    const lib = new URL('./lib.mjs', import.meta.url);
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { ensureSharedBuilder } from ${JSON.stringify(lib.href)};
+      await ensureSharedBuilder({ builderName: 'test' }, { configFile: 'test' }, { recreateOnMissingPlatform: true });
+    `], { env: { PATH: dir } });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function releaseFixture(options = {}) {
   const calls = [];
