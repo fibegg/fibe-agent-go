@@ -305,6 +305,30 @@ Uploads are conversation-scoped. `POST /api/uploads` and `GET /api/uploads/:file
 
 `PLAYGROUNDS_DIR` is the shared root for the file explorer, shells and CLI/MCP tools. Blank means `<dataDir>/<storage-id>/playground`, using the same sanitized storage id as other data (or `default`); an explicit or linked override wins, and relative values are resolved to an absolute path at startup before it is exported to provider and MCP child processes. The data directory must be writable by the runtime user; linking replaces the directory atomically, so its parent must be writable too. Fibe MCP entries (the Go MCP daemon supervisor in `internal/mcp/daemon.go`, running a persistent loopback Streamable HTTP daemon with stdio fallback) receive the path and Host variables explicitly, because MCP clients may filter inherited environment; other MCP servers are left intact.
 
+## Per-Agent browser
+
+For a personal Agent, set `AGENT_BROWSER_POLICY=trusted_single_user` in the Agent environment and restart the Agent. This opt-in assumes that everyone with Agent access may use the same saved sign-ins and has the same Host authority. A deployment-provided `FIBE_BROWSER_POLICY` takes precedence. Set it to `disabled` to opt out. Team Agents, missing credentials, unknown policies and invalid Host or Agent bindings have no browser tools. The shared Agent password cannot authorize individual Team members. Treat this as a trusted runtime with Host access. Pausing the managed tools does not isolate a user from an untrusted Agent with a shell or the Host's Docker socket.
+
+The runtime uses the existing Agent origin over HTTPS, the Host Docker socket, positive numeric `FIBE_AGENT_ID` and `FIBE_HOST_ID`, and a writable `agent-<id>-data` volume at `/app/data`. Docker must support volume subpaths and the default container hostname. A cold browser pulls the pinned LinuxServer Chromium image on demand. Only the profile and a temporary connection directory are mounted in the browser. No Host browser ports are published. Each Agent keeps its profile on its current Host. Moving Hosts does not move sign-ins.
+
+The browser starts off. Opening chat and checking status leave it off. A user can open it manually or ask an Agent with a connected chat to use it. A manual browser stays open until stopped. An Agent task releases the browser at turn end unless the user chooses **Keep open** or a handoff is pending. One conversation can own it at a time. Choose **Watch** for a read-only stream. **Take control** detaches automation before enabling keyboard and pointer input. Hiding or disconnecting leaves the Agent paused. **Return to Agent** closes the input stream before resuming the live tool call. If interrupted, reopen, check the page, return control and choose **Resume task**. A pending handoff stores an opaque request ID and scope to deduplicate the continuation. Stop cancels it. Clearing data while off erases only this Agent's browser profile.
+
+| Route | Request and behavior |
+| --- | --- |
+| `GET /api/browser?conversationId=…` | Returns availability, phase, revision and Keep open. Another conversation sees only busy. Refresh on `browser_updated`. |
+| `POST /api/browser/start` and `/api/browser/stop` | Start or stop asynchronously. Check status for completion. |
+| `POST /api/browser/control` | Send `action` equal to `take`, `return`, `keep`, `resume` or `cancel`. |
+| `POST /api/browser/clear-data` | Requires `confirm: true` and an inactive profile. |
+| `POST /api/browser/admissions` | Returns a short-lived single-use ticket. |
+| `POST /browser/admit` | Same-origin form with `ticket` and either `embed=1` or `window=1`. Redirects to the viewer with a Secure HttpOnly host-only cookie scoped to `/browser/`. |
+| `GET /browser/` and `WSS /browser/api/websockets` | Gated desktop assets and one active stream. Reopening displaces the prior surface. |
+
+The JSON routes require an explicit Agent Bearer credential. POST bodies must include `conversationId` and the current `revision`. Refresh after a conflict (409). Never put credentials or tickets in URLs. A stale or disconnected viewer can be reopened in chat with a fresh admission. If embedding is blocked, open a separate window. The proxy uses fixed private connections for the desktop and automation. File transfer and automatic clipboard sharing through the desktop are disabled.
+
+The provider receives `browser_status`, `browser_open`, `browser_action`, `browser_request_takeover` and `browser_release` through `fibe-local`. The bundled Playwright server attaches to the managed desktop. Custom servers are preserved. See the [runtime instructions](../internal/browser/SKILL.md) for handoff behavior.
+
+See [environment settings](../.env.example) for Go duration overrides. Startup and automation default to 5 minutes, stop to 15 seconds per stage, handoff to 10 minutes and admissions to 1 minute. A timeout never returns control by itself. Use Retry or Stop after startup failure, or retry Stop if cleanup failed. Reopening reconciles stale owned containers. Lower the 2 CPU and 2048 MiB per-browser ceilings using the Agent environment when the Host has limited capacity.
+
 ## Local MCP tools
 
 Every provider that supports MCP receives a built-in stdio server, `fibe-local` (`FIBE_LOCAL_MCP_SERVER=1`, `internal/mcp/stdio_server.go`), next to the servers from `mcpConfig` (`MCP_CONFIG_JSON`). It forwards calls over loopback `POST /api/local-tool-call` to `internal/mcp/local_service.go`, which emits WebSocket events to Chat.

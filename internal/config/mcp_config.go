@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/BurntSushi/toml"
 	"github.com/fibegg/fibe-agent-go/internal/logger"
 	"golang.org/x/sys/unix"
 )
@@ -478,7 +479,51 @@ func toTomlBlock(name string, entry McpServerEntry) string {
 	return strings.Join(lines, "\n")
 }
 
-func mergeMcpServers(existing any, incoming map[string]any, fullManifest bool) map[string]any {
+// Remove an earlier generated Playwright entry when converting a stored
+// provider session. Preserve custom commands, arguments and environments.
+func generatedPlaywright(value any) bool {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return false
+	}
+	var entry struct {
+		Command          any
+		Args             []string
+		Env, Environment map[string]string
+	}
+	if json.Unmarshal(data, &entry) != nil {
+		return false
+	}
+	for _, env := range []map[string]string{entry.Env, entry.Environment} {
+		for k, v := range env {
+			if k != "PLAYWRIGHT_BROWSERS_PATH" || v != bundledPlaywrightBrowsersDir {
+				return false
+			}
+		}
+	}
+	cmd, _ := entry.Command.(string)
+	if list, ok := entry.Command.([]any); ok && len(list) > 0 {
+		cmd, _ = list[0].(string)
+		for _, v := range list[1:] {
+			arg, _ := v.(string)
+			entry.Args = append(entry.Args, arg)
+		}
+	}
+	args := entry.Args
+	if len(args) > 0 && args[len(args)-1] == "--no-sandbox" {
+		args = args[:len(args)-1]
+	}
+	if dir := os.Getenv("FIBE_DEFAULT_MCP_BIN_DIR"); dir != "" && cmd == filepath.Join(dir, "playwright-mcp") {
+		return len(args) == 0
+	}
+	return cmd == "npx" && len(args) == 2 && args[0] == "-y" && (args[1] == "@playwright/mcp" || args[1] == "@playwright/mcp@latest")
+}
+
+func managedBrowser(servers map[string]McpServerEntry) bool {
+	return servers["fibe-local"].Env["FIBE_MANAGED_BROWSER"] == "1"
+}
+
+func mergeMcpServers(existing any, incoming map[string]any, fullManifest bool, servers map[string]McpServerEntry) map[string]any {
 	retained := make(map[string]any)
 	if existingMap, ok := existing.(map[string]any); ok && existingMap != nil {
 		for k, v := range existingMap {
@@ -489,6 +534,9 @@ func mergeMcpServers(existing any, incoming map[string]any, fullManifest bool) m
 		for _, name := range BuiltinCredentialServers {
 			delete(retained, name)
 		}
+	}
+	if managedBrowser(servers) && generatedPlaywright(retained["playwright"]) {
+		delete(retained, "playwright")
 	}
 	for k, v := range incoming {
 		retained[k] = v
@@ -546,7 +594,7 @@ func writeGeminiMcpConfig(servers map[string]McpServerEntry, fullManifest bool) 
 	for name, entry := range servers {
 		nativeServers[name] = toGeminiJSONEntry(entry)
 	}
-	existing["mcpServers"] = mergeMcpServers(existing["mcpServers"], nativeServers, fullManifest)
+	existing["mcpServers"] = mergeMcpServers(existing["mcpServers"], nativeServers, fullManifest, servers)
 	if err := writeIndentedJSONFile(configPath, existing); err != nil {
 		return err
 	}
@@ -566,7 +614,7 @@ func writeAntigravityMcpConfig(servers map[string]McpServerEntry, fullManifest b
 	for name, entry := range servers {
 		nativeServers[name] = toAntigravityJSONEntry(entry)
 	}
-	existing["mcpServers"] = mergeMcpServers(existing["mcpServers"], nativeServers, fullManifest)
+	existing["mcpServers"] = mergeMcpServers(existing["mcpServers"], nativeServers, fullManifest, servers)
 	if err := writeIndentedJSONFile(configPath, existing); err != nil {
 		return err
 	}
@@ -590,7 +638,7 @@ func writeClaudeCodeMcpConfig(servers map[string]McpServerEntry, fullManifest bo
 
 	projectPath := claudeProjectMcpConfigPath()
 	projectExisting := readJSONObjectBestEffort(projectPath)
-	projectExisting["mcpServers"] = mergeMcpServers(projectExisting["mcpServers"], projectServers, fullManifest)
+	projectExisting["mcpServers"] = mergeMcpServers(projectExisting["mcpServers"], projectServers, fullManifest, servers)
 	if err := writeIndentedJSONFile(projectPath, projectExisting); err != nil {
 		return err
 	}
@@ -602,7 +650,7 @@ func writeClaudeCodeMcpConfig(servers map[string]McpServerEntry, fullManifest bo
 	}
 	settingsPath := filepath.Join(settingsDir, "settings.json")
 	settingsExisting := readJSONObjectBestEffort(settingsPath)
-	settingsExisting["mcpServers"] = mergeMcpServers(settingsExisting["mcpServers"], nativeServers, fullManifest)
+	settingsExisting["mcpServers"] = mergeMcpServers(settingsExisting["mcpServers"], nativeServers, fullManifest, servers)
 	if err := writeIndentedJSONFile(settingsPath, settingsExisting); err != nil {
 		return err
 	}
@@ -639,6 +687,14 @@ func writeCodexMcpConfig(servers map[string]McpServerEntry, fullManifest bool) e
 	namesToStrip = append(namesToStrip, keys...)
 	if fullManifest {
 		namesToStrip = append(namesToStrip, BuiltinCredentialServers...)
+	}
+	if managedBrowser(servers) {
+		var prior struct {
+			MCP map[string]any `toml:"mcp_servers"`
+		}
+		if _, err := toml.Decode(existingContent, &prior); err == nil && generatedPlaywright(prior.MCP["playwright"]) {
+			namesToStrip = append(namesToStrip, "playwright")
+		}
 	}
 	cleaned := stripManagedCodexBlocks(existingContent, namesToStrip)
 
@@ -758,7 +814,7 @@ func writePiMcpConfig(servers map[string]McpServerEntry, fullManifest bool) erro
 		}
 	}
 
-	cfg["mcpServers"] = mergeMcpServers(cfg["mcpServers"], native, fullManifest)
+	cfg["mcpServers"] = mergeMcpServers(cfg["mcpServers"], native, fullManifest, servers)
 	encoded, err := marshalJSON(cfg)
 	if err != nil {
 		return err
@@ -813,7 +869,7 @@ func writeOpencodeMcpConfig(servers map[string]McpServerEntry, fullManifest bool
 		}
 	}
 
-	existing["mcp"] = mergeMcpServers(existing["mcp"], nativeServers, fullManifest)
+	existing["mcp"] = mergeMcpServers(existing["mcp"], nativeServers, fullManifest, servers)
 	encoded, err := marshalJSON(existing)
 	if err != nil {
 		return err
@@ -847,7 +903,7 @@ func writeCursorMcpConfig(servers map[string]McpServerEntry, fullManifest bool) 
 		for name, entry := range servers {
 			nativeServers[name] = toCursorJSONEntry(entry)
 		}
-		existing["mcpServers"] = mergeMcpServers(existing["mcpServers"], nativeServers, fullManifest)
+		existing["mcpServers"] = mergeMcpServers(existing["mcpServers"], nativeServers, fullManifest, servers)
 		encoded, err := marshalJSONIndent(existing)
 		if err != nil {
 			return err
@@ -1042,6 +1098,13 @@ func WriteMcpConfig(extraServers ...map[string]McpServerEntry) {
 		return
 	}
 
+	// Keep explicit user MCP servers. The stock launch would open a different
+	// profile and bypass human handoff in managed browser sessions.
+	if managedBrowser(allServers) {
+		if p, ok := allServers["playwright"]; ok && p.Command == "npx" && len(p.Args) == 2 && p.Args[0] == "-y" && (p.Args[1] == "@playwright/mcp" || p.Args[1] == "@playwright/mcp@latest") && len(p.Env) == 0 {
+			delete(allServers, "playwright")
+		}
+	}
 	prepared := withPlaywrightSandboxDefault(useBundledDefaultMcpServers(allServers))
 	if err := writer(prepared, fullManifest); err != nil {
 		mcpLog.Error(fmt.Sprintf("Failed to write MCP config: %v", err))

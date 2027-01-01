@@ -16,6 +16,7 @@ import {
   Suspense,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useAgentBrowser } from '../chat/agent-browser';
 import { AuthModal } from '../chat/auth-modal';
 import {
   MessageList,
@@ -811,6 +812,7 @@ export function ChatPage() {
   );
 
   const agentIsStreaming = state === CHAT_STATES.AWAITING_RESPONSE;
+  const agentBrowser = useAgentBrowser(activeConversationId, !activeConversationReadonly && (agentIsStreaming || state === CHAT_STATES.AUTHENTICATED));
   const latestActivity = sessionActivity[sessionActivity.length - 1];
   const workingElapsedMs =
     agentIsStreaming && workingStartedAt !== null
@@ -1588,6 +1590,7 @@ export function ChatPage() {
               onStartAuth={startAuth}
               onOpenMenu={() => setSidebarOpen(true)}
               onOpenActivity={() => setRightSidebarOpen(true)}
+              browserButton={agentBrowser.button}
               onToggleTerminal={toggleTerminal}
               terminalOpen={terminalOpen}
               onToggleDiff={canShowDiff ? toggleDiff : undefined}
@@ -1621,6 +1624,7 @@ export function ChatPage() {
               onPlaygroundLinked={refetchPlaygrounds}
               onPlaygroundUnlinked={refetchPlaygrounds}
             />
+            {agentBrowser.panel}
             <ChatErrorBanner
               errorMessage={errorMessage}
               state={state}

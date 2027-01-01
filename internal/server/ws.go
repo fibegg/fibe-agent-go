@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/fibegg/fibe-agent-go/internal/browser"
 	"github.com/fibegg/fibe-agent-go/internal/conversation"
 	"github.com/fibegg/fibe-agent-go/internal/logger"
 	"github.com/fibegg/fibe-agent-go/internal/security"
@@ -87,6 +88,12 @@ func (a *App) handleWebSocketUpgrade(w http.ResponseWriter, r *http.Request) {
 		pathname = r.URL.Path
 	}
 	switch pathname {
+	case browser.StreamPath:
+		if a.localMCP != nil && a.localMCP.Browser != nil && a.authGuard.RequiredPassword() != "" {
+			a.localMCP.Browser.Stream(w, r)
+		} else {
+			w.WriteHeader(http.StatusForbidden)
+		}
 	case "/ws":
 		a.handleChatWS(w, r)
 	case "/ws-terminal":

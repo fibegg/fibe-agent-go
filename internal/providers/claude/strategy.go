@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fibegg/fibe-agent-go/internal/browser"
 	"github.com/fibegg/fibe-agent-go/internal/provider"
 	"github.com/fibegg/fibe-agent-go/internal/types"
 )
@@ -237,14 +238,15 @@ func localMcpServer() map[string]any {
 	if port == "" {
 		port = "3000"
 	}
+	env := map[string]string{"FIBE_LOCAL_MCP_SERVER": "1", "PORT": port}
+	if browser.EnabledForProcess() {
+		env["FIBE_MANAGED_BROWSER"] = "1"
+	}
 	return map[string]any{
 		"type":    "stdio",
 		"command": exe,
 		"args":    []string{},
-		"env": map[string]string{
-			"FIBE_LOCAL_MCP_SERVER": "1",
-			"PORT":                  port,
-		},
+		"env":     env,
 	}
 }
 
@@ -382,7 +384,7 @@ func (s *ClaudeStrategy) getAuthCredential() *claudeAuthCredential {
 
 func (s *ClaudeStrategy) getClaudeProcessEnv(overrides map[string]string, unsetKeys ...string) []string {
 	merged := make(map[string]string, 12+len(overrides))
-	for k, v := range s.GetProxyEnv() {
+	for k, v := range s.GetProviderRuntimeEnv() {
 		merged[k] = v
 	}
 	merged["HOME"] = getClaudeHomeDir()

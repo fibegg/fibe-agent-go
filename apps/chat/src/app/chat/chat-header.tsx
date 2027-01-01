@@ -63,6 +63,7 @@ export interface ChatHeaderProps {
   onStartAuth: () => void;
   onOpenMenu: () => void;
   onOpenActivity: () => void;
+  browserButton?: React.ReactNode;
   onToggleTerminal?: () => void;
   terminalOpen?: boolean;
   onToggleDiff?: () => void;
@@ -445,6 +446,7 @@ export function ChatHeader(props: ChatHeaderProps) {
             />
           )}
 
+          {props.browserButton}
           {onToggleTerminal && (
             <TerminalButton
               open={terminalOpen}

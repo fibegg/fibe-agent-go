@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fibegg/fibe-agent-go/internal/browser"
 	"github.com/fibegg/fibe-agent-go/internal/logger"
 	"github.com/fibegg/fibe-agent-go/internal/provider"
 	"github.com/fibegg/fibe-agent-go/internal/types"
@@ -76,6 +77,7 @@ type eventSubscriber struct {
 // LocalMCPService executes the 7 fibe-agent-local runtime MCP tools, manages interactive
 // ask_user / confirm_action prompts, and feeds StreamingCallbacks.AskQuestions.
 type LocalMCPService struct {
+	Browser    *browser.Manager
 	log        *logger.Logger
 	askTimeout time.Duration
 
@@ -243,7 +245,11 @@ func (s *LocalMCPService) BindAttachments(
 
 // GetServerLaunch returns the command, args, and env used to launch this binary as the stdio MCP server.
 func (s *LocalMCPService) GetServerLaunch() LocalMCPLaunch {
-	return ResolveLocalMCPLaunch()
+	launch := ResolveLocalMCPLaunch()
+	if s.Browser != nil {
+		launch.Env["FIBE_MANAGED_BROWSER"] = "1"
+	}
+	return launch
 }
 
 // HandleToolCall executes one local runtime MCP tool call and wraps errors in LocalToolCallResponse.
@@ -304,6 +310,11 @@ func (s *LocalMCPService) dispatch(
 		}
 		return s.confirmAction(ctx, message, confirmLabel, cancelLabel, conversationID)
 
+	case "browser_status", "browser_open", "browser_action", "browser_release", "browser_request_takeover":
+		if s.Browser == nil {
+			return nil, errors.New("browser unavailable")
+		}
+		return s.Browser.Call(ctx, conversationID, tool, args)
 	case ToolAttachFile:
 		return s.attachFile(ctx, conversationID, args)
 

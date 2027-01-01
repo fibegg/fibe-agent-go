@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fibegg/fibe-agent-go/internal/browser"
 	"github.com/fibegg/fibe-agent-go/internal/checkpoints"
 	"github.com/fibegg/fibe-agent-go/internal/config"
 	"github.com/fibegg/fibe-agent-go/internal/conversation"
@@ -211,6 +212,15 @@ func NewApp(opts Options) (*App, error) {
 	})
 
 	localMCP := mcp.NewLocalMCPService()
+	browserOpts := browser.FromEnvironment(cfg.GetFibeAgentID(), cfg.GetDataDir())
+	if cfg.GetAgentPassword() != "" {
+		manager := browser.New(browserOpts, func(conv string) {
+			sessionReg.BroadcastToConversation(conv, "browser_updated", map[string]any{})
+		})
+		if manager.State("").Available {
+			localMCP.Browser = manager
+		}
+	}
 
 	rewriteMCPConfigs := func() {
 		if opts.SkipWriteMCPConfig {
@@ -465,6 +475,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 			_ = a.playgroundWatcher.Close()
 		}
 
+		if a.localMCP.Browser != nil {
+			a.localMCP.Browser.Shutdown()
+		}
 		a.localMCP.Close()
 		a.orch.Close()
 		a.strategyRegistry.Shutdown()

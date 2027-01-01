@@ -202,6 +202,7 @@ type StdioServerConfig struct {
 	ToolCallURL        string
 	AuthToken          string
 	ConversationID     string
+	ManagedBrowser     bool
 	ChatConversationID string
 	HTTPClient         *http.Client
 }
@@ -249,6 +250,7 @@ func RunStdioServer(ctx context.Context) error {
 		ToolCallURL:        fmt.Sprintf("http://127.0.0.1:%s/api/local-tool-call", port),
 		AuthToken:          token,
 		ConversationID:     os.Getenv("CONVERSATION_ID"),
+		ManagedBrowser:     os.Getenv("FIBE_MANAGED_BROWSER") == "1",
 		ChatConversationID: os.Getenv("FIBE_CHAT_CONVERSATION_ID"),
 	})
 }
@@ -278,6 +280,9 @@ func RunStdioServerWithConfig(ctx context.Context, cfg StdioServerConfig) error 
 	}
 
 	tools := LocalToolDefinitions()
+	if cfg.ManagedBrowser {
+		tools = append(tools, BrowserTools()...)
+	}
 	knownTools := make(map[string]bool, len(tools))
 	for _, t := range tools {
 		knownTools[t.Name] = true
@@ -490,6 +495,12 @@ func (s *stdioServer) handleMessage(ctx context.Context, msg jsonRPCRequest, mod
 				"isError": true,
 			}, mode)
 			return
+		}
+		if strings.HasPrefix(toolName, "browser_") {
+			if data, ok := result.(map[string]any); ok && data["content"] != nil {
+				s.writeResult(id, data, mode)
+				return
+			}
 		}
 		encoded, err := json.Marshal(result)
 		if err != nil {

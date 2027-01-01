@@ -294,6 +294,7 @@ export function useChatWebSocket(
     };
 
     const handlers: Record<string, (d: ServerMessage) => void> = {
+      browser_updated: () => window.dispatchEvent(new Event('fibe:browser')),
       [WS_EVENT.QUEUE_UPDATED]: (d) => acceptQueue(d),
       auth_status: (d) => {
         if (d.status === 'authenticated') {

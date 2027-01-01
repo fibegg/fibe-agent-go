@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/fibegg/fibe-agent-go/internal/browser"
 	"github.com/fibegg/fibe-agent-go/internal/config"
 	"github.com/fibegg/fibe-agent-go/internal/logger"
 	"github.com/fibegg/fibe-agent-go/internal/mcp"
@@ -15,6 +16,19 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--browser-link" {
+		exe, err := os.Executable()
+		if err != nil || exe != "/fibe-link-agent" || os.Geteuid() != 0 || os.Getpid() == 1 {
+			os.Exit(1)
+		}
+		if st, err := os.Stat("/fibe-link/owner"); err != nil || st.Mode()&os.ModeSocket == 0 {
+			os.Exit(1)
+		}
+		if browser.RunLink() != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	// Fast path 1: stdio local MCP server mode (no HTTP server, no stores, sub-5ms startup).
 	if os.Getenv("FIBE_LOCAL_MCP_SERVER") == "1" {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

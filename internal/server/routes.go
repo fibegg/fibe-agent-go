@@ -211,6 +211,7 @@ func (a *App) buildMux() *http.ServeMux {
 	mux.Handle("PUT /api/agent-files/file", guarded("PUT:/api/agent-files/file", a.agentFilesHandler.HandleSaveFile))
 	mux.Handle("POST /api/agent-files/upload", guarded("POST:/api/agent-files/upload", a.agentFilesHandler.HandleUpload))
 
+	a.browserRoutes(mux)
 	// --- Static files, SPA index fallback, and unmatched /api/* 404 ---
 	mux.HandleFunc("/", a.handleStaticOrSPA)
 
@@ -882,6 +883,9 @@ func (a *App) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok := a.conversations.Delete(id, func() {
+		if a.localMCP != nil && a.localMCP.Browser != nil {
+			a.localMCP.Browser.ForgetConversation(id)
+		}
 		a.sessions.Broadcast(types.WSEventConversationDeleted, map[string]any{"id": id})
 		if a.checkpoints != nil {
 			a.checkpoints.Clear(id)

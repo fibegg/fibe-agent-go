@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fibegg/fibe-agent-go/internal/browser"
 	"github.com/fibegg/fibe-agent-go/internal/checkpoints"
 	"github.com/fibegg/fibe-agent-go/internal/config"
 	"github.com/fibegg/fibe-agent-go/internal/conversation"
@@ -657,7 +658,16 @@ func (o *Orchestrator) WaitingConversationIDs() map[string]bool {
 	if o.localMCP == nil {
 		return map[string]bool{}
 	}
-	return o.localMCP.WaitingConversationIDs()
+	waiting := o.localMCP.WaitingConversationIDs()
+	if m := o.localMCP.Browser; m != nil {
+		if id := m.WaitingConversation(); id != "" {
+			if waiting == nil {
+				waiting = make(map[string]bool)
+			}
+			waiting[id] = true
+		}
+	}
+	return waiting
 }
 
 // PendingPrompts returns all active interactive prompts visible to conversationID.
@@ -3438,6 +3448,10 @@ func (o *Orchestrator) runAgentResponse(
 			}
 			o.sysPromptMu.RUnlock()
 		}
+		interactiveBrowser := o.localMCP != nil && o.localMCP.Browser != nil && convID != conversation.InboxConversationID && o.sessions.HasConnectedListener(convID)
+		if interactiveBrowser {
+			baseSystemPrompt += "\n\n" + browser.Skill
+		}
 		systemPrompt := BuildSystemPrompt(baseSystemPrompt)
 
 		var historyMessages []HistoryMessage
@@ -3587,6 +3601,10 @@ func (o *Orchestrator) runAgentResponse(
 
 		var execErr error
 		func() {
+			if interactiveBrowser {
+				endBrowserTurn := o.localMCP.Browser.BeginTurn(convID)
+				defer endBrowserTurn()
+			}
 			defer func() {
 				if unbindFiles != nil {
 					unbindFiles()
@@ -4085,6 +4103,9 @@ func (o *Orchestrator) ResetConversation(_ context.Context, conversationID strin
 		return "", ErrConversationNotFound
 	}
 
+	if o.localMCP != nil && o.localMCP.Browser != nil {
+		o.localMCP.Browser.ForgetConversation(conversationID)
+	}
 	o.sessions.StopConversationRuntime(conversationID)
 	if err := o.clearProviderSession(conversationID); err != nil {
 		return "", fmt.Errorf("clear the provider session: %w", err)
