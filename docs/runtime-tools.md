@@ -99,6 +99,11 @@ change instead of carrying several providers forward at once.
 
 ## Other tools and image checks
 
+On a shared builder, set `FIBE_RELEASE_PROJECT` to a unique Compose project
+name before running `./release`. It isolates the project's containers,
+volumes and Buildx builder. The checked-out branch still selects the image
+channel. Use a single publisher for each channel at a time.
+
 For other tools, query upstream stable releases, update package locks, update
 both Docker recipes' helper pins, and refresh the binary manifest. To check an
 installed CLI in a built stage:

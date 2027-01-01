@@ -198,4 +198,4 @@ if [ "${FIBE_CANDIDATE_BUILD:-0}" = "1" ]; then
   export FIBE_CLI_BINARY_PATH=/release/candidate-fibe
 fi
 docker compose --project-directory "$release_snapshot/workspace" -f "$release_snapshot/workspace/ci.yml" \
-  -p "fibe-agent-go-ci-$FIBE_BRANCH" "${compose_up_args[@]}"
+  -p "${FIBE_RELEASE_PROJECT:-fibe-agent-go-ci-$FIBE_BRANCH}" "${compose_up_args[@]}"
