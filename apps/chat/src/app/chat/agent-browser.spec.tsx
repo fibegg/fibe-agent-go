@@ -83,9 +83,9 @@ describe('Agent browser', () => {
         expect(this.method).toBe('post');
         expect(this.action).toMatch(/\/browser\/admit$/);
         expect(this.target).toBe(
-          screen
-            .getByTitle('Agent browser', { selector: 'iframe' })
-            .getAttribute('name'),
+          document.querySelector<HTMLIFrameElement>(
+            'iframe[title="Agent browser"]',
+          )?.name,
         );
         expect(new FormData(this).get('ticket')).toBe('once');
       });
