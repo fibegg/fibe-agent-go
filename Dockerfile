@@ -29,7 +29,7 @@ RUN mkdir -p /usr/local/share/cursor-agent
 
 RUN find /usr/local/lib/node_modules -type f -name "*.map" -delete 2>/dev/null || true
 
-FROM golang:1.27.5-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS go-builder
 
 ARG TARGETARCH
 
@@ -47,8 +47,11 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(/usr/local/go/bin/go env GOARCH)}" \
     /usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /out/fibe-agent ./cmd/fibe-agent
 
-FROM node:24-slim AS builder
-COPY --link --from=oven/bun:1.5.0-slim /usr/local/bin/bun /usr/local/bin/bun
+# The SPA contains only static assets. Keep Bun, Nx and their native
+# install scripts on the builder CPU even when the image target differs.
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-slim AS chat-bun
+FROM --platform=$BUILDPLATFORM node:24-slim AS builder
+COPY --link --from=chat-bun /usr/local/bin/bun /usr/local/bin/bun
 
 ARG BUILDKIT_INLINE_CACHE=1
 ARG NPM_CONFIG_JOBS
@@ -79,15 +82,17 @@ RUN --mount=type=cache,target=/app/.nx/cache \
     NX_PARALLEL="${NX_PARALLEL:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}" && \
     npx nx run chat:build
 
-COPY --link --from=go-builder /out/fibe-agent /app/fibe-agent
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS gitea-mcp
 
-FROM golang:1.27.5-alpine AS gitea-mcp
+ARG TARGETARCH
 
 ARG GITEA_MCP_VERSION=1.14.0
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    /usr/local/go/bin/go install "gitea.com/gitea/gitea-mcp@v${GITEA_MCP_VERSION}"
+    CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" /usr/local/go/bin/go install "gitea.com/gitea/gitea-mcp@v${GITEA_MCP_VERSION}" && \
+    if [ -f "/go/bin/linux_${TARGETARCH}/gitea-mcp" ]; then mv "/go/bin/linux_${TARGETARCH}/gitea-mcp" /go/bin/gitea-mcp; fi && \
+    test -x /go/bin/gitea-mcp
 
 FROM node:24-slim AS runtime-packages
 
@@ -357,7 +362,7 @@ RUN --mount=type=cache,target=/root/.cache/uv set -eu; \
 RUN test ! -e /opt/fibe && test ! -L /opt/fibe || { echo "The image must not install under /opt/fibe (the Host bind)" >&2; exit 1; }
 
 # Single static Go binary + Vite SPA assets (zero /app/node_modules overhead)
-COPY --link --from=builder /app/fibe-agent ./fibe-agent
+COPY --link --from=go-builder /out/fibe-agent ./fibe-agent
 COPY --link --from=builder /app/apps/chat/dist ./chat/
 
 # Inject git SHA at the last possible moment so it doesn't bust previous caches
