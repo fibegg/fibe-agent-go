@@ -88,7 +88,7 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | GET | `/api/playgrounds` | Bearer | File tree rooted at `PLAYGROUNDS_DIR` or `./playground`. |
 | GET | `/api/playgrounds/stats` | Bearer | Size/count stats for the active playground directory. |
 | GET | `/api/playgrounds/urls` | Bearer | Detected playground service URLs. |
-| GET | `/api/playgrounds/repos` | Bearer | Canonical linked playground repos from `fibe local playgrounds info --view repos`, including `repo_root` for explicit git operations. |
+| GET | `/api/playgrounds/repos` | Bearer | Returns `[]` before the first Playground link. Once linked, lists Repositories from `fibe local playgrounds info --view repos`, including `repo_root` for explicit git operations. |
 | GET | `/api/playgrounds/preview-diagnostics?url=...` | Bearer | Preview URL diagnostics; `400` for missing/invalid URL. |
 | GET | `/api/playgrounds/diff?repo=...&file=...` | Bearer | Git diff for an explicitly selected linked repo. `repo` may be service, repository, id, link path, or repo root; required when multiple repos are linked. |
 | GET | `/api/playgrounds/file?path=...` | Bearer | Read a playground file as `{ content, version }`. Empty path returns `{ content: '' }`. |

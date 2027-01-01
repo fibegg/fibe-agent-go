@@ -529,7 +529,8 @@ func TestErasedConversationKeepsNoFileCheckpoint(t *testing.T) {
 		require.NoError(t, err, string(out))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("private"), 0o644))
-	// Linked repositories come from the fibe CLI.
+	// The Agent checks for the link before asking the CLI for repositories.
+	require.NoError(t, os.WriteFile(filepath.Join(h.playDir, ".current_playground.json"), []byte("{}"), 0o600))
 	linked, err := json.Marshal([]map[string]string{{"service": "app", "repo_root": repo}})
 	require.NoError(t, err)
 	bin := t.TempDir()
