@@ -24,7 +24,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const image = "lscr.io/linuxserver/chromium@sha256:c90b05d1645f254674fe5abf0022da9cc87a770a872d02238d664009deea6a08"
+// Pin the fc9708db-ls71 index. The Host Docker daemon selects its native manifest.
+const image = "lscr.io/linuxserver/chromium@sha256:4b5f249b3f48ed0cd1908c97f8005e59cad9486cff28614299d9fb2f139e5cbd"
 const ownerLabel = "gg.fibe.agent-browser"
 
 type Options struct {
@@ -293,22 +294,57 @@ func (o Options) start(ctx context.Context) (*instance, error) {
 		return nil, err
 	}
 	o.progress("connecting")
+	if err := i.waitReady(ctx); err != nil {
+		return nil, err
+	}
+	i.lock = lock
+	ok = true
+	return i, nil
+}
+
+var errBrowserExited = errors.New("Browser stopped during startup. Try opening it again.")
+
+func (i *instance) exited(ctx context.Context) bool {
+	if _, err := docker(ctx, nil, "wait", i.id); err == nil {
+		return true // Even a clean exit before readiness ends this attempt.
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	// With --rm a short-lived container can disappear before wait attaches.
+	// Only a successful query for this exact generation confirms its absence.
+	id, err := docker(ctx, nil, "ps", "-q", "--no-trunc", "--filter", "id="+i.id)
+	return err == nil && id == ""
+}
+
+func (i *instance) waitReady(ctx context.Context) error {
+	// Watch Docker independently so an exit can interrupt a pending HTTP probe.
+	ctx, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if i.exited(ctx) {
+			cancel(errBrowserExited)
+		}
+	}()
+	defer func() { cancel(nil); <-done }()
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, errors.New("browser startup interrupted, retry")
+			if errors.Is(context.Cause(ctx), errBrowserExited) {
+				return errBrowserExited
+			}
+			return errors.New("browser startup interrupted, retry")
 		case <-tick.C:
 			if _, err := i.endpoint(ctx); err != nil || !i.hasPage(ctx) {
 				continue
 			}
-			if err := i.provision(ctx); err != nil {
-				return nil, err
+			err := i.provision(ctx)
+			if ctx.Err() == nil {
+				return err
 			}
-			i.lock = lock
-			ok = true
-			return i, nil
 		}
 	}
 }

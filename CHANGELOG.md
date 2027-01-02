@@ -6,6 +6,10 @@
 
 - Personal and Team Agents can use Chromium by default. It starts only on request. Set `AGENT_BROWSER_POLICY=disabled` to opt out.
 
+### Fixed
+
+- Chromium now starts with the correct image on AMD64 and ARM64 Hosts. An early container exit lets you retry immediately.
+
 ## 2027-01-01
 
 ### Added
