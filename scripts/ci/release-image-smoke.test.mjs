@@ -49,5 +49,12 @@ for (const [job, provider] of [
     assert.equal(probe.split(`AbortSignal.timeout(${requestTimeout})`).length - 1, 3);
     assert.match(probe, /unauthenticated\.status !== 401/);
     assert.match(probe, /!history\.ok/);
+
+    calls.length = 0;
+    await smokeReleaseImage('image@sha256:fixture', 'linux/amd64', '1.2.3', tagName, commands);
+    const x86 = calls.find(args => args[0] === 'run');
+    assert.equal(x86.includes('FIBE_SMOKE_EMULATED_AMD64=1'), process.arch === 'arm64');
+    assert.ok(!x86.includes('FIBE_SMOKE_EMULATED_ARM64=1'));
+    assert.ok(!calls.find(args => args[0] === 'create').includes('FIBE_SMOKE_EMULATED_AMD64=1'));
   });
 }

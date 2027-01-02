@@ -11,7 +11,8 @@ import path from 'node:path';
 const bundledPlaywrightEnv = { PLAYWRIGHT_BROWSERS_PATH: '/usr/local/share/ms-playwright' };
 // Chromium's zygote cannot fork a GPU child under QEMU user-mode emulation.
 // Launch child processes directly and keep the sandbox checks unchanged.
-const emulated = process.arch === 'arm64' && process.env.FIBE_SMOKE_EMULATED_ARM64 === '1';
+const emulated = (process.arch === 'arm64' && process.env.FIBE_SMOKE_EMULATED_ARM64 === '1') ||
+  (process.arch === 'x64' && process.env.FIBE_SMOKE_EMULATED_AMD64 === '1');
 const browserArgs = emulated ? ['--no-zygote'] : [];
 const browserTimeout = emulated ? 180_000 : 60_000;
 

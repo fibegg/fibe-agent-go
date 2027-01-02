@@ -12,7 +12,9 @@ export async function smokeReleaseImage(image, platform, cliVersion, provider, c
   const { run, captureText } = commands;
   const runtimeSmoke = await readFile(new URL('./runtime-smoke.mjs', import.meta.url));
   const emulation = process.arch === 'x64' && platform === 'linux/arm64'
-    ? ['-e', 'FIBE_SMOKE_EMULATED_ARM64=1'] : [];
+    ? ['-e', 'FIBE_SMOKE_EMULATED_ARM64=1']
+    : process.arch === 'arm64' && platform === 'linux/amd64'
+      ? ['-e', 'FIBE_SMOKE_EMULATED_AMD64=1'] : [];
   await run('docker', ['run', '--rm', '--network', 'none', '--platform', platform, ...emulation, '--entrypoint', 'node', '-i', image, '--input-type=module'], { input: runtimeSmoke });
 
   const fixture = await mkdtemp(path.join(tmpdir(), 'fibe-image-smoke-'));

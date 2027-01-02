@@ -19,10 +19,17 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 FROM cli-base AS cli
 
 ARG AGENT_PROVIDER=gemini
+ARG BUILDARCH
+ARG TARGETARCH
 
 COPY --link package.json ./
 COPY --link scripts/install-provider.mjs scripts/provider-versions.json ./scripts/
+# On 48-bit ARM hosts, x86 QEMU can place Bun's heap above the x86 JS
+# pointer range. Translate those addresses only during the OpenCode install.
 RUN --mount=type=cache,target=/root/.npm \
+    if [ "$BUILDARCH:$TARGETARCH:$AGENT_PROVIDER" = arm64:amd64:opencode ] && grep -Eq '^[89a-f][[:xdigit:]]{11}-' /proc/self/maps; then \
+        export QEMU_GUEST_BASE=0x800000000000; \
+    fi; \
     node scripts/install-provider.mjs "$AGENT_PROVIDER"
 
 RUN mkdir -p /usr/local/share/cursor-agent
