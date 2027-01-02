@@ -1,5 +1,11 @@
 # Fibe Agent changelog
 
+## Unreleased
+
+### Changed
+
+- Personal and Team Agents can use Chromium by default. It starts only on request. Set `AGENT_BROWSER_POLICY=disabled` to opt out.
+
 ## 2027-01-01
 
 ### Added

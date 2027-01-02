@@ -45,23 +45,46 @@ func agentTurn(t *testing.T, m *Manager) func() {
 	return end
 }
 
-func TestExplicitPolicyAndBinding(t *testing.T) {
-	for _, key := range []string{"FIBE_BROWSER_POLICY", "FIBE_OWNER_TYPE", "AGENT_BROWSER_POLICY"} {
-		t.Setenv(key, "")
-	}
+func TestBrowserAvailabilityAndBinding(t *testing.T) {
+	t.Setenv("FIBE_AGENT_ID", "1")
 	t.Setenv("FIBE_HOST_ID", "2")
-	opts := func() Options { return FromEnvironment("1", "/app/data") }
-	require.False(t, opts().enabled())
-	t.Setenv("AGENT_BROWSER_POLICY", "trusted_single_user")
+	t.Setenv("DATA_DIR", "/app/data")
+	t.Setenv("AGENT_PASSWORD", "synthetic")
+	for _, tc := range []struct {
+		name, owner, agentPolicy, deploymentPolicy string
+		available                                  bool
+	}{
+		{"personal by default", "Player", "", "", true},
+		{"Team by default", "Team", "", "", true},
+		{"owner unspecified", "", "", "", true},
+		{"invalid owner", "Unknown", "", "", false},
+		{"personal disabled", "Player", "disabled", "", false},
+		{"Team disabled", "Team", "disabled", "", false},
+		{"deployment disabled", "Team", "", "disabled", false},
+		{"explicit personal policy", "Player", "trusted_single_user", "", true},
+		{"explicit personal policy excludes Team", "Team", "trusted_single_user", "", false},
+		{"deployment overrides Agent", "Player", "trusted_single_user", "disabled", false},
+		{"invalid Agent policy", "Player", "typo", "", false},
+		{"invalid deployment policy", "Team", "", "typo", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FIBE_OWNER_TYPE", tc.owner)
+			t.Setenv("AGENT_BROWSER_POLICY", tc.agentPolicy)
+			t.Setenv("FIBE_BROWSER_POLICY", tc.deploymentPolicy)
+			require.Equal(t, tc.available, FromEnvironment("1", "/app/data").enabled())
+			require.Equal(t, tc.available, EnabledForProcess())
+		})
+	}
+
+	t.Setenv("FIBE_BROWSER_POLICY", "")
+	t.Setenv("AGENT_BROWSER_POLICY", "")
 	t.Setenv("FIBE_OWNER_TYPE", "Player")
-	require.True(t, opts().enabled())
 	require.False(t, FromEnvironment("../1", "/app/data").enabled())
 	require.False(t, FromEnvironment("1", "/tmp").enabled())
-	t.Setenv("FIBE_OWNER_TYPE", "Team")
-	require.False(t, opts().enabled())
-	t.Setenv("FIBE_OWNER_TYPE", "Player")
-	t.Setenv("FIBE_BROWSER_POLICY", "disabled")
-	require.False(t, opts().enabled())
+	t.Setenv("AGENT_PASSWORD", "")
+	require.False(t, EnabledForProcess())
+	t.Setenv("FIBE_HOST_ID", "")
+	require.False(t, FromEnvironment("1", "/app/data").enabled())
 }
 
 func TestColdStartCoalescingAndStopFence(t *testing.T) {
@@ -71,8 +94,16 @@ func TestColdStartCoalescingAndStopFence(t *testing.T) {
 	m.start = func(ctx context.Context) (*instance, error) { called.Add(1); <-ctx.Done(); return &instance{}, nil }
 	m.stop = func(*instance) error { stopped.Store(true); return nil }
 	s := m.State("a")
+	require.True(t, s.Available)
+	require.Equal(t, "off", s.Phase)
+	end := m.BeginTurn("a")
+	status, err := m.Call(t.Context(), "a", "browser_status", nil)
+	require.NoError(t, err)
+	require.Equal(t, s, status)
+	end()
+	require.Equal(t, s, m.State("a"))
 	require.Zero(t, called.Load())
-	_, err := m.Call(t.Context(), "a", "browser_open", nil)
+	_, err = m.Call(t.Context(), "a", "browser_open", nil)
 	require.ErrorIs(t, err, errInactive)
 	first, err := m.open("a", s.Revision, "")
 	require.NoError(t, err)

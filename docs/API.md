@@ -307,7 +307,9 @@ Uploads are conversation-scoped. `POST /api/uploads` and `GET /api/uploads/:file
 
 ## Per-Agent browser
 
-For a personal Agent, set `AGENT_BROWSER_POLICY=trusted_single_user` in the Agent environment and restart the Agent. This opt-in assumes that everyone with Agent access may use the same saved sign-ins and has the same Host authority. A deployment-provided `FIBE_BROWSER_POLICY` takes precedence. Set it to `disabled` to opt out. Team Agents, missing credentials, unknown policies and invalid Host or Agent bindings have no browser tools. The shared Agent password cannot authorize individual Team members. Treat this as a trusted runtime with Host access. Pausing the managed tools does not isolate a user from an untrusted Agent with a shell or the Host's Docker socket.
+Personal and Team Agents have browser access by default. Everyone with access to an Agent can use the same browser profile and saved website sign-ins, even across conversations. The Agent password does not distinguish individual Team members. Pausing the managed tools does not isolate a user from an Agent with a shell or the Host's Docker socket.
+
+To opt out, set `AGENT_BROWSER_POLICY=disabled` and restart the Agent. An explicit `trusted_single_user` policy still excludes Team Agents. A nonempty deployment setting `FIBE_BROWSER_POLICY` takes precedence. Missing Agent credentials, unknown policies and invalid Host or Agent bindings leave browser tools unavailable.
 
 The runtime uses the existing Agent origin over HTTPS, the Host Docker socket, positive numeric `FIBE_AGENT_ID` and `FIBE_HOST_ID`, and a writable `agent-<id>-data` volume at `/app/data`. Docker must support volume subpaths and the default container hostname. A cold browser pulls the pinned LinuxServer Chromium image on demand. Only the profile and a temporary connection directory are mounted in the browser. No Host browser ports are published. Each Agent keeps its profile on its current Host. Moving Hosts does not move sign-ins.
 

@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBrowserToolsAreOptInAndPreserveMCPContent(t *testing.T) {
+func TestBrowserToolsFollowRuntimeAvailabilityAndPreserveMCPContent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if !strings.Contains(string(b), "chat-id") {

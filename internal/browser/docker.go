@@ -71,9 +71,21 @@ var numeric = regexp.MustCompile("^[1-9][0-9]*$")
 func EnabledForProcess() bool {
 	return os.Getenv("AGENT_PASSWORD") != "" && FromEnvironment(os.Getenv("FIBE_AGENT_ID"), os.Getenv("DATA_DIR")).enabled()
 }
+
 func (o Options) enabled() bool {
+	if !numeric.MatchString(o.ID) || !numeric.MatchString(o.Host) || filepath.Clean(o.Data) != "/app/data" {
+		return false
+	}
 	owner := os.Getenv("FIBE_OWNER_TYPE")
-	return o.Policy == "trusted_single_user" && (owner == "" || owner == "Player") && numeric.MatchString(o.ID) && numeric.MatchString(o.Host) && filepath.Clean(o.Data) == "/app/data"
+	switch o.Policy {
+	case "":
+		return owner == "" || owner == "Player" || owner == "Team"
+	case "trusted_single_user":
+		// Respect an existing explicit restriction when an Agent moves to a Team.
+		return owner == "" || owner == "Player"
+	default: // disabled or an unrecognized policy
+		return false
+	}
 }
 
 func (o Options) dir() string   { return filepath.Join(o.Data, o.ID, "browser") }
